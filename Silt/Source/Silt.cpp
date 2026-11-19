@@ -1356,7 +1356,7 @@ void SiltProcessor::nudge(int64 seed)
             && i != Freeze && i != OnsetMode && !param->isDiscrete())
             next[i] = jlimit(0.0f, 1.0f, next[i] + .3f * (random.nextFloat() - .5f));
     }
-    selectAb(1 - abSlot());
+    selectAb(1 - abSlot(), true);
     setAll(next);
     setIdentity(-1, "random");
 }

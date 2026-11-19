@@ -81,6 +81,23 @@ struct Key : Button
     std::function<void()> finish;
     std::function<void(bool)> hold;
     bool holding = false;
+    bool active = false;
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override
+    {
+        if (!isToggleable()) return Button::createAccessibilityHandler();
+        struct Handler : AccessibilityHandler
+        {
+            explicit Handler(Key& k) : AccessibilityHandler(k, k.choose ? AccessibilityRole::radioButton : AccessibilityRole::toggleButton,
+                AccessibilityActions().addAction(AccessibilityActionType::press, [&k] { if (k.onClick) k.onClick(); })), key(k) {}
+            AccessibleState getCurrentState() const override
+            {
+                auto state = AccessibilityHandler::getCurrentState().withCheckable();
+                return key.active ? state.withChecked() : state;
+            }
+            Key& key;
+        };
+        return std::make_unique<Handler>(*this);
+    }
     void mouseDown(const MouseEvent& e) override
     {
         if (finish) finish();
@@ -192,6 +209,7 @@ struct Group : Component
         });
         k.setTitle(q.name + ", " + q.getAllValueStrings()[index] + ", " + String(index + 1) + " of " + String(q.getNumSteps()));
         k.setToggleable(true);
+        k.active = roundToInt(value(id)) == index;
         k.wheel = k.choose = [&choice](int d) { choice.step(d); };
         k.finish = [&choice] { if (choice.isTimerRunning()) choice.timerCallback(); };
     }
@@ -204,6 +222,7 @@ struct Group : Component
         });
         k.setTitle(q->name);
         k.setToggleable(true);
+        k.active = value(id) > .5f;
         return k;
     }
 };
@@ -272,7 +291,12 @@ struct Header : Group
         g.put(42, 1, "randomize", grey);
         g.put(64, 1, "oversample", grey);
         const char* q[] { "off", "2x", "4x", "8x" };
-        for (int i = 0; i < 4; ++i) g.put(i ? 76 + 3 * i : 75, 1, q[i], roundToInt(value("oversample")) == i ? white : dark, roundToInt(value("oversample")) == i);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& key = *keys[7 + i];
+            key.active = roundToInt(value("oversample")) == i;
+            g.put(i ? 76 + 3 * i : 75, 1, q[i], key.active || key.isMouseOver() ? white : dark, key.active);
+        }
         if (hint.isEmpty()) g.put(93, 1, "daveydidit", dark);
         else g.right(102, 4, hint.substring(0, 100), grey);
         g.rule(3, 103, 2);
@@ -291,7 +315,12 @@ struct Freeze : Group
         };
     }
     ~Freeze() override { if (keys[0]->holding) keys[0]->hold(false); }
-    void draw(Grid& g) override { g.toggle(95, 16, "freeze", value("freeze") > .5f); }
+    void draw(Grid& g) override
+    {
+        auto& key = *keys[0];
+        g.toggle(95, 16, "freeze", key.active = value("freeze") > .5f);
+        if (key.isMouseOver() && !key.active) g.put(95, 16, emptyBox, white);
+    }
 };
 
 // Event history is published by the audio thread, so even an editor opened mid-note has a cloud. It advances
@@ -405,7 +434,11 @@ struct Cloud : Group
             const int x = carets[(size_t) k] = jlimit(4, span - 4, py(span * (1 - (pos + k * .25 * spray) / 8)));
             if (std::abs(scan - 1) > .0001)
                 for (int n = py(6 * std::abs(1 - scan)) + 2, j = 1; j <= n; ++j)
-                    g.dot(2 * x + 1 + (scan < 1 ? -2 : 2) * j, 4 * h + 2, j < 3 ? heads[k] : dark, 9, under);
+                {
+                    const int dx = 2 * x + 1 + (scan < 1 ? -2 : 2) * j;
+                    if (isPositiveAndBelow(dx, 2 * (span + 1)))
+                        g.dot(dx, 4 * h + 2, j < 3 ? heads[k] : dark, 9, under);
+                }
         }
         for (int k = 0; k < numHeads; ++k)
         {
@@ -418,11 +451,16 @@ struct Cloud : Group
 // The inline value field: Return commits, Esc cancels, Tab / ⇧Tab commit and open the next / previous dial's field.
 struct Field : TextEditor
 {
-    std::function<void(int)> tab;
+    std::function<void(int)> tab, nudge;
     // Return, Esc and Tab run now. TextEditor posts them as command messages, which is too late for a cancel.
     bool keyPressed(const KeyPress& k) override
     {
         if (k.getKeyCode() == KeyPress::tabKey) { tab(k.getModifiers().isShiftDown() ? -1 : 1); return true; }
+        if (k.getKeyCode() == KeyPress::upKey || k.getKeyCode() == KeyPress::downKey)
+        {
+            nudge(k.getKeyCode() == KeyPress::upKey ? 1 : -1);
+            return true;
+        }
         if (k.getKeyCode() == KeyPress::returnKey) { if (onReturnKey) onReturnKey(); return true; }
         if (k.getKeyCode() == KeyPress::escapeKey) { if (onEscapeKey) onEscapeKey(); return true; }
         return TextEditor::keyPressed(k);
@@ -457,6 +495,14 @@ struct Dial : Component, Timer
         field.onEscapeKey = [this] { field.setVisible(false); };
         field.onFocusLost = [this] { commit(true); };
         field.tab = [this](int direction) { if (commit()) next(direction).edit(); };
+        field.nudge = [this](int direction) {
+            if (const auto typed = p.parse(q.paramID, field.getText()))
+            {
+                const auto n = q.convertTo0to1(*typed);
+                field.setText(q.getText((float) jlimit(0.0, 1.0, step ? step(n, direction) : n + direction * .01), 0));
+                field.selectAll();
+            }
+        };
         addChildComponent(field);
     }
     ~Dial() override
@@ -536,8 +582,24 @@ struct Dial : Component, Timer
             attachment.endGesture();
         }
         dragging = false;
+        if (e.mods.isPopupMenu() && !e.mods.isCommandDown() && e.getDistanceFromDragStart() <= 3)
+        {
+            const float def = q.getDefaultValue();
+            PopupMenu menu;
+            menu.addItem(1, "type value...");
+            menu.addItem(2, "reset to " + q.getText(def, 0));
+            menu.addItem(3, "copy value");
+            menu.addItem(4, "paste value");
+            menu.showMenuAsync(PopupMenu::Options().withTargetComponent(this), [self = SafePointer<Dial>(this), def](int item) {
+                if (!self) return;
+                if (item == 1) self->edit();
+                else if (item == 2) self->attachment.setValueAsCompleteGesture(self->q.convertFrom0to1(def));
+                else if (item == 3) SystemClipboard::copyTextToClipboard(self->q.getCurrentValueAsText());
+                else if (item == 4) self->applyText(SystemClipboard::getTextFromClipboard());
+            });
+        }
     }
-    void mouseDoubleClick(const MouseEvent& e) override { if (!e.mods.isAltDown() && !e.mods.isCommandDown()) edit(); }
+    void mouseDoubleClick(const MouseEvent& e) override { if (!e.mods.isAltDown() && !e.mods.isCommandDown() && !e.mods.isPopupMenu()) edit(); }
     void mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& w) override
     {
         if (dragging || field.isVisible()) return; // never a second gesture inside a drag, nor under its own open field
@@ -549,6 +611,27 @@ struct Dial : Component, Timer
         else if (step && !fine) value = step(value, delta > 0 ? 1 : -1), move(0);
         else move((delta > 0 ? 1 : -1) * (fine ? .001 : .01));
         startTimer(300);
+    }
+    void applyText(const String& text)
+    {
+        if (const auto typed = p.parse(q.paramID, text))
+        {
+            if (isTimerRunning()) timerCallback();
+            attachment.setValueAsCompleteGesture(*typed);
+        }
+    }
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override
+    {
+        struct Value : AccessibilityTextValueInterface
+        {
+            explicit Value(Dial& d) : dial(d) {}
+            bool isReadOnly() const override { return false; }
+            String getCurrentValueAsString() const override { return dial.q.getCurrentValueAsText(); }
+            void setValueAsString(const String& text) override { dial.applyText(text); }
+            Dial& dial;
+        };
+        return std::make_unique<AccessibilityHandler>(*this, AccessibilityRole::slider, AccessibilityActions(),
+            AccessibilityHandler::Interfaces(std::unique_ptr<AccessibilityValueInterface>(new Value(*this))));
     }
     bool keyPressed(const KeyPress& k) override
     {
@@ -606,8 +689,9 @@ struct Controls : Group
         }
         for (const auto& l : lists)
             place(l, [this, &l](int i, int x, int y, const String& item, int w) {
-                const int left = l.row || x == 3 ? x : x - 1;
-                const int width = l.row ? item.length() + (i == 0 ? 1 : 0) : w + (x == 3 ? 1 : 2);
+                const bool leftPad = !l.row && x != 3 && x != 25;
+                const int left = x - (int) leftPad;
+                const int width = l.row ? item.length() + (i == 0 ? 1 : 0) : w + 1 + (int) leftPad;
                 word(l.id, i, left, y, width);
             });
     }
@@ -649,10 +733,17 @@ struct Controls : Group
                 if (focused) g.underline(d.x, (int) strlen(d.name), d.y);
             }
         }
+        int keyIndex = 0;
         for (const auto& l : lists)
         {
             if (!l.row) g.put(l.x, l.y, l.name, grey);
-            place(l, [&](int i, int x, int y, const String& item, int) { const bool on = roundToInt(value(l.id)) == i; g.put(x, y, item, on ? red : light, on); });
+            const int active = roundToInt(value(l.id));
+            place(l, [&](int i, int x, int y, const String& item, int) {
+                auto& key = *keys[keyIndex++];
+                key.active = active == i;
+                g.put(x, y, item, key.active ? red : key.isMouseOver() ? white : light, key.active);
+                if (key.hasKeyboardFocus(false)) g.underline(x, item.length(), y);
+            });
         }
         if (extra) extra(g);
     }
@@ -722,7 +813,10 @@ struct Editor : AudioProcessorEditor, Timer
         tier2.extra = [this](Grid& g) {
             g.put(1, 34, u("↳"), grey), title(g, 3, 34, "voices", 39, ""), title(g, 42, 34, "colour", 67, "→");
             title(g, 70, 34, "space", 89, "→"), title(g, 92, 34, "out", 103, "→");
-            g.toggle(83, 36, "reverb", tier2.value("reverbOn") > .5f);
+            auto& key = *tier2.keys.getLast();
+            g.toggle(83, 36, "reverb", key.active = tier2.value("reverbOn") > .5f);
+            if (key.isMouseOver() && !key.active) g.put(83, 36, emptyBox, white);
+            if (key.hasKeyboardFocus(false)) g.underline(85, 6, 36);
         };
         setOpaque(true), addAndMakeVisible(layer), addMouseListener(this, true), layer.setBounds(0, 0, W, H);
         for (auto* group : groups()) layer.addAndMakeVisible(group);
@@ -767,9 +861,9 @@ struct Editor : AudioProcessorEditor, Timer
         {
             String idle;
             for (auto* c : controls()) for (auto& s : c->specs) if (d->getComponentID() == s.id && s.idle) idle = s.idle();
-            return d->q.name.toLowerCase() + " " + d->q.getCurrentValueAsText() + (idle.isNotEmpty() ? u(" · ") + idle : u(" · drag · ⇧ fine · ⌥ reset · double-click types"));
+            return d->q.name.toLowerCase() + " " + d->q.getCurrentValueAsText() + (idle.isNotEmpty() ? u(" · ") + idle : u(" · drag · shift fine · alt/cmd reset · double-click types"));
         }
-        if (dynamic_cast<Key*>(hovered.getComponent())) return hovered->getTitle().toLowerCase() + u(" · click") + (hovered->getComponentID().contains(":") ? u(" · ⌥ reset · wheel") : String());
+        if (dynamic_cast<Key*>(hovered.getComponent())) return hovered->getTitle().toLowerCase() + u(" · click") + (hovered->getComponentID().contains(":") ? u(" · alt/cmd reset · wheel") : String());
         if (hovered == &cloud)
         {
             const auto& f = proc.feed;
@@ -801,11 +895,11 @@ struct Editor : AudioProcessorEditor, Timer
         if (changed || frame != drawnCloud)
         {
             drawnCloud = frame;
-            g.clear(3, 5, 100, 12);
+            g.clear(3, 5, 100, 11), g.clear(3, 16, 92, 1);
             g.ox = 3, g.oy = 5;
             cloud.draw(g);
             g.ox = g.oy = 0;
-            freeze.draw(g), show(3, 5, 100, 12);
+            show(3, 5, 100, 11), show(3, 16, 92, 1);
         }
         const auto previousHint = header.hint;
         const auto line = hint();
@@ -825,6 +919,12 @@ struct Editor : AudioProcessorEditor, Timer
         const int note = f.note;
         const bool held = f.held;
         const bool drawTiers = changed || focusChanged || line != previousHint;
+        if (drawTiers)
+        {
+            g.clear(95, 16, 8, 1), freeze.draw(g);
+            if (freeze.keys[0]->hasKeyboardFocus(false)) g.underline(97, 6, 16);
+            show(95, 16, 8, 1);
+        }
         if (drawTiers)
         {
             g.clear(0, 3, C, 1), macros.draw(g), show(0, 3, C, 1);
