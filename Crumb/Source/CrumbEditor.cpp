@@ -504,12 +504,10 @@ struct Editor : AudioProcessorEditor, Timer
     void timerCallback() override
     {
         const double t = proc.scope.clock();
-        // A picture with depth is on a 60 Hz timer for its own easing. Everything else here keeps its 30: every other
-        // tick is that picture's alone, and only planet, fan and strata have one (terrain and abacus move with the audio,
-        // which the page hands over 30 times a second).
+        // A picture with depth gets a 60 Hz timer. The controls and the terrain's spectrum hand-over stay at 30 Hz.
         if (deepOn && proc.viz >= crumb::vizPlanet && (++deepTick & 1) != 0)
         {
-            if (proc.viz < crumb::vizTerrain && !deepAll && !deep.idle()) showDepth(t);
+            if (!deepAll && (!deep.idle() || proc.viz >= crumb::vizTerrain)) showDepth(t, proc.viz != crumb::vizTerrain);
             return;
         }
         auto& scope = proc.scope;
@@ -562,57 +560,84 @@ struct Editor : AudioProcessorEditor, Timer
     }
     // A picture with depth: its frame from Depth.h (the second engine runs on its own thread), then the cells whose dots
     // changed, dot by dot.
-    void showDepth(double t)
+    void showDepth(double t, bool drainAudio = true)
     {
         crumb::depth::Settings o;
         o.fs = proc.sampleRate.load(), o.now = t;
         proc.values(o.params.data());
-        if (!deep.frame(proc.viz - crumb::vizPlanet, o) && !deepAll) return;
+        if (!deep.frame(proc.viz - crumb::vizPlanet, o, drainAudio) && !deepAll) return;
         const auto& out = deep.ui.out;
         const int dw = 2 * AW;
-        std::optional<Image::BitmapData> plates[2];
-        if (image.isValid()) plates[0].emplace(inkPlate, Image::BitmapData::readOnly), plates[1].emplace(tintPlate, Image::BitmapData::readOnly);
+        const float sx = (float) getWidth() / C, sy = (float) getHeight() / R;
+        const float cellW = (float) image.getWidth() / C, cellH = (float) image.getHeight() / R;
+        // At these sizes even the largest discs have a whole pixel between their bounds after snapping.
+        const bool separate = !deepAll && jmin(cellW / 2, cellH / 4) >= 2 * jmax(0.6f, cellW * 0.155f) + 1;
+        std::optional<Image::BitmapData> pixels, ink, tint;
+        if (image.isValid())
+        {
+            pixels.emplace(image, Image::BitmapData::readWrite);
+            ink.emplace(inkPlate, Image::BitmapData::readOnly);
+            tint.emplace(tintPlate, Image::BitmapData::readOnly);
+        }
+        std::array<Rectangle<int>, 4> dirty;
         for (int j = 0; j < AH; ++j)
-            for (int i = 0, first = -1, last = -1; i <= AW; ++i)
+            for (int i = 0; i < AW; ++i)
             {
-                bool changed = false;
-                if (i < AW)
-                    for (int q = 0; q < 8; ++q)
+                int changed = 0;
+                std::array<uint8_t, 8> previousSize {};
+                for (int q = 0; q < 8; ++q)
+                {
+                    const auto at = (size_t) (3 * ((4 * j + q / 2) * dw + 2 * i + q % 2));
+                    if (deepAll || out[at] != deepShown[at] || out[at + 1] != deepShown[at + 1] || out[at + 2] != deepShown[at + 2])
                     {
-                        const auto at = (size_t) (3 * ((4 * j + q / 2) * dw + 2 * i + q % 2));
-                        if (deepAll || out[at] != deepShown[at] || out[at + 1] != deepShown[at + 1] || out[at + 2] != deepShown[at + 2])
-                            changed = true, deepShown[at] = out[at], deepShown[at + 1] = out[at + 1], deepShown[at + 2] = out[at + 2];
+                        changed |= 1 << q;
+                        previousSize[(size_t) q] = deepShown[at + 2];
+                        deepShown[at] = out[at], deepShown[at + 1] = out[at + 1], deepShown[at + 2] = out[at + 2];
                     }
+                }
                 if (changed)
                 {
-                    first = first < 0 ? i : first, last = i;
-                    if (image.isValid()) printDepth(i, j, *plates[0], *plates[1]);
-                }
-                else if (first >= 0 && (i == AW || i - last > 8))
-                {
-                    const float sx = (float) getWidth() / C, sy = (float) getHeight() / R;
-                    repaint(Rectangle<float>(sx * (float) (AX + first), sy * (float) (AT + j), sx * (float) (last + 1 - first), sy).getSmallestIntegerContainer());
-                    first = -1;
+                    auto& band = dirty[(size_t) (4 * j / AH)];
+                    band = band.getUnion({ i, j, 1, 1 });
+                    if (pixels) printDepth(i, j, *pixels, *ink, *tint, separate ? &previousSize : nullptr, changed);
                 }
             }
+        // Coalesce nearby cells so the host can blit a few bands, and keep the meter outside those clips.
+        for (const auto& band : dirty)
+            if (!band.isEmpty()) repaint(band.translated(AX, AT).toFloat().transformedBy(AffineTransform::scale(sx, sy)).getSmallestIntegerContainer());
         deepAll = false;
     }
     // One cell of a picture with depth, on the bare page: each dot in its own ink and size, a hard-edged disc of whole
     // pixels (grid.js's dot, which is silt's).
-    void printDepth(int i, int j, const Image::BitmapData& ink, const Image::BitmapData& tint)
+    void printDepth(int i, int j, const Image::BitmapData& to, const Image::BitmapData& ink, const Image::BitmapData& tint,
+                    const std::array<uint8_t, 8>* previousSize = nullptr, int changed = 255)
     {
         const auto r = pixelsOf(AX + i, AT + j);
-        const Image::BitmapData to(image, Image::BitmapData::readWrite);
-        for (int y = r.getY(); y < r.getBottom(); ++y)
-            for (int x = r.getX(); x < r.getRight(); ++x) reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y))->setARGB(255, page.getRed(), page.getGreen(), page.getBlue());
+        // The page is #0d0d0d, so every channel has the same byte.
+        const auto erase = [&](Rectangle<int> rect) {
+            const auto bytes = (size_t) (rect.getWidth() * to.pixelStride);
+            for (int y = rect.getY(); y < rect.getBottom(); ++y)
+                std::memset(to.getPixelPointer(rect.getX(), y), page.getRed(), bytes);
+        };
+        if (previousSize == nullptr) erase(r), changed = 255;
         const float cellW = (float) image.getWidth() / C, cellH = (float) image.getHeight() / R;
         for (int q = 0; q < 8; ++q)
         {
+            if ((changed & (1 << q)) == 0) continue;
+            const float cx = ((float) (2 * (AX + i) + q % 2) + 0.5f) * cellW / 2, cy = ((float) (4 * (AT + j) + q / 2) + 0.5f) * cellH / 4;
+            const auto radius = [&](uint8_t size) { return jmax(0.6f, cellW * (float) size / 200); };
+            if (previousSize != nullptr && (*previousSize)[(size_t) q] != 0)
+            {
+                const float old = radius((*previousSize)[(size_t) q]);
+                const auto bounds = Rectangle<int>::leftTopRightBottom((int) std::floor(cx - old), (int) std::floor(cy - old),
+                    (int) std::floor(cx + old) + 1, (int) std::floor(cy + old) + 1);
+                const auto oldPixels = r.getIntersection(bounds);
+                if (!oldPixels.isEmpty()) erase(oldPixels);
+            }
             const auto at = (size_t) (3 * ((4 * j + q / 2) * 2 * AW + 2 * i + q % 2));
             const int ramp = deepShown[at], level = deepShown[at + 1];
             if (ramp == 0) continue;
-            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = jmax(0.6f, cellW * (float) deepShown[at + 2] / 200);
-            const float cx = ((float) (2 * (AX + i) + q % 2) + 0.5f) * cellW / 2, cy = ((float) (4 * (AT + j) + q / 2) + 0.5f) * cellH / 4;
+            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = radius(deepShown[at + 2]);
             // the ink: the accent from its plate, the neutrals from the tint's, cream and the clip ink as they are
             const Image::BitmapData* plate = nullptr;
             float alpha = 1;
@@ -636,8 +661,12 @@ struct Editor : AudioProcessorEditor, Timer
                 for (int x = jmax(r.getX(), px0 + inset); x < jmin(r.getRight(), px1 + 1 - inset); ++x)
                 {
                     auto* p = reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, row));
-                    const auto c = plate != nullptr ? plate->getPixelColour(x, row) : colour;
-                    p->setARGB(255, mix(p->getRed(), c.getRed()), mix(p->getGreen(), c.getGreen()), mix(p->getBlue(), c.getBlue()));
+                    if (plate == nullptr) p->setARGB(255, colour.getRed(), colour.getGreen(), colour.getBlue());
+                    else
+                    {
+                        const auto* c = reinterpret_cast<const PixelRGB*>(plate->getPixelPointer(x, row));
+                        p->setARGB(255, mix(p->getRed(), c->getRed()), mix(p->getGreen(), c->getGreen()), mix(p->getBlue(), c->getBlue()));
+                    }
                 }
             }
         }
@@ -770,9 +799,10 @@ struct Editor : AudioProcessorEditor, Timer
                     drawCell(ig, i, j);
             if (deepOn)
             {
+                const Image::BitmapData pixels(image, Image::BitmapData::readWrite);
                 const Image::BitmapData ink(inkPlate, Image::BitmapData::readOnly), tint(tintPlate, Image::BitmapData::readOnly);
                 for (int j = 0; j < AH; ++j)
-                    for (int i = 0; i < AW; ++i) printDepth(i, j, ink, tint);
+                    for (int i = 0; i < AW; ++i) printDepth(i, j, pixels, ink, tint);
             }
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));

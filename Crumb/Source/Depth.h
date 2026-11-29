@@ -18,8 +18,8 @@
 //
 // What a picture shows comes from a second engine (crumb::Probe, the processor's own DSP) run on a held stretch of the
 // input with the settings as they stand. That run happens only when a setting changes or the held stretch moves on
-// (every 3.6 s of audio), at most fifteen times a second, and never on the audio thread; a frame only eases toward the
-// last result and draws.
+// (every 3.6 s of audio, and at once when sound starts or stops), at most fifteen times a second, and never on the audio
+// thread; a frame only eases toward the last result and draws.
 #if defined(__clang__)
  #pragma STDC FP_CONTRACT OFF // no fused multiply-adds: the page has none
 #endif
@@ -109,13 +109,19 @@ struct Raster
     {
         const double area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if (std::abs(area) < 1e-6) return;
-        const int x0 = std::max(0, cell(std::floor(std::min({ a.x, b.x, c.x })))), x1 = std::min(w - 1, cell(std::ceil(std::max({ a.x, b.x, c.x }))));
-        const int y0 = std::max(0, cell(std::floor(std::min({ a.y, b.y, c.y })))), y1 = std::min(h - 1, cell(std::ceil(std::max({ a.y, b.y, c.y }))));
+        const double inverseArea = 1 / area;
+        // Visit only the pixel centres the barycentric test can reach, including its tolerance for shared edges.
+        const double minX = std::min({ a.x, b.x, c.x }), maxX = std::max({ a.x, b.x, c.x });
+        const double minY = std::min({ a.y, b.y, c.y }), maxY = std::max({ a.y, b.y, c.y });
+        const double padX = 2e-4 * (maxX - minX), padY = 2e-4 * (maxY - minY);
+        const int x0 = std::max(0, cell(std::ceil(minX - 0.5 - padX))), x1 = std::min(w - 1, cell(std::floor(maxX - 0.5 + padX)));
+        const int y0 = std::max(0, cell(std::ceil(minY - 0.5 - padY))), y1 = std::min(h - 1, cell(std::floor(maxY - 0.5 + padY)));
         for (int y = y0; y <= y1; ++y)
             for (int x = x0; x <= x1; ++x)
             {
                 const double px = x + 0.5, py = y + 0.5;
-                const double w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area, w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area, w2 = 1 - w0 - w1;
+                const double w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * inverseArea;
+                const double w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * inverseArea, w2 = 1 - w0 - w1;
                 if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
                 const double d = w0 * a.z + w1 * b.z + w2 * c.z;
                 const auto i = (size_t) (y * w + x);
@@ -228,7 +234,11 @@ struct BandResult { bool ok = false; double inp[BARS] {}, out[BARS] {}, gain[BAR
 struct Grab { bool ok = false, ran = false; long long epoch = -1, at = 0; int span = 0, warm = 0; std::vector<float> L, R, pre, held, cut; };
 struct AbacusResult { bool ok = false, hasPrev = false; Grab prev, grab; };
 struct Results { PlanetResult planet; BandResult fan, strata; AbacusResult abacus; };
-struct Row { std::array<float, BARS> dry {}, wet {}; };
+struct Row
+{
+    std::array<float, BARS> dry {}, wet {};
+    std::array<double, BARS> dryHeight {}, wetHeight {};
+};
 
 class Depth
 {
@@ -259,10 +269,20 @@ public:
     // the feed: every sample's input, left and right, and the dry and wet the 2D pictures use
     void add(const float* l, const float* q, const float* d, const float* w, int n, double fs)
     {
+        // the held stretch also moves on when sound starts after a quarter second of quiet (0.3 s on, when a stretch of it is
+        // there to hold) and when it has been quiet for half a second
+        const double rate = fs > 0 ? fs : 48000.0;
+        const long long gap = (long long) jsRound(0.25 * rate), lead = (long long) jsRound(0.3 * rate), fall = (long long) jsRound(0.5 * rate);
         for (int k = 0; k < n; ++k)
         {
             const auto i = (size_t) (total++ & MASK);
             inL[i] = l[k], inR[i] = q[k], dry[i] = d != nullptr ? d[k] : l[k], wet[i] = w != nullptr ? w[k] : l[k];
+            if (std::abs((double) l[k]) + std::abs((double) q[k]) > 1e-4)
+            {
+                if (quiet >= gap) turn = total + lead;
+                quiet = 0;
+            }
+            else if (++quiet == fall) turn = total;
         }
         if (scene == terrain && n > 0) spectrum(fs > 0 ? fs : 48000.0, n);
     }
@@ -271,7 +291,7 @@ public:
     void clear()
     {
         for (auto* v : { &inL, &inR, &dry, &wet }) std::fill(v->begin(), v->end(), 0.0f);
-        since = 0, phase = 0;
+        since = 0, phase = 0, quiet = 1LL << 40, turn = -1;
         for (auto& row : hist) row = Row();
         live = Row();
         reset();
@@ -286,7 +306,8 @@ public:
         const double dt = last < 0 ? 0 : clampd((o.now - last) / 1000, 0, 0.1), k = 1 - std::exp(-dt / EASE);
         const bool was = moving;
         last = o.now, moving = false;
-        o.epoch = (long long) std::floor((double) total / jsRound(EVERY * o.fs));
+        if (turn >= 0 && total >= turn) origin = turn, turn = -1, ++wakes;
+        o.epoch = wakes * 1000000LL + (long long) std::floor((double) std::max(0LL, total - origin) / jsRound(EVERY * o.fs));
         if (scene != terrain) // the second engine: only for a new setting or a new stretch, and not more than fifteen times a second
         {
             auto& key = keys[(size_t) scene];
@@ -330,7 +351,7 @@ public:
         const int sc = rateScale(fs), bars = BARS, n = 4096;
         if (which == planet)
         {
-            const int span = (int) jsRound(0.2 * fs), warm = 2048 * sc + 1600;
+            const int span = std::max(1, (int) jsRound(0.2 * fs)), warm = std::max(n - span, 2048 * sc + 1600);
             const auto& q = held(which, o, warm + span);
             run(o, warm + span, q.L.data(), q.R.data(), { { pBypass, 0.0f } });
             double l2 = 0, r2 = 0, peak = 0;
@@ -457,7 +478,7 @@ private:
     std::array<double, BARS> gain {};
     std::array<double, 9> gainKey {};
     bool gainSet = false, fresh = true; // fresh: there is something new to draw
-    long long drawnTotal = -1;
+    long long drawnTotal = -1, quiet = 1LL << 40, turn = -1, origin = 0, wakes = 0; // quiet: samples since the last sound; turn: where the held stretch moves on next
     int scene = -1, fftSize = 0;
     double last = -1, ranAt = -1e9;
     std::vector<double> re, im, window, cosine, sine, powerDry, powerWet;
@@ -587,11 +608,13 @@ private:
         for (int c = 0; c < 2; ++c)
         {
             auto& to = c == 0 ? live.dry : live.wet;
+            auto& height = c == 0 ? live.dryHeight : live.wetHeight;
             for (int b = 0; b < bars; ++b)
             {
                 const double v = 0.25 * raw[c][std::max(0, b - 1)] + 0.5 * raw[c][b] + 0.25 * raw[c][std::min(bars - 1, b + 1)];
                 const auto at = (size_t) b;
                 to[at] = (float) (to[at] + (v > to[at] ? up : down) * (v - to[at]));
+                height[at] = std::pow((double) to[at] / 60, 1.6) * 1.35;
             }
         }
         for (since += added; since >= every; since -= every)
@@ -608,25 +631,27 @@ private:
     void drawTerrain()
     {
         const int rows = ROWS, bars = BARS;
-        const double width = 7.6, dz = 0.38, top = 1.35, phi = 24 * PI / 180, ph = since > 0 ? phase : 0;
+        const double width = 7.6, dz = 0.38, phi = 24 * PI / 180, ph = since > 0 ? phase : 0;
         r.look({ 0, 2, -2.2 }, { 0, 2 - 10 * std::sin(phi), -2.2 + 10 * std::cos(phi) }), r.f = 90.0 * r.w / 252, r.cx = r.w / 2.0, r.cy = r.h / 2.0;
         near = 2.2, far = 9.6;
         auto X = [&](int b) { return ((double) b / (bars - 1) - 0.5) * width; };
-        auto Y = [&](double db) { return std::pow(db / 60, 1.6) * top; };
         struct Item { const Row* h; double z; int n; };
-        std::vector<Item> list;
-        list.push_back({ &live, 0, -1 });
-        for (int k = 0; k < rows; ++k) list.push_back({ &hist[(size_t) ((head - 1 - k + 2 * rows) % rows)], std::min((rows - 1) * dz, (k + ph) * dz), serial - k });
+        std::array<Item, ROWS + 1> list;
+        list[0] = { &live, 0, -1 };
+        for (int k = 0; k < rows; ++k) list[(size_t) k + 1] = { &hist[(size_t) ((head - 1 - k + 2 * rows) % rows)], std::min((rows - 1) * dz, (k + ph) * dz), serial - k };
         const double edge = width / 2, back = (rows - 1) * dz;
         for (double x = edge + width / 9; x < 14; x += width / 9)
             for (const double sx : { -x, x }) r.line(r.project(sx, 0, 0), r.project(sx, 0, back + 2.5), NEU, 96);
         for (const double z : { 0.0, back / 3, 2 * back / 3, back, back + 2.5 })
             for (const double sx : { -1.0, 1.0 }) r.line(r.project(sx * (z > back ? 0 : edge), 0, z), r.project(sx * 14, 0, z), NEU, 96);
         const auto count = list.size();
-        std::vector<std::array<V3, BARS>> pw(count), pd(count);
+        std::array<std::array<V3, BARS>, ROWS + 1> pw, pd;
         for (size_t k = 0; k < count; ++k)
             for (int i = 0; i < bars; ++i)
-                pw[k][(size_t) i] = r.project(X(i), Y(list[k].h->wet[(size_t) i]), list[k].z), pd[k][(size_t) i] = r.project(X(i), Y(list[k].h->dry[(size_t) i]), list[k].z);
+            {
+                pw[k][(size_t) i] = r.project(X(i), list[k].h->wetHeight[(size_t) i], list[k].z);
+                if (list[k].z < 1.3) pd[k][(size_t) i] = r.project(X(i), list[k].h->dryHeight[(size_t) i], list[k].z);
+            }
         for (size_t k = 0; k + 1 < count; ++k)
             for (size_t i = 0; i + 1 < (size_t) bars; ++i) r.quad(pw[k][i], pw[k][i + 1], pw[k + 1][i + 1], pw[k + 1][i], ACC, 0, 0);
         for (size_t i = 0; i + 1 < (size_t) bars; ++i)
@@ -886,8 +911,8 @@ private:
 
 // The editor's pictures with depth, live. Two Depths read the processor's scope, each from its own place in it: `ui`
 // draws on the message thread, and one more runs the second engine on a thread of its own when `ui` asks (a setting
-// changed, the held stretch moved on). The audio thread only writes the scope, as before: no lock, no allocation. The two
-// threads here pass a request and a result under a lock held for the copy alone.
+// changed, the held stretch moved on). The audio thread writes the scope. The other two threads exchange requests and
+// results through single-producer, single-consumer mailboxes.
 inline std::atomic<bool> inlineEngine { false }; // tests: an editor made while this is set runs the second engine in the frame itself (the same pictures, in step with the frames)
 class Live : private juce::Thread
 {
@@ -900,8 +925,7 @@ public:
         if (!ui.remote) return;
         ui.ask = [this](int scene, const Settings& o)
         {
-            const juce::ScopedLock l(lock);
-            request = o, requestScene = scene, requestGen = ui.gen, asked = true;
+            requests.publish([&](Request& to) { to = { o, scene, ui.gen }; });
             wake.signal();
         };
         startThread(juce::Thread::Priority::low);
@@ -917,10 +941,10 @@ public:
     std::atomic<int> runs { 0 };
 
     // one frame (message thread): what the audio thread wrote since the last, a result if one is ready, the picture
-    bool frame(int scene, Settings& o) // false: the picture is as it was
+    bool frame(int scene, Settings& o, bool drainAudio) // false: the picture is as it was
     {
         active.store(juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
-        feed(ui, seenUi, batch, true, o.fs);
+        if (drainAudio) feed(ui, seenUi, batch, true, o.fs);
         take();
         return ui.render(scene, o);
     }
@@ -928,22 +952,45 @@ public:
     {
         ui.clear();
         if (!ui.remote) return;
-        const juce::ScopedLock l(lock);
-        wipe = true, asked = false, done = false;
+        clearGeneration.store(ui.gen, std::memory_order_release);
     }
     bool idle() const { return !ui.moving && !ui.waiting; }
 
 private:
+    // Each side owns a slot and exchanges it with the middle slot. The pending bit distinguishes fresh data from the
+    // slot returned by the reader. A publish during a clear can replace an unread item without racing its reader.
+    template <typename T> struct Mailbox
+    {
+        template <typename Fill> void publish(Fill fill)
+        {
+            fill(slots[back]);
+            back = middle.exchange(back | pending, std::memory_order_acq_rel) & slotMask;
+        }
+        template <typename Read> bool take(Read read)
+        {
+            if (!ready()) return false;
+            front = middle.exchange(front, std::memory_order_acq_rel) & slotMask;
+            read(slots[front]);
+            return true;
+        }
+        bool ready() const { return (middle.load(std::memory_order_acquire) & pending) != 0; }
+
+        static constexpr unsigned pending = 4, slotMask = 3;
+        std::array<T, 3> slots {};
+        std::atomic<unsigned> middle { 1 };
+        unsigned front = 0, back = 2;
+    };
+    struct Request { Settings settings; int scene = 0, generation = 0; };
+    struct Reply { Results results; int scene = 0, generation = 0; };
+
     crumb::Scope& scope;
     Depth worker;
     uint32_t seenUi = 0, seenWorker = 0;
     std::vector<float> batch[4], batchWorker[4];
-    juce::CriticalSection lock;
     juce::WaitableEvent wake;
-    Settings request;
-    Results result;
-    int requestScene = 0, requestGen = 0, doneScene = 0, doneGen = 0;
-    bool asked = false, done = false, wipe = false;
+    Mailbox<Request> requests;
+    Mailbox<Reply> replies;
+    std::atomic<int> clearGeneration { 0 };
     std::atomic<uint32_t> active { 0 };
 
     void feed(Depth& d, uint32_t& seen, std::vector<float>* to, bool all, double fs)
@@ -961,38 +1008,36 @@ private:
     }
     void take()
     {
-        const juce::ScopedTryLock l(lock);
-        if (l.isLocked() && done) ui.accept(doneScene, result, doneGen), done = false;
+        replies.take([&](const Reply& from) { ui.accept(from.scene, from.results, from.generation); });
     }
     void run() override
     {
+        int lastClear = 0;
         while (!threadShouldExit())
         {
             const bool watched = juce::Time::getMillisecondCounter() - active.load(std::memory_order_relaxed) < 1000;
             wake.wait(watched ? 15 : 250);
             if (threadShouldExit()) break;
-            if (!watched) // no picture with depth is showing: nothing to keep up with
+            if (!watched && !requests.ready()) continue; // no depth picture to keep up with
+            Request request;
+            const bool go = requests.take([&](const Request& from) { request = from; });
+            const int clear = clearGeneration.load(std::memory_order_acquire);
+            if (clear != lastClear)
             {
-                const juce::ScopedLock l(lock);
-                if (!asked) continue;
+                worker.clear();
+                lastClear = clear;
             }
-            Settings o;
-            int scene = 0, gen = 0;
-            bool go = false, clean = false;
-            {
-                const juce::ScopedLock l(lock);
-                clean = wipe, wipe = false;
-                if (asked) o = request, scene = requestScene, gen = requestGen, asked = false, go = true;
-            }
-            if (clean) worker.clear();
             feed(worker, seenWorker, batchWorker, false, 0);
-            if (!go) continue;
+            if (!go || request.generation < clear) continue;
             const double t = juce::Time::getMillisecondCounterHiRes();
-            worker.analyse(scene, o);
+            worker.analyse(request.scene, request.settings);
             const double ms = juce::Time::getMillisecondCounterHiRes() - t;
             cost.store(ms), costSum.store(costSum.load() + ms), ++runs;
-            const juce::ScopedLock l(lock);
-            result = worker.res, doneScene = scene, doneGen = gen, done = true;
+            replies.publish([&](Reply& to) {
+                to.results = worker.res;
+                to.scene = request.scene;
+                to.generation = request.generation;
+            });
         }
     }
 };

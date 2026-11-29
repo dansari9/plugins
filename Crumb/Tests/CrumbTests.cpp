@@ -1543,6 +1543,19 @@ struct RepaintCapture : juce::CachedComponentImage
     }
 };
 
+// The Linux peer retains the dirty regions individually. The depth benchmark uses the same clip rather than charging
+// a picture repaint for the clean pixels between it and the changing output meter.
+struct DepthRepaintCapture : juce::CachedComponentImage
+{
+    juce::Component& component;
+    juce::RectangleList<int> pending;
+    explicit DepthRepaintCapture(juce::Component& c) : component(c), pending(c.getLocalBounds()) {}
+    void paint(juce::Graphics& g) override { component.paint(g); }
+    bool invalidateAll() override { pending = juce::RectangleList<int>(component.getLocalBounds()); return false; }
+    bool invalidate(const juce::Rectangle<int>& r) override { pending.add(r); return false; }
+    void releaseResources() override {}
+};
+
 // The editor redraws only cells that changed and repaints only their area: after any run of frames, the image built
 // from those partial repaints equals a render from scratch, and an idle editor (audio stopped) repaints nothing.
 static void testScopeRepaints()
@@ -1987,8 +2000,9 @@ static void testDepth()
         depthRun(1, scene, 61, [&](int block, const crumb::depth::Depth& d, const crumb::depth::Settings&) { if (block == 60) again = d.out; });
         CHECK(at60 == again);
         CHECK(lit(at60) > 600 && lit(at60, crumb::depth::ACC) > 150);
-        // 80 blocks are 2.56 s: one stretch, one setting. terrain has no second engine at all.
-        CHECK(runs == (scene == crumb::depth::terrain ? 0 : 1) && runsAt60 == runs);
+        // 80 blocks are 2.56 s, one setting: the second engine ran when the picture first showed and when the sound had
+        // filled a stretch to hold, 0.3 s in. terrain has no second engine at all.
+        CHECK(runs == (scene == crumb::depth::terrain ? 0 : 2) && runsAt60 == runs);
         for (const auto& other : pictures) CHECK(other != at60);
         pictures.push_back(at60);
         // no input: no accent but what the bare scene has (the fan's blades stand at their root), and nothing clipped
@@ -2040,13 +2054,20 @@ static void testDepth()
             testMs += 3000, timer.timerCallback();
             CHECK(shot() == still);
             std::set<juce::String> frames;
-            for (int f = 0; f < 40; ++f)
+            for (int f = 0; f < 60; ++f)
             {
                 run(p, 512, 2, 800, [f](int i) { return groove(f * 800 + i); }), testMs += 1000.0 / 60, timer.timerCallback();
                 if (threaded) juce::Thread::sleep(8);
-                if (f >= 12) frames.insert(shot()); // past the first run of the second engine
+                if (f >= 30) frames.insert(shot()); // 0.3 s of sound and the second engine's run on it are behind
             }
             CHECK(frames.size() > 2 && frames.count(still) == 0);
+            if (!threaded)
+            {
+                const auto incremental = shot();
+                // Force the backing image to be rebuilt at both scales and compare to the incremental dot edits.
+                e->createComponentSnapshot(picture, true, 2.0f);
+                CHECK(shot() == incremental);
+            }
             playing.insert(shot());
             for (int k = 0; k < 240; ++k) testMs += 1000.0 / 60, timer.timerCallback(); // stopped: it settles
             const auto settled = shot();
@@ -2740,7 +2761,7 @@ static int benchDepth()
             p.viz = crumb::vizPlanet + scene;
             auto e = fixture(p);
             e->setSize(1056 * percent / 100, 656 * percent / 100), e->setVisible(true);
-            auto* capture = new RepaintCapture(*e);
+            auto* capture = new DepthRepaintCapture(*e);
             e->setCachedComponentImage(capture);
             juce::Image image(juce::Image::ARGB, e->getWidth(), e->getHeight(), true);
             double timer = 0, dirty = 0;
@@ -2800,6 +2821,7 @@ int main(int argc, char** argv)
     if (argc == 2 && juce::String(argv[1]) == "--bench") return bench();
     if (argc == 2 && juce::String(argv[1]) == "--bench-editor") return benchEditor();
     if (argc == 2 && juce::String(argv[1]) == "--bench-depth") return benchDepth();
+    if (argc == 2 && juce::String(argv[1]) == "--depth-tests") { testDepth(); return failures == 0 ? 0 : 1; }
     if (args.size() == 2 && args[0] == "--depth-dump") return depthDump(args[1]);
     if (argc == 2 && juce::String(argv[1]) == "--golden-tests") { testGoldens(); return failures == 0 ? 0 : 1; }
     testGoldens();
