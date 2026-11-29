@@ -10,6 +10,7 @@
 #include "Crumb.h"
 #include "PresetMenu.h"
 #include "Wave.h"
+#include "Depth.h"
 #include <cstring>
 #include <optional>
 
@@ -275,6 +276,9 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu menu;
     OwnedArray<Key> arrows; // two per selector
     crumb::Wave wave;
+    crumb::depth::Live deep { proc.scope, AW, AH }; // the pictures with depth: planet .. abacus
+    std::vector<uint8> deepShown = std::vector<uint8>((size_t) (3 * 2 * AW * 4 * AH), (uint8) 0); // their dots as drawn: ink, level, twice the radius
+    bool deepOn = false, deepAll = false; // one is showing; every cell of it is to be drawn again
     uint32_t seen = 0;
     double heard = -1e9, peakAt = 0;
     float outPeak = 0;
@@ -513,7 +517,7 @@ struct Editor : AudioProcessorEditor, Timer
             cut = jmax(cut, std::abs(scope.cut[i].load(std::memory_order_relaxed))), over = jmax(over, std::abs(scope.over[i].load(std::memory_order_relaxed)));
         }
         if (fresh) heard = t, flat = false;
-        else if (!flat && t - heard > 150) wave.clear(), scope.peak = outPeak = 0, driveClip = outClip = {}, flat = true; // no audio: a flat line, nothing lit
+        else if (!flat && t - heard > 150) wave.clear(), deep.clear(), scope.peak = outPeak = 0, driveClip = outClip = {}, flat = true; // no audio: a flat line, nothing lit
         for (auto [held, now] : { std::pair { &driveClip, cut }, { &outClip, over } })
             if (now >= held->db || t - held->at > 600) *held = { now, t };
         // The output's peak, falling 20 dB a second.
@@ -523,7 +527,9 @@ struct Editor : AudioProcessorEditor, Timer
         for (int i = 0; i < numKnobs; ++i) // the parameters move the dials (also while one is typed into: not its text)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = knobValue(i); std::abs(v - k.getValue()) > 1e-6) k.setValue(v, dontSendNotification);
-        buildWave();
+        const bool deepNow = proc.viz >= crumb::vizPlanet;
+        if (deepNow != deepOn) deepOn = deepNow, deepAll = true, startTimerHz(deepNow ? 60 : 30); // these move every frame
+        if (!deepNow) buildWave();
 
         std::vector<float> now;
         for (auto* param : proc.getParameters()) now.push_back(param->getValue());
@@ -537,9 +543,85 @@ struct Editor : AudioProcessorEditor, Timer
         if (!flat && proc.viz == crumb::vizWave)
             for (const auto& c : wave.column) now.insert(now.end(), { c.dry.lo, c.dry.hi, c.wet.lo, c.wet.hi, c.gone.lo, c.gone.hi, c.cut.lo, c.cut.hi, c.over.lo, c.over.hi, (float) c.mark });
         now.push_back(flat ? 0 : wave.peak);
-        if (now == drawnFrom && proc.presetName() == drawnName) return;
-        drawnFrom = std::move(now), drawnName = proc.presetName();
-        refresh();
+        const bool same = now == drawnFrom && proc.presetName() == drawnName;
+        if (!same)
+        {
+            drawnFrom = std::move(now), drawnName = proc.presetName();
+            refresh();
+        }
+        if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(t); // (silent and settled: nothing moves)
+    }
+    // A picture with depth: its frame from Depth.h (the second engine runs on its own thread), then the cells whose dots
+    // changed, dot by dot.
+    void showDepth(double t)
+    {
+        crumb::depth::Settings o;
+        o.fs = proc.sampleRate.load(), o.now = t;
+        proc.values(o.params.data());
+        deep.frame(proc.viz - crumb::vizPlanet, o);
+        const auto& out = deep.ui.out;
+        const int dw = 2 * AW;
+        for (int j = 0; j < AH; ++j)
+            for (int i = 0, first = -1, last = -1; i <= AW; ++i)
+            {
+                bool changed = false;
+                if (i < AW)
+                    for (int q = 0; q < 8; ++q)
+                    {
+                        const auto at = (size_t) (3 * ((4 * j + q / 2) * dw + 2 * i + q % 2));
+                        if (deepAll || out[at] != deepShown[at] || out[at + 1] != deepShown[at + 1] || out[at + 2] != deepShown[at + 2])
+                            changed = true, deepShown[at] = out[at], deepShown[at + 1] = out[at + 1], deepShown[at + 2] = out[at + 2];
+                    }
+                if (changed)
+                {
+                    first = first < 0 ? i : first, last = i;
+                    if (image.isValid()) printDepth(i, j);
+                }
+                else if (first >= 0 && (i == AW || i - last > 8))
+                {
+                    const float sx = (float) getWidth() / C, sy = (float) getHeight() / R;
+                    repaint(Rectangle<float>(sx * (float) (AX + first), sy * (float) (AT + j), sx * (float) (last + 1 - first), sy).getSmallestIntegerContainer());
+                    first = -1;
+                }
+            }
+        deepAll = false;
+    }
+    // One cell of a picture with depth, on the bare page: each dot in its own ink and size (grid.js's dot).
+    void printDepth(int i, int j)
+    {
+        const auto r = pixelsOf(AX + i, AT + j);
+        const Image::BitmapData to(image, r.getX(), r.getY(), r.getWidth(), r.getHeight(), Image::BitmapData::readWrite);
+        const int w = r.getWidth(), h = r.getHeight();
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y))->setARGB(255, page.getRed(), page.getGreen(), page.getBlue());
+        const float cellW = (float) image.getWidth() / C;
+        for (int q = 0; q < 8; ++q)
+        {
+            const auto at = (size_t) (3 * ((4 * j + q / 2) * 2 * AW + 2 * i + q % 2));
+            const int ramp = deepShown[at], level = deepShown[at + 1];
+            if (ramp == 0) continue;
+            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = (float) deepShown[at + 2] / 200 * cellW;
+            const float cx = (float) w * (0.3f + 0.4f * (float) (q % 2)), cy = (float) h * (0.125f + 0.25f * (float) (q / 2));
+            // the ink: the accent from its plate, the neutrals from the tint's, cream and the clip ink as they are
+            const Image* plate = nullptr;
+            float alpha = 1;
+            Colour colour;
+            if (ramp == crumb::depth::ACC) plate = &inkPlate, alpha = ((float) roundToInt(62 + 193 * k) - 13) / 242;
+            else if (ramp == crumb::depth::NEU) plate = &tintPlate, alpha = ((float) roundToInt(44 + 192 * k) - 13) / 223;
+            else if (ramp == crumb::depth::CREAM) { const float a = 0.3f + 0.7f * k; colour = Colour((uint8) roundToInt(13 + 226 * a), (uint8) roundToInt(13 + 217 * a), (uint8) roundToInt(13 + 197 * a)); }
+            else { const float a = 0.35f + 0.65f * k; colour = Colour((uint8) roundToInt(13 + 242 * a), (uint8) roundToInt(13 + 23 * a), (uint8) roundToInt(13 + 23 * a)); }
+            for (int y = jmax(0, (int) (cy - rad - 1)); y <= jmin(h - 1, (int) (cy + rad + 1)); ++y)
+                for (int x = jmax(0, (int) (cx - rad - 1)); x <= jmin(w - 1, (int) (cx + rad + 1)); ++x)
+                {
+                    const float dx = (float) x + 0.5f - cx, dy = (float) y + 0.5f - cy, cover = jlimit(0.0f, 1.0f, rad + 0.5f - std::sqrt(dx * dx + dy * dy));
+                    if (cover <= 0) continue;
+                    const float a = alpha * cover;
+                    auto* p = reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y));
+                    const auto mix = [a](uint8 under, uint8 top) { return (uint8) ((float) under + ((float) top - (float) under) * a + 0.5f); };
+                    const auto c = plate != nullptr ? plate->getPixelAt(r.getX() + x, r.getY() + y) : colour;
+                    p->setARGB(255, mix(p->getRed(), c.getRed()), mix(p->getGreen(), c.getGreen()), mix(p->getBlue(), c.getBlue()));
+                }
+        }
     }
 
     // gulp's dial: a round braille ring of 16 x 16 dots, the value's arc (centred: from the top) and a two-dot needle.
@@ -581,13 +663,16 @@ struct Editor : AudioProcessorEditor, Timer
 
         // What the picture shows, on its corner; the picture.
         g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[proc.viz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);
-        for (auto [i, j] : wave.water) g.put(AX + i, AT + j, u("░"), rule);
-        g.braille(AX, AT, AW, AH, wave.line, accent), g.braille(AX, AT, AW, AH, wave.lost, primary, over);
-        g.braille(AX, AT, AW, AH, wave.hot, hot);
         const bool waves = proc.viz == crumb::vizWave;
-        if (!waves) g.braille(AX, AT, AW, AH, wave.ghost, primary, under);
-        g.braille(AX, AT, AW, AH, wave.taken, muted, under);
-        if (waves) g.braille(AX, AT, AW, AH, wave.ghost, showsFrames() ? kick : muted, under);
+        if (proc.viz < crumb::vizPlanet) // (a picture with depth is printed dot by dot over these cells: showDepth)
+        {
+            for (auto [i, j] : wave.water) g.put(AX + i, AT + j, u("░"), rule);
+            g.braille(AX, AT, AW, AH, wave.line, accent), g.braille(AX, AT, AW, AH, wave.lost, primary, over);
+            g.braille(AX, AT, AW, AH, wave.hot, hot);
+            if (!waves) g.braille(AX, AT, AW, AH, wave.ghost, primary, under);
+            g.braille(AX, AT, AW, AH, wave.taken, muted, under);
+            if (waves) g.braille(AX, AT, AW, AH, wave.ghost, showsFrames() ? kick : muted, under);
+        }
 
         if (!waves) // these stand on the bare page, not on the printed dots
             for (int y = AT; y < AT + AH; ++y)
@@ -664,6 +749,9 @@ struct Editor : AudioProcessorEditor, Timer
             for (int j = 0; j < R; ++j)
                 for (int i = 0; i < C; ++i)
                     drawCell(ig, i, j);
+            if (deepOn)
+                for (int j = 0; j < AH; ++j)
+                    for (int i = 0; i < AW; ++i) printDepth(i, j);
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
     }
