@@ -2134,7 +2134,12 @@ static void testDepth()
         for (int mode = crumb::vizPlanet; mode < crumb::numViz; ++mode)
         {
             p.viz = mode;
-            for (int k = 0; k < 60; ++k) testMs += 1000.0 / 60, timer.timerCallback();
+            for (int k = 0; k < 60; ++k)
+            {
+                testMs += 1000.0 / 60;
+                timer.timerCallback();
+                if (threaded) juce::Thread::sleep(8); // let the worker finish the silent scene's first probe, including the filter rim
+            }
             const auto still = shot();
             testMs += 3000, timer.timerCallback();
             CHECK(shot() == still);
@@ -2154,7 +2159,12 @@ static void testDepth()
                 CHECK(shot() == incremental);
             }
             playing.insert(shot());
-            for (int k = 0; k < 240; ++k) testMs += 1000.0 / 60, timer.timerCallback(); // stopped: it settles
+            for (int k = 0; k < 240; ++k) // stopped: it settles
+            {
+                testMs += 1000.0 / 60;
+                timer.timerCallback();
+                if (threaded && k < 60) juce::Thread::sleep(8);
+            }
             const auto settled = shot();
             for (int k = 0; k < 30; ++k) testMs += 1000.0 / 60, timer.timerCallback();
             CHECK(shot() == settled);
@@ -2255,7 +2265,7 @@ static void testPresetMenu()
     open(), all = items();
     CHECK(all.size() == 41 + 199 + 1 && std::any_of(all.begin(), all.end(), [](auto& x) { return !x.second->isVisible(); }));
     menu->keyPressed(juce::KeyPress(juce::KeyPress::endKey)), CHECK(items()[999]->isVisible());
-    juce::MouseWheelDetails wheel;
+    juce::MouseWheelDetails wheel {};
     wheel.deltaY = 1;
     const auto now = juce::Time::getCurrentTime();
     for (int k = 0; k < 100; ++k) menu->mouseWheelMove({ juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 0, 0, 0, 0, 0, menu, menu, now, {}, now, 0, false }, wheel);

@@ -82,9 +82,9 @@ choice with the session. Warm ink shows what comes out and cool ink shows what w
 - **spectrum** shows output bars from 40 Hz to 20 kHz, with missing input energy above each bar.
 - **steps** shows 48 converter holds, including the samples entering the converter and the resulting steps.
 - **packets** shows one bar per codec packet. Repeats are bright and lost packets are outlines.
-- **planet** shows the stereo input and output as clouds of dots.
+- **planet** shows output level as a sphere, with rings for stereo width in nine octave bands.
 - **fan** shows the filter's response above the input and output spectra.
-- **strata** shows the audio in layers after successive processing stages.
+- **strata** shows a spectral relief of what Crumb kept, added and removed.
 - **terrain** shows how the input and output spectra change over time.
 - **abacus** shows beads at the converter's quantisation levels.
 
