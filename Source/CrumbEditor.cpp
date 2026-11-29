@@ -278,6 +278,7 @@ struct Editor : AudioProcessorEditor, Timer
     crumb::Wave wave;
     crumb::depth::Live deep { proc.scope, AW, AH }; // the pictures with depth: planet .. abacus
     std::vector<uint8> deepShown = std::vector<uint8>((size_t) (3 * 2 * AW * 4 * AH), (uint8) 0); // their dots as drawn: ink, level, twice the radius
+    int deepTick = 0;
     bool deepOn = false, deepAll = false; // one is showing; every cell of it is to be drawn again
     uint32_t seen = 0;
     double heard = -1e9, peakAt = 0;
@@ -503,6 +504,14 @@ struct Editor : AudioProcessorEditor, Timer
     void timerCallback() override
     {
         const double t = proc.scope.clock();
+        // A picture with depth is on a 60 Hz timer for its own easing. Everything else here keeps its 30: every other
+        // tick is that picture's alone, and only planet, fan and strata have one (terrain and abacus move with the audio,
+        // which the page hands over 30 times a second).
+        if (deepOn && proc.viz >= crumb::vizPlanet && (++deepTick & 1) != 0)
+        {
+            if (proc.viz < crumb::vizTerrain && !deepAll && !deep.idle()) showDepth(t);
+            return;
+        }
         auto& scope = proc.scope;
         const auto w = scope.write.load(std::memory_order_acquire);
         const bool fresh = w != seen;
@@ -558,9 +567,11 @@ struct Editor : AudioProcessorEditor, Timer
         crumb::depth::Settings o;
         o.fs = proc.sampleRate.load(), o.now = t;
         proc.values(o.params.data());
-        deep.frame(proc.viz - crumb::vizPlanet, o);
+        if (!deep.frame(proc.viz - crumb::vizPlanet, o) && !deepAll) return;
         const auto& out = deep.ui.out;
         const int dw = 2 * AW;
+        std::optional<Image::BitmapData> plates[2];
+        if (image.isValid()) plates[0].emplace(inkPlate, Image::BitmapData::readOnly), plates[1].emplace(tintPlate, Image::BitmapData::readOnly);
         for (int j = 0; j < AH; ++j)
             for (int i = 0, first = -1, last = -1; i <= AW; ++i)
             {
@@ -575,7 +586,7 @@ struct Editor : AudioProcessorEditor, Timer
                 if (changed)
                 {
                     first = first < 0 ? i : first, last = i;
-                    if (image.isValid()) printDepth(i, j);
+                    if (image.isValid()) printDepth(i, j, *plates[0], *plates[1]);
                 }
                 else if (first >= 0 && (i == AW || i - last > 8))
                 {
@@ -586,41 +597,49 @@ struct Editor : AudioProcessorEditor, Timer
             }
         deepAll = false;
     }
-    // One cell of a picture with depth, on the bare page: each dot in its own ink and size (grid.js's dot).
-    void printDepth(int i, int j)
+    // One cell of a picture with depth, on the bare page: each dot in its own ink and size, a hard-edged disc of whole
+    // pixels (grid.js's dot, which is silt's).
+    void printDepth(int i, int j, const Image::BitmapData& ink, const Image::BitmapData& tint)
     {
         const auto r = pixelsOf(AX + i, AT + j);
-        const Image::BitmapData to(image, r.getX(), r.getY(), r.getWidth(), r.getHeight(), Image::BitmapData::readWrite);
-        const int w = r.getWidth(), h = r.getHeight();
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y))->setARGB(255, page.getRed(), page.getGreen(), page.getBlue());
-        const float cellW = (float) image.getWidth() / C;
+        const Image::BitmapData to(image, Image::BitmapData::readWrite);
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+            for (int x = r.getX(); x < r.getRight(); ++x) reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y))->setARGB(255, page.getRed(), page.getGreen(), page.getBlue());
+        const float cellW = (float) image.getWidth() / C, cellH = (float) image.getHeight() / R;
         for (int q = 0; q < 8; ++q)
         {
             const auto at = (size_t) (3 * ((4 * j + q / 2) * 2 * AW + 2 * i + q % 2));
             const int ramp = deepShown[at], level = deepShown[at + 1];
             if (ramp == 0) continue;
-            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = (float) deepShown[at + 2] / 200 * cellW;
-            const float cx = (float) w * (0.3f + 0.4f * (float) (q % 2)), cy = (float) h * (0.125f + 0.25f * (float) (q / 2));
+            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = jmax(0.6f, cellW * (float) deepShown[at + 2] / 200);
+            const float cx = ((float) (2 * (AX + i) + q % 2) + 0.5f) * cellW / 2, cy = ((float) (4 * (AT + j) + q / 2) + 0.5f) * cellH / 4;
             // the ink: the accent from its plate, the neutrals from the tint's, cream and the clip ink as they are
-            const Image* plate = nullptr;
+            const Image::BitmapData* plate = nullptr;
             float alpha = 1;
             Colour colour;
-            if (ramp == crumb::depth::ACC) plate = &inkPlate, alpha = ((float) roundToInt(62 + 193 * k) - 13) / 242;
-            else if (ramp == crumb::depth::NEU) plate = &tintPlate, alpha = ((float) roundToInt(44 + 192 * k) - 13) / 223;
+            if (ramp == crumb::depth::ACC) plate = &ink, alpha = ((float) roundToInt(62 + 193 * k) - 13) / 242;
+            else if (ramp == crumb::depth::NEU) plate = &tint, alpha = ((float) roundToInt(44 + 192 * k) - 13) / 223;
             else if (ramp == crumb::depth::CREAM) { const float a = 0.3f + 0.7f * k; colour = Colour((uint8) roundToInt(13 + 226 * a), (uint8) roundToInt(13 + 217 * a), (uint8) roundToInt(13 + 197 * a)); }
             else { const float a = 0.35f + 0.65f * k; colour = Colour((uint8) roundToInt(13 + 242 * a), (uint8) roundToInt(13 + 23 * a), (uint8) roundToInt(13 + 23 * a)); }
-            for (int y = jmax(0, (int) (cy - rad - 1)); y <= jmin(h - 1, (int) (cy + rad + 1)); ++y)
-                for (int x = jmax(0, (int) (cx - rad - 1)); x <= jmin(w - 1, (int) (cx + rad + 1)); ++x)
+            const int px0 = (int) std::floor(cx - rad), px1 = (int) std::floor(cx + rad), py0 = (int) std::floor(cy - rad), py1 = (int) std::floor(cy + rad);
+            const float a = (float) (px1 - px0 + 1) / 2, b = (float) (py1 - py0 + 1) / 2;
+            const auto mix = [alpha](uint8 under, uint8 top) { return (uint8) ((float) under + ((float) top - (float) under) * alpha + 0.5f); };
+            for (int row = jmax(py0, r.getY()); row <= jmin(py1, r.getBottom() - 1); ++row)
+            {
+                const int edge = jmin(row - py0, py1 - row);
+                int inset = 0;
+                if (px1 - px0 >= 2 && py1 - py0 >= 2)
                 {
-                    const float dx = (float) x + 0.5f - cx, dy = (float) y + 0.5f - cy, cover = jlimit(0.0f, 1.0f, rad + 0.5f - std::sqrt(dx * dx + dy * dy));
-                    if (cover <= 0) continue;
-                    const float a = alpha * cover;
-                    auto* p = reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, y));
-                    const auto mix = [a](uint8 under, uint8 top) { return (uint8) ((float) under + ((float) top - (float) under) * a + 0.5f); };
-                    const auto c = plate != nullptr ? plate->getPixelAt(r.getX() + x, r.getY() + y) : colour;
+                    if (px1 - px0 <= 5) inset = edge == 0 ? (px1 - px0 == 5 && py1 - py0 >= 5 ? 2 : 1) : edge == 1 && px1 - px0 == 5 && py1 - py0 >= 5 ? 1 : 0;
+                    else { const float v = ((float) row + 0.5f - (float) py0 - b) / b; inset = (int) std::floor(a * (1 - std::sqrt(jmax(0.0f, 1 - v * v))) + 0.5f); }
+                }
+                for (int x = jmax(r.getX(), px0 + inset); x < jmin(r.getRight(), px1 + 1 - inset); ++x)
+                {
+                    auto* p = reinterpret_cast<PixelRGB*>(to.getPixelPointer(x, row));
+                    const auto c = plate != nullptr ? plate->getPixelColour(x, row) : colour;
                     p->setARGB(255, mix(p->getRed(), c.getRed()), mix(p->getGreen(), c.getGreen()), mix(p->getBlue(), c.getBlue()));
                 }
+            }
         }
     }
 
@@ -750,8 +769,11 @@ struct Editor : AudioProcessorEditor, Timer
                 for (int i = 0; i < C; ++i)
                     drawCell(ig, i, j);
             if (deepOn)
+            {
+                const Image::BitmapData ink(inkPlate, Image::BitmapData::readOnly), tint(tintPlate, Image::BitmapData::readOnly);
                 for (int j = 0; j < AH; ++j)
-                    for (int i = 0; i < AW; ++i) printDepth(i, j);
+                    for (int i = 0; i < AW; ++i) printDepth(i, j, ink, tint);
+            }
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
     }

@@ -1,11 +1,14 @@
 // CrumbTests: drives the real processor and editor without a host. Exit code 1 on failure.
 //   CrumbTests --screenshot a.png [width] [clip|quiet|crush]   render the editor at 1x after a drum + bass loop
+//   CrumbTests --depth-dump out.bin           the pictures with depth as dots, for the site's tools/crumb/depth-parity.mjs
+//   CrumbTests --bench-depth                    their cost: a frame, a run of the second engine, the editor at 60 fps
 //   CrumbTests --plates dir                   the editor's riso plates as PNGs (the site's public/riso/crumb-*.png)
 //   CrumbTests --render in.f32 out.f32 [preset=n] [id=value ...]   stereo interleaved float32 at 48 kHz, 128-sample blocks
 //   CrumbTests --feed in.f32 out.f32 [preset=n] [id=value ...]     the display feed instead (dry, wet, gone, mark, cut, over per sample)
 //   CrumbTests --bench | --bench-editor       DSP and editor timings
 #include "Crumb.h"
 #include "Wave.h"
+#include "Depth.h"
 #include "BinaryData.h"
 #include <juce_cryptography/juce_cryptography.h>
 #define SCREENSHOT_PRESET 28 // "56k stream", the approved frame's state
@@ -1845,7 +1848,7 @@ static void testPictures()
     const auto shot = [&] { return pixels(e->createComponentSnapshot(picture)); };
     const auto press = [&](const char* id) { dynamic_cast<juce::Button*>(find(*e, id))->onClick(), timer.timerCallback(); };
     std::set<juce::String> stills, moving;
-    for (int mode = 0; mode < crumb::numViz; ++mode)
+    for (int mode = 0; mode < crumb::vizPlanet; ++mode) // the flat pictures (those with depth: testDepth)
     {
         CHECK(p.viz == mode);
         for (int k = 0; k < 10; ++k) testMs += 1000.0 / 30, timer.timerCallback();
@@ -1866,8 +1869,10 @@ static void testPictures()
         if (mode < 3) press("viz+");
     }
     CHECK(stills.size() == 4 && moving.size() == 4);
-    press("viz+"), CHECK(p.viz == 0);
-    press("viz-"), CHECK(p.viz == 3);
+    press("viz+"), CHECK(p.viz == crumb::vizPlanet);
+    p.viz = crumb::numViz - 1, press("viz+"), CHECK(p.viz == 0);
+    press("viz-"), CHECK(p.viz == crumb::numViz - 1);
+    p.viz = 3, timer.timerCallback();
     CHECK(find(*e, "viz+")->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && p.viz == 2);
     press("viz"), CHECK(p.viz == 3);
     p.setCurrentProgram(5), p.randomize(4), p.selectAb(1), p.setCurrentProgram(9), p.selectAb(0);
@@ -1877,7 +1882,7 @@ static void testPictures()
     Proc q2;
     load(q2, m), CHECK(q2.viz == 3);
     load(q2, v3Fixture()), CHECK(q2.viz == 0); // an older session: the wave
-    for (auto* t : { "9", "-1", "x" }) load(q2, blob(juce::String("<CRUMB viz=\"") + t + "\"/>")), CHECK(q2.viz >= 0 && q2.viz < crumb::numViz);
+    for (auto* t : { "9", "99", "-1", "x" }) load(q2, blob(juce::String("<CRUMB viz=\"") + t + "\"/>")), CHECK(q2.viz >= 0 && q2.viz < crumb::numViz);
     // what the crush stage is fed and holds is in the feed: with nothing crushed it is the input, at 4 bits a hold is 16 levels
     Proc c;
     set(c, cleanCrush), set(c, "rate", 44100), prepare(c, 44100, 512, 1);
@@ -1893,6 +1898,166 @@ static void testPictures()
 }
 
 // A rule down between every two sections, the header rule's ink and weight, clear of every glyph beside it.
+
+// ---------------------------------------------------------------- the pictures with depth (Depth.h)
+// The fixed stereo input of the parity check: the site's tools/crumb/depth-signal.mjs, the same integers and arithmetic.
+static void depthSignal(double fs, int n, std::vector<float>& left, std::vector<float>& right)
+{
+    left.resize((size_t) n), right.resize((size_t) n);
+    uint32_t seed = 0x1234567;
+    const auto noise = [&] { seed = seed * 1664525u + 1013904223u; return (double) (seed >> 8) / 8388608.0 - 1; };
+    const auto saw = [fs](double hz, int i) { const double p = hz * i / fs; return 2 * (p - std::floor(p)) - 1; };
+    const int every = (int) std::floor(0.25 * fs + 0.5);
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = (i % every) / fs, fall = 1 + 40 * t, burst = 1 / (fall * fall), a = noise(), b = noise();
+        left[(size_t) i] = (float) (0.22 * saw(110, i) + 0.16 * saw(331, i) + 0.5 * burst * saw(55, i) + 0.05 * a + 0.1 * burst * b);
+        right[(size_t) i] = (float) (0.22 * saw(111, i) + 0.16 * saw(442, i) + 0.5 * burst * saw(55, i) + 0.05 * b - 0.1 * burst * a);
+    }
+}
+// One run of the parity scenario: the processor on the fixed input in 128-sample blocks, a Depth fed 1536 samples at a
+// time and drawn twice after each (60 frames a second), its second engine in the frame. `each(block, depth)` after every block.
+static const std::vector<std::pair<int, Settings>> depthSets { { 1, {} }, { 3, { { "bits", 4 }, { "rate", 6000 }, { "dither", 40 } } }, { 28, { { "preamp", 9 } } }, { 0, { { "lowCut", 300 }, { "highCut", 5000 }, { "reso", 60 }, { "rate", 12000 } } } };
+template <typename Each>
+static void depthRun(int set, int scene, int blocks, Each each)
+{
+    const double fs = 48000;
+    const int size = 1536;
+    static std::vector<float> left, right;
+    if (left.empty()) depthSignal(fs, 160 * size, left, right);
+    Proc p;
+    p.setCurrentProgram(depthSets[(size_t) set].first), ::set(p, depthSets[(size_t) set].second);
+    prepare(p, fs, 128, 2);
+    crumb::depth::Depth d;
+    crumb::depth::Settings o;
+    o.fs = fs, p.values(o.params.data());
+    juce::AudioBuffer<float> b(2, 128);
+    juce::MidiBuffer midi;
+    std::vector<float> feed[4];
+    for (auto& f : feed) f.resize((size_t) size);
+    double now = 0;
+    for (int block = 0, at = 0; block < blocks; ++block)
+    {
+        for (int k = 0; k < size; k += 128, at += 128)
+        {
+            for (int i = 0; i < 128; ++i) b.setSample(0, i, left[(size_t) (at + i)]), b.setSample(1, i, right[(size_t) (at + i)]);
+            p.processBlock(b, midi);
+            for (int i = 0; i < 128; ++i)
+            {
+                const auto from = (size_t) ((at + i) & (crumb::Scope::size - 1)), to = (size_t) (k + i);
+                feed[0][to] = p.scope.inL[from].load(), feed[1][to] = p.scope.inR[from].load(), feed[2][to] = p.scope.dry[from].load(), feed[3][to] = p.scope.wet[from].load();
+            }
+        }
+        d.add(feed[0].data(), feed[1].data(), feed[2].data(), feed[3].data(), size, fs);
+        for (int k = 0; k < 2; ++k) now += 1000.0 / 60, o.now = now, d.render(scene, o);
+        each(block, d, o);
+    }
+}
+static int depthDump(const juce::String& path)
+{
+    juce::MemoryOutputStream out;
+    out.write("CRDP", 4);
+    for (int set = 0; set < (int) depthSets.size(); ++set)
+        for (int scene = 0; scene < crumb::depth::numScenes; ++scene)
+            depthRun(set, scene, 160, [&](int block, const crumb::depth::Depth& d, const crumb::depth::Settings& o) {
+                if (block != 60 && block != 125 && block != 159) return;
+                out.writeInt(set), out.writeInt(scene), out.writeInt(block), out.writeInt(d.r.w), out.writeInt(d.r.h);
+                for (const float v : o.params) out.writeFloat(v);
+                out.write(d.out.data(), d.out.size());
+            });
+    auto file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
+    return file.replaceWithData(out.getData(), out.getDataSize()) ? 0 : 1;
+}
+static int lit(const std::vector<uint8_t>& dots, int ink = 0)
+{
+    int n = 0;
+    for (size_t i = 0; i < dots.size(); i += 3) n += (ink == 0 ? dots[i] != 0 : dots[i] == ink) ? 1 : 0;
+    return n;
+}
+// Each picture draws something of its own from the same input, in the accent; with no input it is the bare scene; the
+// second engine runs for a new stretch or a new setting and not otherwise; the same input draws the same dots again.
+static void testDepth()
+{
+    std::vector<std::vector<uint8_t>> pictures;
+    for (int scene = 0; scene < crumb::depth::numScenes; ++scene)
+    {
+        std::vector<uint8_t> at60, again;
+        int runsAt60 = 0, runs = 0;
+        depthRun(1, scene, 80, [&](int block, const crumb::depth::Depth& d, const crumb::depth::Settings&) { if (block == 60) at60 = d.out, runsAt60 = d.analyses; runs = d.analyses; });
+        depthRun(1, scene, 61, [&](int block, const crumb::depth::Depth& d, const crumb::depth::Settings&) { if (block == 60) again = d.out; });
+        CHECK(at60 == again);
+        CHECK(lit(at60) > 600 && lit(at60, crumb::depth::ACC) > 150);
+        // 80 blocks are 2.56 s: one stretch, one setting. terrain has no second engine at all.
+        CHECK(runs == (scene == crumb::depth::terrain ? 0 : 1) && runsAt60 == runs);
+        for (const auto& other : pictures) CHECK(other != at60);
+        pictures.push_back(at60);
+        // no input: no accent but what the bare scene has (the fan's blades stand at their root), and nothing clipped
+        crumb::depth::Depth quiet;
+        crumb::depth::Settings o;
+        Proc p;
+        p.values(o.params.data());
+        for (int f = 0; f < 4; ++f) o.now = 20.0 * f, quiet.render(scene, o);
+        CHECK(lit(quiet.out, crumb::depth::HOT) == 0 && lit(quiet.out, crumb::depth::ACC) < lit(at60, crumb::depth::ACC) && !quiet.moving);
+        // a setting changed: the second engine again, once, and not again until the next
+        if (scene != crumb::depth::terrain)
+        {
+            crumb::depth::Depth d;
+            std::vector<float> zero(4800, 0.0f), tone(4800);
+            for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.4f * (float) std::sin(0.05 * (double) i);
+            d.add(tone.data(), tone.data(), tone.data(), tone.data(), 4800, 48000);
+            for (int f = 0; f < 10; ++f) o.now = 1000 + 16.0 * f, d.render(scene, o);
+            CHECK(d.analyses == 1);
+            o.params[crumb::depth::pBits] = 3;
+            for (int f = 0; f < 10; ++f) o.now = 2000 + 1.0 * f, d.render(scene, o); // ten frames in 10 ms
+            CHECK(d.analyses == 2);
+            for (int f = 0; f < 10; ++f) o.params[crumb::depth::pPreamp] = (float) f, o.now = 2010 + 1.0 * f, d.render(scene, o); // a drag: not more than fifteen a second
+            CHECK(d.analyses == 2);
+            o.now = 2100, d.render(scene, o);
+            CHECK(d.analyses == 3);
+            d.clear();
+            for (int f = 0; f < 200; ++f) o.now = 3000 + 16.0 * f, d.render(scene, o);
+            CHECK(!d.moving && lit(d.out, crumb::depth::HOT) == 0);
+        }
+    }
+    // in the editor: each shows, moves while there is audio, and stands still after it; the second engine on its thread
+    for (const bool threaded : { false, true })
+    {
+        crumb::depth::inlineEngine = !threaded;
+        Proc p;
+        p.scope.clock = testClock, testMs = 0;
+        p.setCurrentProgram(1), prepare(p, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        auto& timer = dynamic_cast<juce::Timer&>(*e);
+        timer.stopTimer();
+        const juce::Rectangle<int> picture(24, 80, 1008, 256);
+        const auto shot = [&] { return pixels(e->createComponentSnapshot(picture)); };
+        std::set<juce::String> stills, playing;
+        for (int mode = crumb::vizPlanet; mode < crumb::numViz; ++mode)
+        {
+            p.viz = mode;
+            for (int k = 0; k < 60; ++k) testMs += 1000.0 / 60, timer.timerCallback();
+            const auto still = shot();
+            testMs += 3000, timer.timerCallback();
+            CHECK(shot() == still);
+            std::set<juce::String> frames;
+            for (int f = 0; f < 40; ++f)
+            {
+                run(p, 512, 2, 800, [f](int i) { return groove(f * 800 + i); }), testMs += 1000.0 / 60, timer.timerCallback();
+                if (threaded) juce::Thread::sleep(8);
+                if (f >= 12) frames.insert(shot()); // past the first run of the second engine
+            }
+            CHECK(frames.size() > 2 && frames.count(still) == 0);
+            playing.insert(shot());
+            for (int k = 0; k < 240; ++k) testMs += 1000.0 / 60, timer.timerCallback(); // stopped: it settles
+            const auto settled = shot();
+            for (int k = 0; k < 30; ++k) testMs += 1000.0 / 60, timer.timerCallback();
+            CHECK(shot() == settled);
+            stills.insert(still);
+        }
+        CHECK(stills.size() == 5 && playing.size() == 5);
+    }
+    crumb::depth::inlineEngine = true;
+}
 static void testDividers()
 {
     Proc p;
@@ -2530,6 +2695,74 @@ static int benchEditor()
     return 0;
 }
 
+// What the pictures with depth cost: a frame's draw and a run of the second engine for each (Depth alone), then the
+// editor itself at 60 frames a second (its timer and the repaint of what it invalidated), its second engine on its thread.
+static int benchDepth()
+{
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    double analysis[crumb::depth::numScenes] {};
+    for (int scene = 0; scene < crumb::depth::numScenes; ++scene)
+    {
+        double draw = 0, worst = 0, engine = 0;
+        int frames = 0, runs = 0;
+        // the scenario, with a setting moved every fourth frame: every such frame also runs the second engine
+        const double fs = 48000;
+        std::vector<float> left, right;
+        depthSignal(fs, 160 * 1536, left, right);
+        crumb::depth::Depth d;
+        crumb::depth::Settings o;
+        Proc p;
+        p.setCurrentProgram(1), p.values(o.params.data()), o.fs = fs;
+        for (int block = 0; block < 160; ++block)
+        {
+            d.add(left.data() + block * 1536, right.data() + block * 1536, left.data() + block * 1536, right.data() + block * 1536, 1536, fs);
+            for (int k = 0; k < 2; ++k)
+            {
+                o.now += 1000.0 / 60;
+                if (block >= 40 && block % 8 == 0 && k == 0) o.params[crumb::depth::pOutput] = (float) (block % 7);
+                const int before = d.analyses;
+                const auto t0 = Clock::now();
+                const bool drawn = d.render(scene, o);
+                const double t = ms(t0, Clock::now());
+                if (d.analyses != before) { if (block >= 40) engine += t, ++runs; }
+                else if (block >= 20 && drawn) draw += t, worst = juce::jmax(worst, t), ++frames; // (a frame with nothing new draws nothing)
+            }
+        }
+        analysis[scene] = runs > 0 ? engine / runs - draw / frames : 0;
+        std::cout << crumb::depth::names[scene] << ": draw " << draw / frames << " ms a frame (worst " << worst << "), second engine " << analysis[scene] << " ms a run (" << runs << " runs)\n";
+    }
+    crumb::depth::inlineEngine = false;
+    for (int percent : { 100, 200 })
+        for (int scene = 0; scene < crumb::depth::numScenes; ++scene)
+        {
+            Proc p;
+            p.viz = crumb::vizPlanet + scene;
+            auto e = fixture(p);
+            e->setSize(1056 * percent / 100, 656 * percent / 100), e->setVisible(true);
+            auto* capture = new RepaintCapture(*e);
+            e->setCachedComponentImage(capture);
+            juce::Image image(juce::Image::ARGB, e->getWidth(), e->getHeight(), true);
+            double timer = 0, dirty = 0;
+            const int count = 600;
+            for (int frame = -60; frame < count; ++frame)
+            {
+                testMs += 1000.0 / 60;
+                run(p, 512, 2, 800, [frame](int i) { return groove(60000 + frame * 800 + i); });
+                const auto t0 = Clock::now();
+                dynamic_cast<juce::Timer&>(*e).timerCallback();
+                const auto t1 = Clock::now();
+                { juce::Graphics g(image); g.reduceClipRegion(capture->pending), capture->pending = {}, e->paintEntireComponent(g, false); }
+                if (frame >= 0) timer += ms(t0, t1), dirty += ms(t1, Clock::now());
+                juce::Thread::sleep(1); // (the second engine's thread gets its turn)
+            }
+            const double frameMs = (timer + dirty) / count, steady = 60 * frameMs / 10 + analysis[scene] / 3.6 / 10, dragged = 60 * frameMs / 10 + 15 * analysis[scene] / 10;
+            std::cout << percent << " % " << crumb::depth::names[scene] << ": timerCallback " << timer / count << " ms, invalidated-region paint " << dirty / count << " ms; at 60 fps "
+                      << steady << " % of a core (a knob dragged, 15 runs a second: " << dragged << " %)\n";
+        }
+    return 0;
+}
+
 #if JUCE_LINUX
 #include <dlfcn.h>
 // JUCE ignores X errors only in its own apps (a host has them too); without that, Xlib's default handler exits on the
@@ -2549,6 +2782,7 @@ int main(int argc, char** argv)
 #endif
     const juce::ScopedJuceInitialiser_GUI gui;
     juce::StringArray args(argv + 1, argc - 1);
+    crumb::depth::inlineEngine = true; // the pictures' second engine in the frame itself: every frame here is repeatable (testDepth and --bench-depth also run it on its thread)
     if (args.size() >= 2 && args[0] == "--screenshot")
     {
         Proc p;
@@ -2565,6 +2799,8 @@ int main(int argc, char** argv)
     if (args.size() >= 3 && (args[0] == "--render" || args[0] == "--feed")) return renderFile(args);
     if (argc == 2 && juce::String(argv[1]) == "--bench") return bench();
     if (argc == 2 && juce::String(argv[1]) == "--bench-editor") return benchEditor();
+    if (argc == 2 && juce::String(argv[1]) == "--bench-depth") return benchDepth();
+    if (args.size() == 2 && args[0] == "--depth-dump") return depthDump(args[1]);
     if (argc == 2 && juce::String(argv[1]) == "--golden-tests") { testGoldens(); return failures == 0 ? 0 : 1; }
     testGoldens();
     testIdentity();
@@ -2594,6 +2830,7 @@ int main(int argc, char** argv)
     testLegacyEditor();
     testRateDial();
     testPictures();
+    testDepth();
     testDividers();
     testPresetMenu();
     testMeter();

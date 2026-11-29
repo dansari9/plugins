@@ -254,7 +254,7 @@ public:
         for (auto& k : keys) k.set = false;
         res = Results();
         for (auto& s : still) s.epoch = -1;
-        gainSet = false, ++gen, waiting = false;
+        gainSet = false, ++gen, waiting = false, fresh = true;
     }
     // the feed: every sample's input, left and right, and the dry and wet the 2D pictures use
     void add(const float* l, const float* q, const float* d, const float* w, int n, double fs)
@@ -276,12 +276,15 @@ public:
         live = Row();
         reset();
     }
-    // one frame of `scene` into `out`. o: fs, params (ID order), now (ms)
-    void render(int which, Settings& o)
+    // one frame of `scene` into `out`. o: fs, params (ID order), now (ms). False: nothing has changed since the last
+    // frame (no new result, nothing still easing, no new audio under a picture that follows it), `out` is as it was.
+    bool render(int which, Settings& o)
     {
+        const bool other = which != scene;
         scene = which;
         o.bits = (int) o.params[pBits], o.rate = o.params[pRate];
         const double dt = last < 0 ? 0 : clampd((o.now - last) / 1000, 0, 0.1), k = 1 - std::exp(-dt / EASE);
+        const bool was = moving;
         last = o.now, moving = false;
         o.epoch = (long long) std::floor((double) total / jsRound(EVERY * o.fs));
         if (scene != terrain) // the second engine: only for a new setting or a new stretch, and not more than fifteen times a second
@@ -296,6 +299,9 @@ public:
             }
             if (!same || waiting) moving = true;
         }
+        const bool follows = scene == terrain || scene == abacus; // these move with the audio itself
+        if (!(other || was || fresh || moving || (follows && total != drawnTotal))) return false;
+        fresh = false, drawnTotal = total;
         r.clear();
         if (scene == planet) drawPlanet(k);
         else if (scene == fan) drawFan(o, k);
@@ -303,12 +309,13 @@ public:
         else if (scene == abacus) drawAbacus(o);
         else drawTerrain();
         r.emit(near, far, out.data());
+        return true;
     }
     // a result from elsewhere (the analysis thread's), taken on the drawing thread
     void accept(int which, const Results& from, int generation)
     {
         if (generation != gen) return;
-        waiting = false;
+        waiting = false, fresh = true;
         if (which == planet) res.planet = from.planet;
         else if (which == fan) res.fan = from.fan;
         else if (which == strata) res.strata = from.strata;
@@ -318,6 +325,7 @@ public:
     // ================================================================ the second engine
     void analyse(int which, const Settings& o)
     {
+        fresh = true;
         const double fs = o.fs;
         const int sc = rateScale(fs), bars = BARS, n = 4096;
         if (which == planet)
@@ -448,7 +456,8 @@ private:
     std::vector<float> bufL, bufR; // the second engine's input, then its output
     std::array<double, BARS> gain {};
     std::array<double, 9> gainKey {};
-    bool gainSet = false;
+    bool gainSet = false, fresh = true; // fresh: there is something new to draw
+    long long drawnTotal = -1;
     int scene = -1, fftSize = 0;
     double last = -1, ranAt = -1e9;
     std::vector<double> re, im, window, cosine, sine, powerDry, powerWet;
@@ -879,14 +888,16 @@ private:
 // draws on the message thread, and one more runs the second engine on a thread of its own when `ui` asks (a setting
 // changed, the held stretch moved on). The audio thread only writes the scope, as before: no lock, no allocation. The two
 // threads here pass a request and a result under a lock held for the copy alone.
+inline std::atomic<bool> inlineEngine { false }; // tests: an editor made while this is set runs the second engine in the frame itself (the same pictures, in step with the frames)
 class Live : private juce::Thread
 {
 public:
-    Live(crumb::Scope& s, int cells, int rows) : Thread("crumb pictures"), ui(cells, rows, true), scope(s)
+    Live(crumb::Scope& s, int cells, int rows) : Thread("crumb pictures"), ui(cells, rows, !inlineEngine.load()), scope(s)
     {
         seenUi = seenWorker = scope.write.load(std::memory_order_acquire) - (uint32_t) crumb::Scope::size;
         for (auto& b : batch) b.resize((size_t) crumb::Scope::size);
         for (auto& b : batchWorker) b.resize((size_t) crumb::Scope::size);
+        if (!ui.remote) return;
         ui.ask = [this](int scene, const Settings& o)
         {
             const juce::ScopedLock l(lock);
@@ -900,21 +911,23 @@ public:
         signalThreadShouldExit(), wake.signal();
         stopThread(10000);
     }
+    int engineRuns() const { return ui.remote ? runs.load() : ui.analyses; }
     Depth ui;
     std::atomic<double> cost { 0 }, costSum { 0 }; // ms: the last run of the second engine, and all of them
     std::atomic<int> runs { 0 };
 
     // one frame (message thread): what the audio thread wrote since the last, a result if one is ready, the picture
-    void frame(int scene, Settings& o)
+    bool frame(int scene, Settings& o) // false: the picture is as it was
     {
         active.store(juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
         feed(ui, seenUi, batch, true, o.fs);
         take();
-        ui.render(scene, o);
+        return ui.render(scene, o);
     }
     void clear() // no audio
     {
         ui.clear();
+        if (!ui.remote) return;
         const juce::ScopedLock l(lock);
         wipe = true, asked = false, done = false;
     }
