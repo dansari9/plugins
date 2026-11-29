@@ -2112,7 +2112,7 @@ static void testDepth()
             CHECK(d.analyses == 2);
             for (int f = 0; f < 10; ++f) o.params[crumb::depth::pPreamp] = (float) f, o.now = 2010 + 1.0 * f, d.render(scene, o); // a drag: not more than fifteen a second
             CHECK(d.analyses == 2);
-            o.now = 2100, d.render(scene, o);
+            o.now = 2000 + crumb::depth::probeSpacingMs[scene], d.render(scene, o);
             CHECK(d.analyses == 3);
             d.clear();
             for (int f = 0; f < 200; ++f) o.now = 3000 + 16.0 * f, d.render(scene, o);
@@ -2826,7 +2826,7 @@ static int benchDepth()
     {
         double draw = 0, worst = 0, engine = 0;
         int frames = 0, runs = 0;
-        // the scenario, with a setting moved every fourth frame: every such frame also runs the second engine
+        // Change a setting on each timed probe, including the filter response for the fan.
         const double fs = 48000;
         std::vector<float> left, right;
         depthSignal(fs, 160 * 1536, left, right);
@@ -2840,7 +2840,11 @@ static int benchDepth()
             for (int k = 0; k < 2; ++k)
             {
                 o.now += 1000.0 / 60;
-                if (block >= 40 && block % 8 == 0 && k == 0) o.params[crumb::depth::pOutput] = (float) (block % 7);
+                if (block >= 40 && block % 8 == 0 && k == 0)
+                {
+                    if (scene == crumb::depth::fan) o.params[crumb::depth::pHighCut] = (float) (6300 + 400 * (block % 7));
+                    else o.params[crumb::depth::pOutput] = (float) (block % 7);
+                }
                 const int before = d.analyses;
                 const auto t0 = Clock::now();
                 const bool drawn = d.render(scene, o);
@@ -2876,9 +2880,12 @@ static int benchDepth()
                 if (frame >= 0) timer += ms(t0, t1), dirty += ms(t1, Clock::now());
                 juce::Thread::sleep(1); // (the second engine's thread gets its turn)
             }
-            const double frameMs = (timer + dirty) / count, steady = 60 * frameMs / 10 + analysis[scene] / 3.6 / 10, dragged = 60 * frameMs / 10 + 15 * analysis[scene] / 10;
+            const int spacing = crumb::depth::probeSpacingMs[scene];
+            const double maxRuns = spacing > 0 ? 1000.0 / spacing : 0;
+            const double frameMs = (timer + dirty) / count, steady = 60 * frameMs / 10 + analysis[scene] / 3.6 / 10;
+            const double dragged = 60 * frameMs / 10 + maxRuns * analysis[scene] / 10;
             std::cout << percent << " % " << crumb::depth::names[scene] << ": timerCallback " << timer / count << " ms, invalidated-region paint " << dirty / count << " ms; at 60 fps "
-                      << steady << " % of a core (a knob dragged, 15 runs a second: " << dragged << " %)\n";
+                      << steady << " % of a core (estimate at " << maxRuns << " probes/s: " << dragged << " %)\n";
         }
     return 0;
 }

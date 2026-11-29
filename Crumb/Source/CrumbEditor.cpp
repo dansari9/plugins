@@ -292,6 +292,7 @@ struct Editor : AudioProcessorEditor, Timer
     Grid shown;
     std::vector<float> drawnFrom; // what the shown grid was built from: the same again means idle, nothing to rebuild
     String drawnName;
+    std::array<int, 3> drawnMeters {};
     Image image, inkPlate, tintPlate, paperPlate; // the shown grid and the plates, in device pixels
     std::vector<uint8> dotMasks[4]; // coverage of one cell's eight dots and the shade's four, per cell size (w, h each one of two)
     Font fonts[2] { mono(1, false), mono(1, true) };
@@ -559,7 +560,7 @@ struct Editor : AudioProcessorEditor, Timer
 
         std::vector<float> now;
         for (auto* param : proc.getParameters()) now.push_back(param->getValue());
-        now.insert(now.end(), { (float) proc.preset.load(), (float) proc.abSlot(), (float) showsFrames(), (float) meter(driveClip), (float) meter(outClip), (float) roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)) });
+        now.insert(now.end(), { (float) proc.preset.load(), (float) proc.abSlot(), (float) showsFrames() });
         int hovered = 0;
         for (auto* key : arrows) hovered = 2 * hovered + (key->isMouseOver() ? 1 : 0);
         now.push_back((float) hovered);
@@ -569,6 +570,7 @@ struct Editor : AudioProcessorEditor, Timer
         if (!flat && mode == crumb::vizWave)
             for (const auto& c : wave.column) now.insert(now.end(), { c.dry.lo, c.dry.hi, c.wet.lo, c.wet.hi, c.gone.lo, c.gone.hi, c.cut.lo, c.cut.hi, c.over.lo, c.over.hi, (float) c.mark });
         now.push_back(flat ? 0 : wave.peak);
+        const std::array<int, 3> meters { meter(driveClip), meter(outClip), roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)) };
         const bool same = now == drawnFrom && proc.presetName() == drawnName;
         if (!same)
         {
@@ -576,6 +578,15 @@ struct Editor : AudioProcessorEditor, Timer
             drawnViz = mode;
             refresh();
         }
+        else if (meters != drawnMeters)
+        {
+            // The live meters often update by themselves. Paint just their cells, without rebuilding the knobs or picture.
+            Grid grid;
+            drawMeters(grid);
+            const auto& out = sections[4];
+            show(grid, { out.x, lowerY, out.w, 5 });
+        }
+        drawnMeters = meters;
         if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(mode, t); // (silent and settled: nothing moves)
     }
     // A picture with depth: its frame from Depth.h (the second engine runs on its own thread), then the cells whose dots
@@ -773,7 +784,14 @@ struct Editor : AudioProcessorEditor, Timer
             g.put(at, y, "<", arrows[2 * i]->isMouseOver() ? primary : muted), g.put(at + w - 1, y, ">", arrows[2 * i + 1]->isMouseOver() ? primary : muted);
             g.centre(at + 1, w - 2, y, s.names[jlimit(0, s.names.size() - 1, chosen)], primary, true);
         }
-        // Where it clips, lit by the samples themselves: the drive's clip, the output past 0 dBFS; the output's peak.
+        drawMeters(g);
+        g.put(3, R - 3, String::repeatedString(u("─"), C - 6), rule);
+        show(g);
+    }
+
+    // Where it clips, lit by the samples themselves: the drive's clip, the output past 0 dBFS; the output's peak.
+    void drawMeters(Grid& g) const
+    {
         const auto& out = sections[4];
         const int lit[2] { meter(driveClip), meter(outClip) };
         g.put(out.x, lowerY, "clip", muted), g.put(out.x + out.w - 1, lowerY, u("⠶"), lit[0] + lit[1] > 0 ? hot : dim);
@@ -783,24 +801,22 @@ struct Editor : AudioProcessorEditor, Timer
             for (int c = 0; c < meterCells; ++c) g.put(out.x + out.w - meterCells + c, lowerY + 1 + k, u("⠶"), c < lit[k] ? hot : dim);
         }
         g.put(out.x, lowerY + 4, "peak", muted), g.put(out.x + out.w - meterCells, lowerY + 4, outPeak > 0 ? (outPeak > 1 ? "+" : "") + minus(String(Decibels::gainToDecibels(outPeak), 1)) + " dB" : u("−inf"), primary, true);
-        g.put(3, R - 3, String::repeatedString(u("─"), C - 6), rule);
-        show(g);
     }
 
     // Cells that differ from the shown grid are redrawn into the image; runs of them on a row are repainted.
-    void show(const Grid& g)
+    void show(const Grid& g, Rectangle<int> region = { 0, 0, C, R })
     {
         std::optional<Graphics> context;
         if (image.isValid()) context.emplace(image);
-        for (int j = 0; j < R; ++j)
-            for (int i = 0, first = -1, last = -1; i <= C; ++i)
+        for (int j = region.getY(); j < region.getBottom(); ++j)
+            for (int i = region.getX(), first = -1, last = -1; i <= region.getRight(); ++i)
             {
-                if (i < C && g.at[j][i] != shown.at[j][i])
+                if (i < region.getRight() && g.at[j][i] != shown.at[j][i])
                 {
                     shown.at[j][i] = g.at[j][i], first = first < 0 ? i : first, last = i;
                     if (context) drawCell(*context, i, j);
                 }
-                else if (first >= 0 && (i == C || i - last > 8))
+                else if (first >= 0 && (i == region.getRight() || i - last > 8))
                 {
                     const float sx = (float) getWidth() / C, sy = (float) getHeight() / R;
                     repaint(Rectangle<float>(sx * (float) first, sy * (float) j, sx * (float) (last + 1 - first), sy).getSmallestIntegerContainer());
