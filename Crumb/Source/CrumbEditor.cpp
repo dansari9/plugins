@@ -274,11 +274,13 @@ struct Editor : AudioProcessorEditor, Timer
     Key prev { "prev" }, next { "next" }, name { "preset" }, slotA { "A" }, slotB { "B" }, random { "randomize" };
     Key vizPrev { "viz-" }, vizNext { "viz+" }, vizName { "viz" };
     PresetMenu menu;
+    PresetMenu vizMenu { "vizMenu", "pictures", "picture" };
     OwnedArray<Key> arrows; // two per selector
     crumb::Wave wave;
     crumb::depth::Live deep { proc.scope, AW, AH }; // the pictures with depth: planet .. abacus
     std::vector<uint8> deepShown = std::vector<uint8>((size_t) (3 * 2 * AW * 4 * AH), (uint8) 0); // their dots as drawn: ink, level, twice the radius
     int deepTick = 0;
+    int drawnViz = crumb::vizWave;
     bool deepOn = false, deepAll = false; // one is showing; every cell of it is to be drawn again
     uint32_t seen = 0;
     double heard = -1e9, peakAt = 0;
@@ -327,8 +329,10 @@ struct Editor : AudioProcessorEditor, Timer
         for (auto [key, x, w] : { std::tuple { &prev, 11, 3 }, { &next, 38, 3 }, { &name, 14, 24 }, { &slotA, 43, 1 }, { &slotB, 45, 1 }, { &random, 49, 9 } })
             layer.addAndMakeVisible(*key), key->setBounds(cells(x, 1, w, 1));
         prev.setTitle("previous preset"), next.setTitle("next preset"), name.setTitle("presets");
-        vizPrev.onClick = [this] { stepViz(-1); }, vizNext.onClick = vizName.onClick = [this] { stepViz(1); };
-        vizPrev.onStep = vizNext.onStep = vizName.onStep = [this](int by) { stepViz(by); };
+        vizPrev.onClick = [this] { stepViz(-1); };
+        vizNext.onClick = [this] { stepViz(1); };
+        vizName.onClick = [this] { showPictures(); };
+        vizPrev.onStep = vizNext.onStep = [this](int by) { stepViz(by); };
         for (auto [key, x, w] : { std::tuple { &vizPrev, AX, 2 }, { &vizName, AX + 2, vizSlot - 4 }, { &vizNext, AX + vizSlot - 2, 2 } })
             layer.addAndMakeVisible(*key), key->setBounds(cells(x, vizY, w, 1));
         vizPrev.setTitle("previous picture"), vizNext.setTitle("next picture"), vizName.setTitle("picture");
@@ -346,6 +350,9 @@ struct Editor : AudioProcessorEditor, Timer
             }
         layer.addChildComponent(menu);
         menu.font = [](float size, bool bold) { return mono(size, bold); };
+        layer.addChildComponent(vizMenu);
+        vizMenu.font = menu.font;
+        vizMenu.onChoose = [this](int id) { selectViz(id); };
         menu.onChoose = [this](int id) {
             if (id == saveId) proc.saveUserPreset();
             else if (id >= userId) proc.loadUserPreset(listed[id - userId]);
@@ -361,8 +368,8 @@ struct Editor : AudioProcessorEditor, Timer
         setSize(width, roundToInt(width * (double) H / W));
         seen = proc.scope.write.load(std::memory_order_acquire) - (uint32_t) crumb::Scope::size;
         heard = peakAt = proc.scope.clock();
-        timerCallback();
         startTimerHz(30);
+        timerCallback();
     }
     ~Editor() override { setLookAndFeel(nullptr); }
 
@@ -451,13 +458,24 @@ struct Editor : AudioProcessorEditor, Timer
         setParam(s.id, (float) ((index(s.id) + by + s.names.size()) % s.names.size()));
         if (s.zoom != automatic) zoom = s.zoom;
     }
-    void stepViz(int by) { proc.viz = (proc.viz + by + crumb::numViz) % crumb::numViz, zoom = automatic; }
+    void selectViz(int id) { proc.viz = id, zoom = automatic; }
+    void stepViz(int by) { selectViz((proc.viz + by + crumb::numViz) % crumb::numViz); }
+    void showPictures()
+    {
+        if (vizMenu.isVisible()) return vizMenu.close();
+        menu.close();
+        std::vector<PresetMenu::Group> groups { { "2d", {} }, { "3d", {} } };
+        for (int i = 0; i < crumb::numViz; ++i)
+            groups[i < crumb::vizPlanet ? 0 : 1].items.push_back({ crumb::vizNames[i], i });
+        vizMenu.open(std::move(groups), proc.viz, { AX, vizY + 1, AW, R - vizY - 1 });
+    }
     // The preset list: the factory's groups, then the user's files and save.
     static constexpr int userId = 1000, saveId = 999;
     StringArray listed;
     void showPresets()
     {
         if (menu.isVisible()) return menu.close();
+        vizMenu.close();
         std::vector<PresetMenu::Group> groups;
         for (const auto& g : crumb::presetGroups())
         {
@@ -481,12 +499,12 @@ struct Editor : AudioProcessorEditor, Timer
     // One step a codec frame's hop (at least 256 samples at 48 kHz), three columns wide, while the codec runs; the samples
     // themselves, four columns a hold, while it does not or the crush controls are being turned.
     bool showsFrames() const { return zoom == automatic ? proc.codecOn() : zoom == frames; }
-    void buildWave()
+    void buildWave(int mode)
     {
         const double fs = proc.sampleRate.load();
-        if (proc.viz == crumb::vizSpectrum) wave.spectrum(fs);
-        else if (proc.viz == crumb::vizSteps) wave.steps(fs, (double) value("rate"));
-        else if (proc.viz == crumb::vizPackets)
+        if (mode == crumb::vizSpectrum) wave.spectrum(fs);
+        else if (mode == crumb::vizSteps) wave.steps(fs, (double) value("rate"));
+        else if (mode == crumb::vizPackets)
         {
             const int scale = crumb::rateScale(fs), hop = crumb::hops[crumb::speedIndex(value("speed") / 100)];
             wave.packets(hop * ((1023 + hop) / hop) * scale, (int64_t) (uint32_t) (seen - proc.scope.origin.load(std::memory_order_relaxed)) - 2048 * scale - hop * scale / 2);
@@ -504,10 +522,11 @@ struct Editor : AudioProcessorEditor, Timer
     void timerCallback() override
     {
         const double t = proc.scope.clock();
+        const int mode = proc.viz;
         // A picture with depth gets a 60 Hz timer. The controls and the terrain's spectrum hand-over stay at 30 Hz.
-        if (deepOn && proc.viz >= crumb::vizPlanet && (++deepTick & 1) != 0)
+        if (deepOn && mode == drawnViz && (++deepTick & 1) != 0)
         {
-            if (!deepAll && (!deep.idle() || proc.viz >= crumb::vizTerrain)) showDepth(t, proc.viz != crumb::vizTerrain);
+            if (!deepAll && (!deep.idle() || mode >= crumb::vizTerrain)) showDepth(mode, t, mode != crumb::vizTerrain);
             return;
         }
         auto& scope = proc.scope;
@@ -534,9 +553,9 @@ struct Editor : AudioProcessorEditor, Timer
         for (int i = 0; i < numKnobs; ++i) // the parameters move the dials (also while one is typed into: not its text)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = knobValue(i); std::abs(v - k.getValue()) > 1e-6) k.setValue(v, dontSendNotification);
-        const bool deepNow = proc.viz >= crumb::vizPlanet;
+        const bool deepNow = mode >= crumb::vizPlanet;
         if (deepNow != deepOn) deepOn = deepNow, deepAll = true, startTimerHz(deepNow ? 60 : 30); // these move every frame
-        if (!deepNow) buildWave();
+        if (!deepNow) buildWave(mode);
 
         std::vector<float> now;
         for (auto* param : proc.getParameters()) now.push_back(param->getValue());
@@ -545,27 +564,28 @@ struct Editor : AudioProcessorEditor, Timer
         for (auto* key : arrows) hovered = 2 * hovered + (key->isMouseOver() ? 1 : 0);
         now.push_back((float) hovered);
         now.push_back((float) (prev.isMouseOver() ? 1 : next.isMouseOver() ? 2 : random.isMouseOver() ? 3 : vizPrev.isMouseOver() ? 4 : vizNext.isMouseOver() ? 5 : 0));
-        now.push_back(flat ? 0.0f : 1.0f), now.push_back((float) proc.viz.load());
+        now.push_back(flat ? 0.0f : 1.0f), now.push_back((float) mode);
         now.insert(now.end(), wave.state.begin(), wave.state.end());
-        if (!flat && proc.viz == crumb::vizWave)
+        if (!flat && mode == crumb::vizWave)
             for (const auto& c : wave.column) now.insert(now.end(), { c.dry.lo, c.dry.hi, c.wet.lo, c.wet.hi, c.gone.lo, c.gone.hi, c.cut.lo, c.cut.hi, c.over.lo, c.over.hi, (float) c.mark });
         now.push_back(flat ? 0 : wave.peak);
         const bool same = now == drawnFrom && proc.presetName() == drawnName;
         if (!same)
         {
             drawnFrom = std::move(now), drawnName = proc.presetName();
+            drawnViz = mode;
             refresh();
         }
-        if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(t); // (silent and settled: nothing moves)
+        if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(mode, t); // (silent and settled: nothing moves)
     }
     // A picture with depth: its frame from Depth.h (the second engine runs on its own thread), then the cells whose dots
     // changed, dot by dot.
-    void showDepth(double t, bool drainAudio = true)
+    void showDepth(int mode, double t, bool drainAudio = true)
     {
         crumb::depth::Settings o;
         o.fs = proc.sampleRate.load(), o.now = t;
         proc.values(o.params.data());
-        if (!deep.frame(proc.viz - crumb::vizPlanet, o, drainAudio) && !deepAll) return;
+        if (!deep.frame(mode - crumb::vizPlanet, o, drainAudio) && !deepAll) return;
         const auto& out = deep.ui.out;
         const int dw = 2 * AW;
         const float sx = (float) getWidth() / C, sy = (float) getHeight() / R;
@@ -714,9 +734,9 @@ struct Editor : AudioProcessorEditor, Timer
         g.edge(3, C - 3, 3, 2);
 
         // What the picture shows, on its corner; the picture.
-        g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[proc.viz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);
-        const bool waves = proc.viz == crumb::vizWave;
-        if (proc.viz < crumb::vizPlanet) // (a picture with depth is printed dot by dot over these cells: showDepth)
+        g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[drawnViz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);
+        const bool waves = drawnViz == crumb::vizWave;
+        if (drawnViz < crumb::vizPlanet) // (a picture with depth is printed dot by dot over these cells: showDepth)
         {
             for (auto [i, j] : wave.water) g.put(AX + i, AT + j, u("░"), rule);
             g.braille(AX, AT, AW, AH, wave.line, accent), g.braille(AX, AT, AW, AH, wave.lost, primary, over);

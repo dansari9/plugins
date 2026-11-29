@@ -1,6 +1,6 @@
 # crumb
 
-A bit crusher and lossy codec by daveydidit. Version 0.5.0. Mono or stereo. Zero latency while the codec is off; while loss
+A bit crusher and lossy codec by daveydidit. Version 0.6.0. Mono or stereo. Zero latency while the codec is off; while loss
 or drop is up it reports one long frame (2048 samples at 44.1 / 48 kHz, 4096 at 88.2 / 96, 8192 above). One screen, 41 factory
 presets, user presets, A / B.
 
@@ -75,10 +75,18 @@ click the value to type; past the end of bits, anti-alias and anti-image lies of
 A click on the preset's name opens the list (`Source/PresetMenu.h`, the same in gulp, silt and snap): every factory preset in short
 groups, the user's files and save; the current one is inverted. A click or return loads; esc, the name or a click outside closes.
 
-Four pictures, one language: warm is what comes out, cool is what was there before. The choice is saved with the session and is no
-part of the sound. **wave** is below. **spectrum**: the output's bars, 40 Hz … 20 kHz, and over each what is missing up to the
-input's, capped. **steps**: the crush stage, 48 holds wide: what went into the converter and the steps that came out of it.
-**packets**: a bar a codec packet under its input's height; a repeat is bright, a lost one is its empty outline.
+The picture name opens the same grouped menu with `2d` and `3d` sections. Its arrows cycle all nine pictures. Crumb saves the
+choice with the session. Warm ink shows what comes out and cool ink shows what was there before.
+
+- **wave** shows the time-aligned input and output, with codec loss and clip marks.
+- **spectrum** shows output bars from 40 Hz to 20 kHz, with missing input energy above each bar.
+- **steps** shows 48 converter holds, including the samples entering the converter and the resulting steps.
+- **packets** shows one bar per codec packet. Repeats are bright and lost packets are outlines.
+- **planet** shows the stereo input and output as clouds of dots.
+- **fan** shows the filter's response above the input and output spectra.
+- **strata** shows the audio in layers after successive processing stages.
+- **terrain** shows how the input and output spectra change over time.
+- **abacus** shows beads at the converter's quantisation levels.
 
 **wave** (`Source/Wave.h`) is drawn from what the audio thread wrote for every sample and nothing else: the dry input lined
 up with the output (the dim ghost), the output itself (the outline in the ink), what the codec took away (the dots inside) and the
@@ -141,9 +149,9 @@ leaves the state alone for data that is not a complete Crumb state.
 - Additive root attributes (since milestone 3, ignored by older builds, optional when loading): `preset`
   (factory index, −1 = user/unknown), `presetName` (user preset), `ab` (active slot), `slotA` / `slotB`
   (`preset;v0,…,v29`: every parameter but bypass, normalised, 9 digits; 0.1.x wrote 16, 0.2.x 17), `slotNameA` / `slotNameB`
-  (user preset names), and `editorWidth`.
+  (user preset names), `editorWidth`, and `viz` (0.5.0 added indices 0–3, 0.6.0 appends 4–8). An absent `viz` selects wave.
 - Bump `stateVersion` only when stored data changes meaning; translate older data in the migration hook in
-  `setStateInformation`. The v1, v2 and v3 fixtures in `Tests/CrumbTests.cpp` must keep loading unchanged.
+  `setStateInformation`. The 0.1.0 through 0.5.0 fixtures in `Tests/CrumbTests.cpp` must keep loading unchanged.
 - v2 (0.2.0) appends `autoGain`. Sessions, A/B slots and user presets without it (v1) load it off, so they sound as before.
 - v3 (0.3.0) appends `loss` … `auto`. Older data lacks them and loads them neutral: the codec, the filter's edges and the gate off, `auto`
   100 % of the old switch, so it sounds as before. Its filter keeps running as `fType` / `cutoff`; the panel shows it on low / high cut

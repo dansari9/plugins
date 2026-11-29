@@ -5,6 +5,7 @@
 // longer than the window. It stands on the editor's cells: `cw` x `ch` design pixels each, Geist Mono at cw / 0.6.
 #include <functional>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <utility>
 #include <vector>
 
 class PresetMenu : public juce::Component
@@ -17,9 +18,10 @@ public:
     float cw = 8, ch = 16, drop = 0; // drop: rows the list starts under its cells' top (an editor's rule may stand in the middle of a row)
     juce::Colour page { 0xff0d0d0d }, box { 0xff454545 }, rule { 0xff2c2c2c }, header { 0xff7a7a7a }, text { 0xffbcbcbc }, lit { 0xffefe6d2 };
 
-    PresetMenu()
+    PresetMenu(const juce::String& componentId = "presetMenu", const juce::String& title = "presets",
+               juce::String rowPrefix = "preset") : itemPrefix(std::move(rowPrefix))
     {
-        setComponentID("presetMenu"), setTitle("presets");
+        setComponentID(componentId), setTitle(title);
         setWantsKeyboardFocus(true);
     }
 
@@ -115,7 +117,7 @@ private:
         int id, index, x, y;
         Row(PresetMenu& m, const Item& item, int k, int cx, int cy) : juce::Button(item.name), menu(m), id(item.id), index(k), x(cx), y(cy)
         {
-            setComponentID("preset" + juce::String(item.id)), setTitle(item.name);
+            setComponentID(menu.itemPrefix + juce::String(item.id)), setTitle(item.name);
             setWantsKeyboardFocus(false), setMouseClickGrabsKeyboardFocus(false);
             onClick = [this] { menu.choose(id); };
         }
@@ -129,6 +131,7 @@ private:
         }
     };
     struct Head { juce::String name; int x, y; };
+    const juce::String itemPrefix;
     std::vector<std::unique_ptr<Row>> rows;
     std::vector<Head> heads;
     juce::Rectangle<int> area; // the box, in cells

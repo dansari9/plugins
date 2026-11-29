@@ -1299,6 +1299,46 @@ static juce::MemoryBlock v4Fixture()
     return blob(R"(<?xml version="1.0" encoding="UTF-8"?> <CRUMB stateVersion="4" preset="28" ab="1" slotA="39;0.375,0.208333328,1,0,0.770010233,0.0799999982,0,0.5,0,0,0,0,1,0.349999994,1,0,0,0.819999993,0.75,0.100000001,1,0,1,0.6875,1,0.392030418,0.743482947,0.571428597,1,1" slotNameA=""><PARAM id="approxDev" value="0.0"/><PARAM id="approxOn" value="1.0"/><PARAM id="auto" value="100.0"/><PARAM id="autoGain" value="0.0"/><PARAM id="bits" value="5.0"/><PARAM id="bypass" value="0.0"/><PARAM id="cutoff" value="20000.0"/><PARAM id="dcShift" value="1.0"/><PARAM id="dither" value="0.0"/><PARAM id="drop" value="6.0"/><PARAM id="ear" value="0.0"/><PARAM id="fOrder" value="0.0"/><PARAM id="fType" value="0.0"/><PARAM id="fill" value="1.0"/><PARAM id="gate" value="-24.0"/><PARAM id="highCut" value="5000.0"/><PARAM id="imagesOn" value="0.0"/><PARAM id="imagesShift" value="0.0"/><PARAM id="invert" value="1.0"/><PARAM id="jitter" value="4.0"/><PARAM id="keep" value="0.0"/><PARAM id="loss" value="70.0"/><PARAM id="lowCut" value="200.0"/><PARAM id="mix" value="100.0"/><PARAM id="output" value="2.599999904632568"/><PARAM id="preamp" value="3.0"/><PARAM id="rate" value="6000.0"/><PARAM id="reso" value="0.0"/><PARAM id="slope" value="3.0"/><PARAM id="speed" value="40.0"/><PARAM id="stereo" value="0.0"/></CRUMB>)");
 }
 [[maybe_unused]] static const char* const v4Hashes[] = { "9feeb231e56a5e79f6e4c70bcf4481b8ecd8ddaccddef6e1b906c042ca573065", "5c68b13b9418e2aafa0ee4b1ba818b832fb93ff739aa4c7eeb0a0bc1602d1b75" };
+
+// Saved by the 0.5.0 processor (2eb4d5e): packets selected, slot B 56k stream at 5 bits, slot A factory preset 7.
+static juce::MemoryBlock v050Fixture()
+{
+    return blob(R"(<CRUMB stateVersion="4" preset="28" ab="1" slotA="7;0.125,0.333333343,0,0,0.799379289,0.0500000007,0,0.5,0,0,0,1,1,0,1,0.388888896,0,0,1,0,0,0,0,0,0,0,1,0.428571433,0,1"
+                         slotNameA="" viz="3" editorWidth="1320">
+  <PARAM id="approxDev" value="0.0"/>
+  <PARAM id="approxOn" value="1.0"/>
+  <PARAM id="auto" value="100.0"/>
+  <PARAM id="autoGain" value="0.0"/>
+  <PARAM id="bits" value="5.0"/>
+  <PARAM id="bypass" value="0.0"/>
+  <PARAM id="cutoff" value="20000.0"/>
+  <PARAM id="dcShift" value="0.0"/>
+  <PARAM id="dither" value="0.0"/>
+  <PARAM id="drop" value="6.0"/>
+  <PARAM id="ear" value="0.0"/>
+  <PARAM id="fOrder" value="1.0"/>
+  <PARAM id="fType" value="0.0"/>
+  <PARAM id="fill" value="1.0"/>
+  <PARAM id="gate" value="-96.0"/>
+  <PARAM id="highCut" value="6300.0"/>
+  <PARAM id="imagesOn" value="0.0"/>
+  <PARAM id="imagesShift" value="0.0"/>
+  <PARAM id="invert" value="0.0"/>
+  <PARAM id="jitter" value="4.0"/>
+  <PARAM id="keep" value="0.0"/>
+  <PARAM id="loss" value="70.0"/>
+  <PARAM id="lowCut" value="160.0"/>
+  <PARAM id="mix" value="100.0"/>
+  <PARAM id="output" value="2.599999904632568"/>
+  <PARAM id="preamp" value="3.0"/>
+  <PARAM id="rate" value="22000.0"/>
+  <PARAM id="reso" value="0.0"/>
+  <PARAM id="slope" value="3.0"/>
+  <PARAM id="speed" value="40.0"/>
+  <PARAM id="stereo" value="0.0"/>
+</CRUMB>)");
+}
+[[maybe_unused]] static const char* const v050Hashes[] = { "67a508956727a4b01a6c506dfc9b05ef14872dd3c9b629334949df77b6ee2b3e", "74f239a1a503707bffd72eea9b73f24533e674f97d8b8b793fadf1619d4717a8" };
 static void testMigration()
 {
     Proc p;
@@ -1887,15 +1927,60 @@ static void testPictures()
     press("viz-"), CHECK(p.viz == crumb::numViz - 1);
     p.viz = 3, timer.timerCallback();
     CHECK(find(*e, "viz+")->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && p.viz == 2);
-    press("viz"), CHECK(p.viz == 3);
+    auto* menu = find(*e, "vizMenu");
+    CHECK(!menu->isVisible());
+    press("viz");
+    CHECK(menu->isVisible() && menu->getNumChildComponents() == crumb::numViz && p.viz == crumb::vizSteps);
+    const auto row = [&](int mode) { return dynamic_cast<juce::Button*>(find(*menu, "picture" + juce::String(mode))); };
+    CHECK(row(crumb::vizWave)->getX() < row(crumb::vizPlanet)->getX());
+    CHECK(row(crumb::vizWave)->getY() == row(crumb::vizPlanet)->getY());
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !menu->isVisible() && p.viz == crumb::vizSteps);
+    for (int mode = 0; mode < crumb::numViz; ++mode)
+    {
+        press("viz");
+        CHECK(row(mode)->getName() == crumb::vizNames[mode]);
+        row(mode)->onClick();
+        timer.timerCallback();
+        CHECK(!menu->isVisible() && p.viz == mode);
+        press("viz");
+        CHECK(menu->createComponentSnapshot(row(mode)->getBounds()).getPixelAt(1, 1) == juce::Colour(0xffefe6d2));
+        press("viz");
+    }
+    press("viz");
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::homeKey))
+          && menu->keyPressed(juce::KeyPress(juce::KeyPress::rightKey))
+          && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
+    CHECK(!menu->isVisible() && p.viz == crumb::vizPlanet);
     p.setCurrentProgram(5), p.randomize(4), p.selectAb(1), p.setCurrentProgram(9), p.selectAb(0);
-    CHECK(p.viz == 3);
+    CHECK(p.viz == crumb::vizPlanet);
     juce::MemoryBlock m;
-    p.getStateInformation(m);
     Proc q2;
-    load(q2, m), CHECK(q2.viz == 3);
-    load(q2, v3Fixture()), CHECK(q2.viz == 0); // an older session: the wave
-    for (auto* t : { "9", "99", "-1", "x" }) load(q2, blob(juce::String("<CRUMB viz=\"") + t + "\"/>")), CHECK(q2.viz >= 0 && q2.viz < crumb::numViz);
+    for (int mode = 0; mode < crumb::numViz; ++mode)
+    {
+        p.viz = mode;
+        p.getStateInformation(m);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(m.getData(), (int) m.getSize());
+        CHECK(xml->getIntAttribute("stateVersion") == 4 && xml->hasAttribute("viz") == (mode > 0));
+        CHECK(xml->getIntAttribute("viz") == mode);
+        load(q2, m);
+        CHECK(q2.viz == mode);
+    }
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> restored(q2.createEditor());
+        CHECK(dynamic_cast<juce::Timer&>(*restored).getTimerInterval() == 1000 / 60);
+    }
+    load(q2, v050Fixture());
+    CHECK(q2.viz == crumb::vizPackets && q2.editorWidth == 1320 && q2.abSlot() == 1 && q2.preset == 28 && get(q2, "bits") == 5);
+    q2.selectAb(0);
+    CHECK(q2.viz == crumb::vizPackets && q2.preset == 7 && get(q2, "bits") == 8);
+    q2.selectAb(1);
+    CHECK(q2.viz == crumb::vizPackets && q2.preset == 28 && get(q2, "bits") == 5);
+    load(q2, v3Fixture()), CHECK(q2.viz == crumb::vizWave);
+    for (auto [value, expected] : { std::pair { "9", crumb::vizAbacus }, { "99", crumb::vizAbacus }, { "-1", crumb::vizWave }, { "x", crumb::vizWave } })
+    {
+        load(q2, blob(juce::String("<CRUMB viz=\"") + value + "\"/>"));
+        CHECK(q2.viz == expected);
+    }
     // what the crush stage is fed and holds is in the feed: with nothing crushed it is the input, at 4 bits a hold is 16 levels
     Proc c;
     set(c, cleanCrush), set(c, "rate", 44100), prepare(c, 44100, 512, 1);
@@ -2397,11 +2482,11 @@ static int picture(const juce::StringArray& a)
     const int width = a[2].getIntValue();
     Proc p;
     p.setCurrentProgram(a[6].getIntValue());
-    bool menu = false; // menu=1: the preset list open; viz=k: the picture
+    const char* opener = nullptr; // menu=1: presets; menu=viz: pictures
     for (int k = 7; k < a.size(); ++k)
     {
         const auto id = a[k].upToFirstOccurrenceOf("=", false, false), v = a[k].fromFirstOccurrenceOf("=", false, false);
-        if (id == "menu") menu = true;
+        if (id == "menu") opener = v == "viz" ? "viz" : "preset";
         else if (id == "viz") p.viz = v.getIntValue();
         else set(p, id.toRawUTF8(), v.getFloatValue());
     }
@@ -2422,7 +2507,7 @@ static int picture(const juce::StringArray& a)
         }
         testMs += 32, dynamic_cast<juce::Timer&>(*e).timerCallback();
     }
-    if (menu) dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick();
+    if (opener != nullptr) dynamic_cast<juce::Button*>(find(*e, opener))->onClick();
     return savePng(e->createComponentSnapshot(e->getLocalBounds(), true, a[3].getFloatValue()), juce::File::getCurrentWorkingDirectory().getChildFile(a[1]));
 }
 static int renderFile(const juce::StringArray& args)
@@ -2627,6 +2712,9 @@ static void testGoldens()
             Proc r;
             load(r, v4Fixture()), r.selectAb(slot);
             CHECK(playHash(r) == v4Hashes[slot]); // and 0.4.0's, with the controls 0.5.0 took away
+            Proc s;
+            load(s, v050Fixture()), s.selectAb(slot);
+            CHECK(playHash(s) == v050Hashes[slot]);
         }
     if (matchingMath && matchingRenderer && !ci) // snapshots also contain the audio-driven scopes and meters
         for (const auto& s : shots)
@@ -2635,7 +2723,7 @@ static void testGoldens()
     std::cout << "Environment fingerprints: " << sha(math) << " / " << pixels(probe) << "\nChecked "
               << (matchingMath && !ci ? std::size(sounds) : 0) << " audio hashes and "
               << (matchingMath && matchingRenderer && !ci ? std::size(shots) : 0)
-              << " pixel hashes (audio from 81593d3, 0.2.0, 0.3.0 and 0.4.0, editor from 0.5.0)"
+              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.5.0)"
               << (ci ? " (skipped on GitHub Actions)\n" : " (matching environments only)\n");
 #endif
 }
