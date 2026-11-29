@@ -19,6 +19,7 @@ const char* const ids[] = { "preamp", "bits",     "dcShift", "dither", "rate",  
 // =================================================================================================
 enum { Preamp, Bits, DcShift, Dither, Rate, Jitter, ApproxOn, ApproxDev, ImagesOn, ImagesShift, FType, FOrder, Cutoff, Reso, Mix, Output, Bypass, AutoGain,
        Loss, Speed, Drop, Fill, Keep, Ear, Gate, Stereo, LowCut, HighCut, Slope, Invert, Auto, numParams };
+static_assert(numParams == crumb::numParams);
 constexpr int numSound = numParams - 1; // presets and A/B slots: every parameter but bypass, k -> ids[k < Bypass ? k : k + 1]
 int sound(int k) { return k < Bypass ? k : k + 1; }
 // Smoothed per-sample controls. Rate and cutoff are smoothed as log2(Hz); the last four mix the filter outputs.
@@ -387,6 +388,103 @@ struct CrumbProcessor::Dsp
         std::copy(std::begin(cached.images), std::end(cached.images), f.images);
         f.filter = cached.filter, f.gLow = cached.gLow, f.gHigh = cached.gHigh, f.lag = f.v[SApprox] * cached.lag;
     }
+
+    // One block through the engine, in place: the processor's on the audio thread, and a Probe's (the pictures' second
+    // engine) anywhere else. Every sample's report goes to `scope` from the count `w` on. Returns the output's peak.
+    float run(float* const x[2], int channels, int n, bool driven, crumb::Scope& scope, uint32_t w)
+    {
+        auto& d = *this;
+        d.targets(false);
+        Frame f;
+        f.bits = (int) d.raw[Bits]->load(), f.tread = d.raw[DcShift]->load() > 0.5f;
+        if (f.bits > 0)
+            f.lsb = std::ldexp(1.0, 1 - f.bits), f.half = std::ldexp(1.0, f.bits - 1), f.ladderBits = jmin(4, f.bits);
+        f.jitCoef = d.jitCoef, f.jitNorm = d.jitNorm; // ~5 ms walk, +-2 sigma
+        const bool codecWanted = d.codecWanted();
+        const int configPre = d.bandConfig(true), configPost = d.bandConfig(false), latency = d.codec.latency;
+        const double gateDb = d.param(Gate), gateOpen = gateDb <= -96 ? -1 : std::pow(10.0, gateDb / 10);
+        crumb::CodecSettings cs;
+        cs.speed = d.param(Speed) / 100, cs.hold = d.param(Fill) > 0.5, cs.kept = d.param(Keep) > 0.5, cs.flat = d.param(Ear) > 0.5, cs.stereo = (int) d.param(Stereo);
+        float peak = 0;
+        for (int i = 0; i < n && channels > 0; ++i)
+        {
+            // Clip engagement, per sample (independent of the host's block size): preamp up, or the input passed the knee
+            // within the last 250 ms (NaN counts as loud). SClip crossfades over 20 ms when that changes.
+            bool loud = false;
+            for (int c = 0; c < channels; ++c) loud = loud || !(std::abs(x[c][i]) <= knee);
+            d.hot = loud ? d.clipHold : jmax(0, d.hot - 1);
+            d.clipOn = driven || d.hot > 0 ? 1 : 0;
+            d.smooth[SClip].setTargetValue(d.clipOn);
+            d.next(f);
+            d.bandPre.next(configPre, f.gLow, f.gHigh, f.v[SReso]), d.bandPost.next(configPost, f.gLow, f.gHigh, f.v[SReso]);
+            const double on = 1 - f.v[SBypass], mix = f.v[SMix] * on, gain = 1 + on * (f.v[SOut] - 1);
+            // Auto gain: the wet path gets the inverse of the smoothed preamp, crossfaded in over 20 ms. Off, wet = 1 exactly.
+            const double wet = 1 + f.v[SAuto] * (1 / f.v[SPre] - 1);
+            BlepWeights shared;
+            const bool locked = channels == 2 && exactlyEqual(f.v[SJitter], 0.0) && exactlyEqual(d.ch[0].phase, d.ch[1].phase);
+            double dry[2] {}, y[2] {}, loudest = 0;
+            for (int c = 0; c < channels; ++c) // non-finite input becomes silence; absurd levels are clipped
+                dry[c] = std::isfinite(x[c][i]) ? jlimit(-1000.0f, 1000.0f, x[c][i]) : 0.0f, loudest = jmax(loudest, dry[c] * dry[c]);
+            const float rawL = (float) dry[0], rawR = (float) dry[channels > 1 ? 1 : 0]; // the input itself, for the pictures' second engine
+            const double mono = channels == 2 ? f.v[SMono] : 0, middle = 0.5 * (dry[0] + dry[1]);
+            float cut = 0, pre = 0, held = 0; // what the drive's clip takes off this sample, the louder side's; the crush stage's in and out
+            for (int c = 0; c < channels; ++c)
+            {
+                const double x0 = mono > 0 ? dry[c] + mono * (middle - dry[c]) : dry[c];
+                if (const float t = crumb::clipped(x0 * f.v[SPre]); std::abs(t) > std::abs(cut)) cut = t;
+                y[c] = d.ch[(size_t) c].process(x0, f, d.bandPre, c, locked && c == 1 ? &shared : nullptr, locked && c == 0 ? &shared : nullptr);
+                pre += (float) d.ch[(size_t) c].into / (float) channels, held += (float) (d.ch[(size_t) c].held - d.ch[(size_t) c].dc) / (float) channels;
+            }
+            // Gate: the louder side's 5 ms level against the threshold; closed, the crushed signal is silent.
+            d.gateEnv += d.gateCoef * (loudest - d.gateEnv);
+            const double open = d.gateEnv >= gateOpen ? 1 : 0;
+            d.gateGain += (open > d.gateGain ? d.gateAttack : d.gateRelease) * (open - d.gateGain);
+            if (d.gateGain > 0.99999) d.gateGain = 1;
+            if (d.gateGain < 1)
+                for (int c = 0; c < channels; ++c) y[c] *= d.gateGain;
+            // The codec. While it starts, the direct path plays until the codec has a full latency of audio.
+            const auto at = (size_t) (d.ringAt & (uint32) d.ringMask2), late = (size_t) ((d.ringAt - (uint32) latency) & (uint32) d.ringMask2);
+            ++d.ringAt;
+            double coded[2] {}, gone[2] {};
+            auto mark = crumb::Codec::clean;
+            if (codecWanted || d.engaged > 0)
+            {
+                cs.loss = f.v[SLoss], cs.drop = f.v[SDrop], cs.jitter = f.v[SJitter], cs.autoGain = f.v[SAuto];
+                mark = d.codec.process(y, coded, gone, channels, cs);
+                d.warm = jmin(d.warm + 1, latency);
+                d.engaged = jlimit(0.0, 1.0, d.engaged + (codecWanted && d.warm >= latency ? d.engageStep : codecWanted ? 0.0 : -d.engageStep));
+            }
+            else
+                d.codec.idle(y, channels), d.warm = 0;
+            const double e = d.engaged;
+            if (d.gateGain < 0.5 || mix <= 0) cut = 0; // not heard
+            d.cutRing[at] = cut;
+            d.preRing[(size_t) ((d.ringAt - 1) & (uint32) (4 * latency - 1))] = pre * (float) d.gateGain, d.heldRing[at] = held * (float) d.gateGain;
+            if (e > 0.5) cut = d.cutRing[late];
+            // the steps stand late by the anti-alias filter's and the hold kernel's delay: what went in is shown as late
+            const double lag = f.lag * d.fs + (f.identity ? 0 : kernel().delay);
+            const auto crush = e > 0.5 ? late : at, into = (size_t) ((d.ringAt - 1 - (e > 0.5 ? (uint32) latency : 0u) - (uint32) jmin(2.0 * latency - 1, lag + 0.5)) & (uint32) (4 * latency - 1));
+            for (int c = 0; c < channels; ++c)
+            {
+                auto& ring = d.dryRing[c];
+                const double delayed = ring[late];
+                ring[at] = (float) dry[c];
+                if (e > 0)
+                    dry[c] += e * (delayed - dry[c]), y[c] += e * (coded[c] - y[c]);
+            }
+            float in = 0, out = 0, lost = 0, outputClip = 0;
+            for (int c = 0; c < channels; ++c)
+            {
+                if (!d.bandPost.idle()) y[c] = d.bandPost.run(c, y[c]);
+                x[c][i] = (float) ((dry[c] + mix * (y[c] * wet - dry[c])) * gain);
+                in += (float) dry[c] / (float) channels, out += x[c][i] / (float) channels, peak = jmax(peak, std::abs(x[c][i]));
+                if (const float t = std::abs(x[c][i]); t > 1 && 20 * std::log10(t) > std::abs(outputClip)) outputClip = std::copysign(20 * std::log10(t), x[c][i]);
+                lost += (float) (e * gone[c] * wet) / (float) channels;
+            }
+            scope.push(w + (uint32_t) i, in, out, lost, e > 0.5 ? (uint8_t) mark : (uint8_t) 0, cut, outputClip, mix > 0 ? d.preRing[into] : in, mix > 0 ? d.heldRing[crush] : in, rawL, rawR);
+        }
+        return peak;
+    }
 };
 
 CrumbProcessor::CrumbProcessor(File directory)
@@ -447,99 +545,48 @@ void CrumbProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
     const bool driven = d.raw[Preamp]->load() > 0;
     if (resetPending.exchange(false, std::memory_order_acquire))
         d.hot = 0, d.clipOn = driven ? 1 : 0, d.reset(), scope.origin.store(scope.write.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    d.targets(false);
-    Frame f;
-    f.bits = (int) d.raw[Bits]->load(), f.tread = d.raw[DcShift]->load() > 0.5f;
-    if (f.bits > 0)
-        f.lsb = std::ldexp(1.0, 1 - f.bits), f.half = std::ldexp(1.0, f.bits - 1), f.ladderBits = jmin(4, f.bits);
-    f.jitCoef = d.jitCoef, f.jitNorm = d.jitNorm; // ~5 ms walk, +-2 sigma
     float* x[2] = { channels > 0 ? buffer.getWritePointer(0) : nullptr, channels > 1 ? buffer.getWritePointer(1) : nullptr };
     const auto w = scope.write.load(std::memory_order_relaxed);
-    const bool codecWanted = d.codecWanted();
-    const int configPre = d.bandConfig(true), configPost = d.bandConfig(false), latency = d.codec.latency;
-    const double gateDb = d.param(Gate), gateOpen = gateDb <= -96 ? -1 : std::pow(10.0, gateDb / 10);
-    crumb::CodecSettings cs;
-    cs.speed = d.param(Speed) / 100, cs.hold = d.param(Fill) > 0.5, cs.kept = d.param(Keep) > 0.5, cs.flat = d.param(Ear) > 0.5, cs.stereo = (int) d.param(Stereo);
-    float peak = 0;
-    for (int i = 0; i < n && channels > 0; ++i)
-    {
-        // Clip engagement, per sample (independent of the host's block size): preamp up, or the input passed the knee
-        // within the last 250 ms (NaN counts as loud). SClip crossfades over 20 ms when that changes.
-        bool loud = false;
-        for (int c = 0; c < channels; ++c) loud = loud || !(std::abs(x[c][i]) <= knee);
-        d.hot = loud ? d.clipHold : jmax(0, d.hot - 1);
-        d.clipOn = driven || d.hot > 0 ? 1 : 0;
-        d.smooth[SClip].setTargetValue(d.clipOn);
-        d.next(f);
-        d.bandPre.next(configPre, f.gLow, f.gHigh, f.v[SReso]), d.bandPost.next(configPost, f.gLow, f.gHigh, f.v[SReso]);
-        const double on = 1 - f.v[SBypass], mix = f.v[SMix] * on, gain = 1 + on * (f.v[SOut] - 1);
-        // Auto gain: the wet path gets the inverse of the smoothed preamp, crossfaded in over 20 ms. Off, wet = 1 exactly.
-        const double wet = 1 + f.v[SAuto] * (1 / f.v[SPre] - 1);
-        BlepWeights shared;
-        const bool locked = channels == 2 && exactlyEqual(f.v[SJitter], 0.0) && exactlyEqual(d.ch[0].phase, d.ch[1].phase);
-        double dry[2] {}, y[2] {}, loudest = 0;
-        for (int c = 0; c < channels; ++c) // non-finite input becomes silence; absurd levels are clipped
-            dry[c] = std::isfinite(x[c][i]) ? jlimit(-1000.0f, 1000.0f, x[c][i]) : 0.0f, loudest = jmax(loudest, dry[c] * dry[c]);
-        const double mono = channels == 2 ? f.v[SMono] : 0, middle = 0.5 * (dry[0] + dry[1]);
-        float cut = 0, pre = 0, held = 0; // what the drive's clip takes off this sample, the louder side's; the crush stage's in and out
-        for (int c = 0; c < channels; ++c)
-        {
-            const double x0 = mono > 0 ? dry[c] + mono * (middle - dry[c]) : dry[c];
-            if (const float t = crumb::clipped(x0 * f.v[SPre]); std::abs(t) > std::abs(cut)) cut = t;
-            y[c] = d.ch[(size_t) c].process(x0, f, d.bandPre, c, locked && c == 1 ? &shared : nullptr, locked && c == 0 ? &shared : nullptr);
-            pre += (float) d.ch[(size_t) c].into / (float) channels, held += (float) (d.ch[(size_t) c].held - d.ch[(size_t) c].dc) / (float) channels;
-        }
-        // Gate: the louder side's 5 ms level against the threshold; closed, the crushed signal is silent.
-        d.gateEnv += d.gateCoef * (loudest - d.gateEnv);
-        const double open = d.gateEnv >= gateOpen ? 1 : 0;
-        d.gateGain += (open > d.gateGain ? d.gateAttack : d.gateRelease) * (open - d.gateGain);
-        if (d.gateGain > 0.99999) d.gateGain = 1;
-        if (d.gateGain < 1)
-            for (int c = 0; c < channels; ++c) y[c] *= d.gateGain;
-        // The codec. While it starts, the direct path plays until the codec has a full latency of audio.
-        const auto at = (size_t) (d.ringAt & (uint32) d.ringMask2), late = (size_t) ((d.ringAt - (uint32) latency) & (uint32) d.ringMask2);
-        ++d.ringAt;
-        double coded[2] {}, gone[2] {};
-        auto mark = crumb::Codec::clean;
-        if (codecWanted || d.engaged > 0)
-        {
-            cs.loss = f.v[SLoss], cs.drop = f.v[SDrop], cs.jitter = f.v[SJitter], cs.autoGain = f.v[SAuto];
-            mark = d.codec.process(y, coded, gone, channels, cs);
-            d.warm = jmin(d.warm + 1, latency);
-            d.engaged = jlimit(0.0, 1.0, d.engaged + (codecWanted && d.warm >= latency ? d.engageStep : codecWanted ? 0.0 : -d.engageStep));
-        }
-        else
-            d.codec.idle(y, channels), d.warm = 0;
-        const double e = d.engaged;
-        if (d.gateGain < 0.5 || mix <= 0) cut = 0; // not heard
-        d.cutRing[at] = cut;
-        d.preRing[(size_t) ((d.ringAt - 1) & (uint32) (4 * latency - 1))] = pre * (float) d.gateGain, d.heldRing[at] = held * (float) d.gateGain;
-        if (e > 0.5) cut = d.cutRing[late];
-        // the steps stand late by the anti-alias filter's and the hold kernel's delay: what went in is shown as late
-        const double lag = f.lag * d.fs + (f.identity ? 0 : kernel().delay);
-        const auto crush = e > 0.5 ? late : at, into = (size_t) ((d.ringAt - 1 - (e > 0.5 ? (uint32) latency : 0u) - (uint32) jmin(2.0 * latency - 1, lag + 0.5)) & (uint32) (4 * latency - 1));
-        for (int c = 0; c < channels; ++c)
-        {
-            auto& ring = d.dryRing[c];
-            const double delayed = ring[late];
-            ring[at] = (float) dry[c];
-            if (e > 0)
-                dry[c] += e * (delayed - dry[c]), y[c] += e * (coded[c] - y[c]);
-        }
-        float in = 0, out = 0, lost = 0, outputClip = 0;
-        for (int c = 0; c < channels; ++c)
-        {
-            if (!d.bandPost.idle()) y[c] = d.bandPost.run(c, y[c]);
-            x[c][i] = (float) ((dry[c] + mix * (y[c] * wet - dry[c])) * gain);
-            in += (float) dry[c] / (float) channels, out += x[c][i] / (float) channels, peak = jmax(peak, std::abs(x[c][i]));
-            if (const float t = std::abs(x[c][i]); t > 1 && 20 * std::log10(t) > std::abs(outputClip)) outputClip = std::copysign(20 * std::log10(t), x[c][i]);
-            lost += (float) (e * gone[c] * wet) / (float) channels;
-        }
-        scope.push(w + (uint32_t) i, in, out, lost, e > 0.5 ? (uint8_t) mark : (uint8_t) 0, cut, outputClip, mix > 0 ? d.preRing[into] : in, mix > 0 ? d.heldRing[crush] : in);
-    }
+    const float peak = d.run(x, channels, n, driven, scope, w);
     scope.write.store(w + (uint32_t) n, std::memory_order_release);
     scope.loudest(peak);
 }
+
+// The pictures' second engine: the same Dsp with settings of its own, reset and run on a stretch of input. It reports
+// into a Scope of its own, which the caller reads back by index.
+struct crumb::Probe::Impl
+{
+    std::array<std::atomic<float>, numParams> values {};
+    CrumbProcessor::Dsp dsp;
+    crumb::Scope scope;
+    double fs = 0;
+};
+crumb::Probe::Probe() : impl(std::make_unique<Impl>())
+{
+    for (int i = 0; i < numParams; ++i)
+        impl->dsp.raw[(size_t) i] = &impl->values[(size_t) i];
+}
+crumb::Probe::~Probe() = default;
+void crumb::Probe::prepare(double fs)
+{
+    auto& d = impl->dsp;
+    if (exactlyEqual(impl->fs, fs)) return;
+    impl->fs = fs, d.bindSampleRate(fs);
+    for (auto& s : d.smooth)
+        s.reset(d.fs, 0.02);
+}
+void crumb::Probe::run(const float* params, float* left, float* right, int n)
+{
+    ScopedNoDenormals noDenormals;
+    auto& d = impl->dsp;
+    for (int i = 0; i < numParams; ++i)
+        impl->values[(size_t) i].store(params[i]);
+    const bool driven = d.raw[Preamp]->load() > 0;
+    d.hot = 0, d.clipOn = driven ? 1 : 0, d.reset();
+    float* x[2] = { left, right };
+    d.run(x, 2, n, driven, impl->scope, 0); // sample i reports at index i (a run longer than Scope::size keeps its last)
+}
+const crumb::Scope& crumb::Probe::report() const { return impl->scope; }
 
 // Writers (presets, A/B, restore) serialize on txLock, which nothing else takes. While one publishes, `busy` makes
 // saves return the state committed before it. stateLock only guards that switch and the user preset name, and is

@@ -37,24 +37,41 @@ struct Scope
     using Feed = std::vector<std::atomic<float>>; // allocated with the processor, never resized
     Feed dry = Feed((size_t) size), wet = Feed((size_t) size), gone = Feed((size_t) size);
     Feed pre = Feed((size_t) size), held = Feed((size_t) size); // the crush stage: what went into the converter, and the steps that came out of its sample and hold
+    Feed inL = Feed((size_t) size), inR = Feed((size_t) size); // the input itself, left and right (mono: the same twice), for the pictures with depth: their second engine runs on it
     Feed cut = Feed((size_t) size), over = Feed((size_t) size); // clipping in dB, signed as the sample: what the drive's clip took off one past full scale, and how far the output is past 0 dBFS
     std::vector<std::atomic<uint8_t>> mark = std::vector<std::atomic<uint8_t>>((size_t) size);
     std::atomic<uint32_t> write { 0 }, origin { 0 }; // origin: where in that count the codec's own began
     std::atomic<float> peak { 0 };
     double (*clock)() = [] { return juce::Time::getMillisecondCounterHiRes(); }; // ms; tests substitute their own
-    void push(uint32_t at, float d, float w, float g, uint8_t m, float c = 0, float o = 0, float p = 0, float h = 0)
+    void push(uint32_t at, float d, float w, float g, uint8_t m, float c = 0, float o = 0, float p = 0, float h = 0, float l = 0, float r = 0)
     {
         const auto i = (size_t) (at & (size - 1));
         dry[i].store(d, std::memory_order_relaxed), wet[i].store(w, std::memory_order_relaxed);
         gone[i].store(g, std::memory_order_relaxed), mark[i].store(m, std::memory_order_relaxed);
         cut[i].store(c, std::memory_order_relaxed), over[i].store(o, std::memory_order_relaxed);
         pre[i].store(p, std::memory_order_relaxed), held[i].store(h, std::memory_order_relaxed);
+        inL[i].store(l, std::memory_order_relaxed), inR[i].store(r, std::memory_order_relaxed);
     }
     void loudest(float p) // audio thread: raises the peak unless the editor just took it
     {
         if (p > peak.load(std::memory_order_relaxed)) peak.store(p, std::memory_order_relaxed);
     }
 };
+// The pictures' second engine (Depth.h): the processor's own DSP with settings of its own, reset and run on a held
+// stretch of input, to show at once what the settings as they stand do to it. Never on the audio thread: prepare allocates.
+class Probe
+{
+public:
+    Probe();
+    ~Probe();
+    void prepare(double sampleRate);
+    void run(const float* params, float* left, float* right, int n); // params: every parameter in ID order, plain units; left and right become the output
+    const Scope& report() const; // sample i of the last run at index i: dry, wet, pre, held, cut
+    struct Impl;
+private:
+    std::unique_ptr<Impl> impl;
+};
+inline constexpr int numParams = 31;
 struct Preset
 {
     const char* name;
@@ -75,6 +92,8 @@ class CrumbProcessor : public juce::AudioProcessor, private juce::AudioProcessor
 {
 public:
     static constexpr int stateVersion = 4; // 4 (0.4.0): the same parameters, auto gain off by default and off the panel; 3 (0.3.0): 13 more parameters, missing = neutral; 2 (0.2.0): autoGain, missing (1) = off
+
+    struct Dsp; // the engine (Crumb.cpp); a crumb::Probe holds one of its own
 
     explicit CrumbProcessor(juce::File presetDirectory = {});
     ~CrumbProcessor() override;
@@ -143,6 +162,5 @@ private:
     int slotPreset[2] { 0, 0 };
     std::atomic<int> ab { 0 };
     juce::String userName, slotName[2];
-    struct Dsp;
     std::unique_ptr<Dsp> dsp; // allocated once in the constructor, never on the audio thread
 };
