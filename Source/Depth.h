@@ -18,8 +18,8 @@
 //
 // What a picture shows comes from a second engine (crumb::Probe, the processor's own DSP) run on a held stretch of the
 // input with the settings as they stand. That run happens only when a setting changes or the held stretch moves on
-// (every 3.6 s of audio), at most fifteen times a second, and never on the audio thread; a frame only eases toward the
-// last result and draws.
+// (every 3.6 s of audio, and at once when sound starts or stops), at most fifteen times a second, and never on the audio
+// thread; a frame only eases toward the last result and draws.
 #if defined(__clang__)
  #pragma STDC FP_CONTRACT OFF // no fused multiply-adds: the page has none
 #endif
@@ -259,10 +259,20 @@ public:
     // the feed: every sample's input, left and right, and the dry and wet the 2D pictures use
     void add(const float* l, const float* q, const float* d, const float* w, int n, double fs)
     {
+        // the held stretch also moves on when sound starts after a quarter second of quiet (0.3 s on, when a stretch of it is
+        // there to hold) and when it has been quiet for half a second
+        const double rate = fs > 0 ? fs : 48000.0;
+        const long long gap = (long long) jsRound(0.25 * rate), lead = (long long) jsRound(0.3 * rate), fall = (long long) jsRound(0.5 * rate);
         for (int k = 0; k < n; ++k)
         {
             const auto i = (size_t) (total++ & MASK);
             inL[i] = l[k], inR[i] = q[k], dry[i] = d != nullptr ? d[k] : l[k], wet[i] = w != nullptr ? w[k] : l[k];
+            if (std::abs((double) l[k]) + std::abs((double) q[k]) > 1e-4)
+            {
+                if (quiet >= gap) turn = total + lead;
+                quiet = 0;
+            }
+            else if (++quiet == fall) turn = total;
         }
         if (scene == terrain && n > 0) spectrum(fs > 0 ? fs : 48000.0, n);
     }
@@ -271,7 +281,7 @@ public:
     void clear()
     {
         for (auto* v : { &inL, &inR, &dry, &wet }) std::fill(v->begin(), v->end(), 0.0f);
-        since = 0, phase = 0;
+        since = 0, phase = 0, quiet = 1LL << 40, turn = -1;
         for (auto& row : hist) row = Row();
         live = Row();
         reset();
@@ -286,7 +296,8 @@ public:
         const double dt = last < 0 ? 0 : clampd((o.now - last) / 1000, 0, 0.1), k = 1 - std::exp(-dt / EASE);
         const bool was = moving;
         last = o.now, moving = false;
-        o.epoch = (long long) std::floor((double) total / jsRound(EVERY * o.fs));
+        if (turn >= 0 && total >= turn) origin = turn, turn = -1, ++wakes;
+        o.epoch = wakes * 1000000LL + (long long) std::floor((double) std::max(0LL, total - origin) / jsRound(EVERY * o.fs));
         if (scene != terrain) // the second engine: only for a new setting or a new stretch, and not more than fifteen times a second
         {
             auto& key = keys[(size_t) scene];
@@ -457,7 +468,7 @@ private:
     std::array<double, BARS> gain {};
     std::array<double, 9> gainKey {};
     bool gainSet = false, fresh = true; // fresh: there is something new to draw
-    long long drawnTotal = -1;
+    long long drawnTotal = -1, quiet = 1LL << 40, turn = -1, origin = 0, wakes = 0; // quiet: samples since the last sound; turn: where the held stretch moves on next
     int scene = -1, fftSize = 0;
     double last = -1, ranAt = -1e9;
     std::vector<double> re, im, window, cosine, sine, powerDry, powerWet;

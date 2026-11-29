@@ -1987,8 +1987,9 @@ static void testDepth()
         depthRun(1, scene, 61, [&](int block, const crumb::depth::Depth& d, const crumb::depth::Settings&) { if (block == 60) again = d.out; });
         CHECK(at60 == again);
         CHECK(lit(at60) > 600 && lit(at60, crumb::depth::ACC) > 150);
-        // 80 blocks are 2.56 s: one stretch, one setting. terrain has no second engine at all.
-        CHECK(runs == (scene == crumb::depth::terrain ? 0 : 1) && runsAt60 == runs);
+        // 80 blocks are 2.56 s, one setting: the second engine ran when the picture first showed and when the sound had
+        // filled a stretch to hold, 0.3 s in. terrain has no second engine at all.
+        CHECK(runs == (scene == crumb::depth::terrain ? 0 : 2) && runsAt60 == runs);
         for (const auto& other : pictures) CHECK(other != at60);
         pictures.push_back(at60);
         // no input: no accent but what the bare scene has (the fan's blades stand at their root), and nothing clipped
@@ -2040,11 +2041,11 @@ static void testDepth()
             testMs += 3000, timer.timerCallback();
             CHECK(shot() == still);
             std::set<juce::String> frames;
-            for (int f = 0; f < 40; ++f)
+            for (int f = 0; f < 60; ++f)
             {
                 run(p, 512, 2, 800, [f](int i) { return groove(f * 800 + i); }), testMs += 1000.0 / 60, timer.timerCallback();
                 if (threaded) juce::Thread::sleep(8);
-                if (f >= 12) frames.insert(shot()); // past the first run of the second engine
+                if (f >= 30) frames.insert(shot()); // 0.3 s of sound and the second engine's run on it are behind
             }
             CHECK(frames.size() > 2 && frames.count(still) == 0);
             playing.insert(shot());
@@ -2800,6 +2801,7 @@ int main(int argc, char** argv)
     if (argc == 2 && juce::String(argv[1]) == "--bench") return bench();
     if (argc == 2 && juce::String(argv[1]) == "--bench-editor") return benchEditor();
     if (argc == 2 && juce::String(argv[1]) == "--bench-depth") return benchDepth();
+    if (argc == 2 && juce::String(argv[1]) == "--depth-tests") { testDepth(); return failures == 0 ? 0 : 1; }
     if (args.size() == 2 && args[0] == "--depth-dump") return depthDump(args[1]);
     if (argc == 2 && juce::String(argv[1]) == "--golden-tests") { testGoldens(); return failures == 0 ? 0 : 1; }
     testGoldens();
