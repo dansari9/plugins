@@ -1739,8 +1739,9 @@ static void testInteraction()
             CHECK(c != nullptr && c->isVisible() && c->getParentComponent()->getLocalBounds().contains(c->getBoundsInParent()));
             for (int j = i + 1; j < all.size(); ++j) CHECK(!c->getBoundsInParent().intersects(find(*e, all[j])->getBoundsInParent()));
         }
-        CHECK(find(*e, "bits")->getParentComponent()->getNumChildComponents() == all.size() + 1 && all.size() == 9 + 15 + 10); // and the preset list, closed
-        CHECK(!find(*e, "presetMenu")->isVisible() && cellsOf("viz-") == juce::Rectangle<int>(3, 4, 2, 1) && cellsOf("viz") == juce::Rectangle<int>(5, 4, 8, 1) && cellsOf("viz+") == juce::Rectangle<int>(13, 4, 2, 1));
+        CHECK(find(*e, "bits")->getParentComponent()->getNumChildComponents() == all.size() + 2 && all.size() == 9 + 15 + 10);
+        CHECK(!find(*e, "presetMenu")->isVisible() && !find(*e, "vizMenu")->isVisible());
+        CHECK(cellsOf("viz-") == juce::Rectangle<int>(3, 4, 2, 1) && cellsOf("viz") == juce::Rectangle<int>(5, 4, 8, 1) && cellsOf("viz+") == juce::Rectangle<int>(13, 4, 2, 1));
         for (auto& [idc, label, x, y] : dials)
         {
             const juce::String id = idc;
