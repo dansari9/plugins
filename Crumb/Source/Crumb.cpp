@@ -1,4 +1,5 @@
 #include "Crumb.h"
+#include "Depth.h"
 #include <optional>
 #include <sstream>
 
@@ -20,6 +21,11 @@ const char* const ids[] = { "preamp", "bits",     "dcShift", "dither", "rate",  
 enum { Preamp, Bits, DcShift, Dither, Rate, Jitter, ApproxOn, ApproxDev, ImagesOn, ImagesShift, FType, FOrder, Cutoff, Reso, Mix, Output, Bypass, AutoGain,
        Loss, Speed, Drop, Fill, Keep, Ear, Gate, Stereo, LowCut, HighCut, Slope, Invert, Auto, numParams };
 static_assert(numParams == crumb::numParams);
+static_assert((int) crumb::depth::pPreamp == (int) Preamp && (int) crumb::depth::pBits == (int) Bits && (int) crumb::depth::pDither == (int) Dither && (int) crumb::depth::pRate == (int) Rate && (int) crumb::depth::pJitter == (int) Jitter
+              && (int) crumb::depth::pApproxOn == (int) ApproxOn && (int) crumb::depth::pImagesOn == (int) ImagesOn && (int) crumb::depth::pFType == (int) FType && (int) crumb::depth::pFOrder == (int) FOrder
+              && (int) crumb::depth::pCutoff == (int) Cutoff && (int) crumb::depth::pReso == (int) Reso && (int) crumb::depth::pMix == (int) Mix && (int) crumb::depth::pOutput == (int) Output && (int) crumb::depth::pBypass == (int) Bypass
+              && (int) crumb::depth::pLoss == (int) Loss && (int) crumb::depth::pDrop == (int) Drop && (int) crumb::depth::pGate == (int) Gate && (int) crumb::depth::pStereo == (int) Stereo && (int) crumb::depth::pLowCut == (int) LowCut
+              && (int) crumb::depth::pHighCut == (int) HighCut && (int) crumb::depth::pSlope == (int) Slope && (int) crumb::depth::pInvert == (int) Invert);
 constexpr int numSound = numParams - 1; // presets and A/B slots: every parameter but bypass, k -> ids[k < Bypass ? k : k + 1]
 int sound(int k) { return k < Bypass ? k : k + 1; }
 // Smoothed per-sample controls. Rate and cutoff are smoothed as log2(Hz); the last four mix the filter outputs.
@@ -504,6 +510,10 @@ CrumbProcessor::~CrumbProcessor()
 
 // The codec's latency is reported while it runs and zero while it does not, always from the message thread.
 bool CrumbProcessor::codecOn() const { return dsp->codecWanted(); }
+void CrumbProcessor::values(float* to) const
+{
+    for (int i = 0; i < numParams; ++i) to[i] = dsp->raw[(size_t) i]->load();
+}
 void CrumbProcessor::updateLatency()
 {
     if (const int n = codecOn() ? dsp->codec.latency : 0; n != getLatencySamples()) setLatencySamples(n);

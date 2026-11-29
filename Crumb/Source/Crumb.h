@@ -83,8 +83,8 @@ extern const Preset presets[numPresets]; // 0..24 as in 0.2, in their order
 extern const int presetOrder[numPresets]; // how the arrows step: init, 0.3.0's, 0.2's
 struct PresetGroup { const char* name; std::vector<int> presets; };
 const std::vector<PresetGroup>& presetGroups(); // the preset list's: every factory preset once, by what it does
-enum Viz { vizWave, vizSpectrum, vizSteps, vizPackets, numViz }; // what the picture shows
-inline constexpr const char* vizNames[numViz] { "wave", "spectrum", "steps", "packets" };
+enum Viz { vizWave, vizSpectrum, vizSteps, vizPackets, vizPlanet, vizFan, vizStrata, vizTerrain, vizAbacus, numViz }; // what the picture shows; from planet on, the pictures with depth (Depth.h)
+inline constexpr const char* vizNames[numViz] { "wave", "spectrum", "steps", "packets", "planet", "fan", "strata", "terrain", "abacus" };
 juce::Image plate(int k); // the editor's plates: ink, tint, paper
 } // namespace crumb
 
@@ -140,6 +140,7 @@ public:
     juce::StringArray userPresets() const; // names, in the arrows' order
     void loadUserPreset(const juce::String& name);
     bool codecOn() const; // loss or drop is up: the codec runs, with its latency
+    void values(float* to) const; // every parameter in ID order, plain units (crumb::numParams of them): what a crumb::Probe takes
     int abSlot() const { return ab.load(); }
     void selectAb(int slot);
 
