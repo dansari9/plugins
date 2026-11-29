@@ -396,8 +396,8 @@ struct CrumbProcessor::Dsp
     }
 
     // One block through the engine, in place: the processor's on the audio thread, and a Probe's (the pictures' second
-    // engine) anywhere else. Every sample's report goes to `scope` from the count `w` on. Returns the output's peak.
-    float run(float* const x[2], int channels, int n, bool driven, crumb::Scope& scope, uint32_t w)
+    // engine) anywhere else. Every sample's report goes to `scopeFeed` from the count `w` on. Returns the output's peak.
+    float run(float* const x[2], int channels, int n, bool driven, crumb::Scope& scopeFeed, uint32_t w)
     {
         auto& d = *this;
         d.targets(false);
@@ -487,7 +487,8 @@ struct CrumbProcessor::Dsp
                 if (const float t = std::abs(x[c][i]); t > 1 && 20 * std::log10(t) > std::abs(outputClip)) outputClip = std::copysign(20 * std::log10(t), x[c][i]);
                 lost += (float) (e * gone[c] * wet) / (float) channels;
             }
-            scope.push(w + (uint32_t) i, in, out, lost, e > 0.5 ? (uint8_t) mark : (uint8_t) 0, cut, outputClip, mix > 0 ? d.preRing[into] : in, mix > 0 ? d.heldRing[crush] : in, rawL, rawR);
+            scopeFeed.push(w + (uint32_t) i, in, out, lost, e > 0.5 ? (uint8_t) mark : (uint8_t) 0, cut, outputClip,
+                           mix > 0 ? d.preRing[into] : in, mix > 0 ? d.heldRing[crush] : in, rawL, rawR);
         }
         return peak;
     }
