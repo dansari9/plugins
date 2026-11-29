@@ -626,7 +626,11 @@ struct Editor : AudioProcessorEditor, Timer
             if ((changed & (1 << q)) == 0) continue;
             const float cx = ((float) (2 * (AX + i) + q % 2) + 0.5f) * cellW / 2, cy = ((float) (4 * (AT + j) + q / 2) + 0.5f) * cellH / 4;
             const auto radius = [&](uint8_t size) { return jmax(0.6f, cellW * (float) size / 200); };
-            if (previousSize != nullptr && (*previousSize)[(size_t) q] != 0)
+            const auto at = (size_t) (3 * ((4 * j + q / 2) * 2 * AW + 2 * i + q % 2));
+            const int ramp = deepShown[at], level = deepShown[at + 1];
+            const auto size = deepShown[at + 2];
+            const bool separate = previousSize != nullptr;
+            if (separate && (*previousSize)[(size_t) q] != 0 && (*previousSize)[(size_t) q] != size)
             {
                 const float old = radius((*previousSize)[(size_t) q]);
                 const auto bounds = Rectangle<int>::leftTopRightBottom((int) std::floor(cx - old), (int) std::floor(cy - old),
@@ -634,10 +638,8 @@ struct Editor : AudioProcessorEditor, Timer
                 const auto oldPixels = r.getIntersection(bounds);
                 if (!oldPixels.isEmpty()) erase(oldPixels);
             }
-            const auto at = (size_t) (3 * ((4 * j + q / 2) * 2 * AW + 2 * i + q % 2));
-            const int ramp = deepShown[at], level = deepShown[at + 1];
             if (ramp == 0) continue;
-            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = radius(deepShown[at + 2]);
+            const float k = (float) level / (crumb::depth::LEVELS - 1), rad = radius(size);
             // the ink: the accent from its plate, the neutrals from the tint's, cream and the clip ink as they are
             const Image::BitmapData* plate = nullptr;
             float alpha = 1;
@@ -665,7 +667,9 @@ struct Editor : AudioProcessorEditor, Timer
                     else
                     {
                         const auto* c = reinterpret_cast<const PixelRGB*>(plate->getPixelPointer(x, row));
-                        p->setARGB(255, mix(p->getRed(), c->getRed()), mix(p->getGreen(), c->getGreen()), mix(p->getBlue(), c->getBlue()));
+                        p->setARGB(255, mix(separate ? page.getRed() : p->getRed(), c->getRed()),
+                            mix(separate ? page.getGreen() : p->getGreen(), c->getGreen()),
+                            mix(separate ? page.getBlue() : p->getBlue(), c->getBlue()));
                     }
                 }
             }
