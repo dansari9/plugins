@@ -30,6 +30,8 @@ inline constexpr int CAP = 1 << 17, MASK = CAP - 1, LEVELS = 16, BARS = 63, ROWS
 inline constexpr double EVERY = 3.6, EASE = 0.112, PI = 3.141592653589793; // seconds: how long a stretch is held; a frame's ease toward a new result
 enum Scene { planet, fan, strata, terrain, abacus, numScenes };
 inline constexpr const char* names[numScenes] { "planet", "fan", "strata", "terrain", "abacus" };
+// Heavier probes run less often during a drag. Drawing and easing continue at 60 Hz.
+inline constexpr int probeSpacingMs[numScenes] { 220, 220, 150, 0, 66 };
 // inks: the accent (the plates print it pink to orange to yellow across the panel), the neutrals (the picture's tint),
 // the page's cream, the clip ink
 enum Ink : uint8_t { ACC = 1, NEU = 2, CREAM = 3, HOT = 4 };
@@ -198,14 +200,16 @@ inline std::vector<double> bandPower(const float* x, int n, double fs, int bars,
     for (int len = 2; len <= n; len <<= 1)
     {
         const double ang = -2 * PI / len;
-        for (int i = 0; i < n; i += len)
-            for (int k = 0; k < len / 2; ++k)
+        for (int k = 0; k < len / 2; ++k)
+        {
+            const double c = std::cos(ang * k), s = std::sin(ang * k);
+            for (int i = 0; i < n; i += len)
             {
-                const double c = std::cos(ang * k), s = std::sin(ang * k);
                 const auto a = (size_t) (i + k), b = a + (size_t) (len / 2);
                 const double xr = re[b] * c - im[b] * s, xi = re[b] * s + im[b] * c;
                 re[b] = re[a] - xr, im[b] = im[a] - xi, re[a] += xr, im[a] += xi;
             }
+        }
     }
     std::vector<double> sum((size_t) (n / 2 + 1), 0.0);
     for (int a = 1; a <= n / 2; ++a) sum[(size_t) a] = sum[(size_t) (a - 1)] + re[(size_t) a] * re[(size_t) a] + im[(size_t) a] * im[(size_t) a];
@@ -312,7 +316,7 @@ public:
         {
             auto& key = keys[(size_t) scene];
             bool same = key.set && exactlyEqual(key.fs, o.fs) && key.epoch == o.epoch && key.params == o.params;
-            if (!same && o.now - ranAt >= 66 && !waiting)
+            if (!same && o.now - ranAt >= probeSpacingMs[scene] && !waiting)
             {
                 key.set = same = true, key.fs = o.fs, key.epoch = o.epoch, key.params = o.params, ranAt = o.now, ++analyses;
                 if (remote) { waiting = true; if (ask) ask(scene, o); }
