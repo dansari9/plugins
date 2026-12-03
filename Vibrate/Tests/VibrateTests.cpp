@@ -1,5 +1,6 @@
 #include "Vibrate.h"
 #include "Lanes.h"
+#include "Presets.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <cstdlib>
 #include <chrono>
@@ -10,6 +11,15 @@
 #include <iostream>
 #include <random>
 #include <sstream>
+
+static void applyFixture(VibrateProcessor& processor, int index)
+{
+    if (!juce::isPositiveAndBelow(index, vibrate::numPresets))
+        return;
+    const auto& values = vibrate::presets[index].values;
+    for (size_t i = 0; i < values.size(); ++i)
+        processor.apvts.getParameter(vibrate::ids[i])->setValueNotifyingHost(static_cast<float>(values[i]));
+}
 
 // Real processor, interleaved stereo f32, 128 samples per block as on the site.
 static int renderFile(const juce::StringArray& args)
@@ -32,7 +42,7 @@ static int renderFile(const juce::StringArray& args)
         if (id == "rate_hz")
             rate = value.getDoubleValue();
         else if (id == "preset")
-            processor.setCurrentProgram(value.getIntValue());
+            applyFixture(processor, value.getIntValue());
         else if (id == "sweep")
         {
             sweep = processor.apvts.getParameter(value);
@@ -632,9 +642,7 @@ void testRateStatistics()
 void testSmoothnessAndSilence()
 {
     VibrateProcessor processor;
-    processor.setCurrentProgram(15);
-    processor.selectAb(1);
-    processor.setCurrentProgram(0);
+    applyFixture(processor, 0);
     processor.prepareToPlay(48000, 64);
     juce::AudioBuffer<float> b(2, 64);
     juce::MidiBuffer midi;
@@ -648,9 +656,9 @@ void testSmoothnessAndSilence()
             if (i < vibrate::numControls)
                 set(processor, i, block % 300 != 0 ? 1.0 : 0.0);
             else if (i < 8)
-                processor.setCurrentProgram(block % 300 != 0 ? 15 : 1);
+                applyFixture(processor, block % 300 != 0 ? 15 : 1);
             else if (i < 10)
-                processor.selectAb(block % 300 != 0 ? 0 : 1);
+                applyFixture(processor, block % 300 != 0 ? 15 : 1);
             else
                 set(processor, vibrate::numControls, block % 300 != 0 ? 1.0 : 0.0);
         }
@@ -676,7 +684,7 @@ void testSmoothnessAndSilence()
     }
     smooth &= maximum < .0015;
     std::cout << "Maximum wet second difference across automation " << maximum << '\n';
-    check(smooth, "full knob steps, preset jumps, A/B and bypass introduce no clicks");
+    check(smooth, "single and simultaneous depth changes and bypass introduce no clicks");
 
     Engine engine;
     engine.prepare(48000, full);
@@ -703,57 +711,46 @@ void testSmoothnessAndSilence()
 
 void testState()
 {
-    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("vibrate-tests", "", false);
-    VibrateProcessor a(folder), b(folder);
-    a.setCurrentProgram(9);
-    a.selectAb(1);
-    a.setCurrentProgram(14);
+    VibrateProcessor a, b;
+    applyFixture(a, 14);
     a.editorWidth = 1180;
     set(a, vibrate::numControls, 1);
     juce::MemoryBlock state;
     a.getStateInformation(state);
-    b.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
-    bool ok = b.getCurrentProgram() == 14 && b.abSlot() == 1 && b.editorWidth == 1180;
-    ok &= b.getBypassParameter()->getValue() == 1.0f;
-    b.selectAb(0);
-    ok &= b.getCurrentProgram() == 9 && b.abSlot() == 0
-       && same(b.apvts.getParameter("pitch")->getValue(), .55f);
-    b.selectAb(1);
-    ok &= b.getCurrentProgram() == 14 && b.abSlot() == 1;
-
-    const auto preset = a.saveUserPreset();
-    b.setCurrentProgram(3);
-    b.loadUserPreset(preset.getFileNameWithoutExtension());
-    ok &= preset.existsAsFile() && b.presetName() == "user 01" && same(b.apvts.getParameter("pitch")->getValue(), .85f);
-    b.stepPreset(1);
-    ok &= b.getCurrentProgram() == 0;
-    b.stepPreset(-1);
-    ok &= b.presetName() == "user 01";
-    folder.deleteRecursively();
+    auto xml = VibrateProcessor::getXmlFromBinary(state.getData(), int(state.getSize()));
+    bool ok = xml && xml->getNumAttributes() == 2 && xml->getIntAttribute("stateVersion") == 1
+                  && xml->getNumChildElements() == int(vibrate::ids.size());
+    b.setStateInformation(state.getData(), int(state.getSize()));
+    ok &= b.editorWidth == 1180;
+    for (auto id : vibrate::ids)
+        ok &= same(a.apvts.getParameter(id)->getValue(), b.apvts.getParameter(id)->getValue());
+    check(ok, "state v1 round trips all six depths, bypass and editor width");
 
     const auto fixture = juce::XmlDocument::parse(R"xml(
 <VIBRATE stateVersion="1" preset="-1" presetName="kept" ab="1" slotA="9;0.55,0.15,0.5,0.4,0.5,1" slotNameA="" editorWidth="1290">
   <PARAM id="pitch" value="169"/><PARAM id="delay" value="11.5"/><PARAM id="side" value="-1"/>
+  <PARAM id="pan" value="35"/><PARAM id="phase" value="25"/><PARAM id="mix" value="75"/><PARAM id="bypass" value="1"/>
   <PARAM id="unknown" value="45"/><UNKNOWN id="pan" value="0"/>
 </VIBRATE>)xml");
     VibrateProcessor::copyXmlToBinary(*fixture, state);
     b.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
-    ok &= b.presetName() == "kept" && b.abSlot() == 1 && b.editorWidth == 1290;
+    ok = b.editorWidth == 1290;
     ok &= same(b.apvts.getParameter("pitch")->getValue(), 1) && same(b.apvts.getParameter("delay")->getValue(), .115f)
-        && same(b.apvts.getParameter("pan")->getValue(), .4f) && same(b.apvts.getParameter("side")->getValue(), 0)
-        && same(b.getBypassParameter()->getValue(), 0);
+        && same(b.apvts.getParameter("pan")->getValue(), .35f) && same(b.apvts.getParameter("side")->getValue(), 0)
+        && same(b.apvts.getParameter("phase")->getValue(), .25f) && same(b.apvts.getParameter("mix")->getValue(), .75f)
+        && same(b.getBypassParameter()->getValue(), 1);
+    juce::MemoryBlock before, after;
+    b.getStateInformation(before);
     b.setStateInformation(state.getData(), static_cast<int>(state.getSize()) - 15);
     b.setStateInformation("invalid", 7);
-    ok &= b.presetName() == "kept" && same(b.apvts.getParameter("pitch")->getValue(), 1);
-    b.selectAb(0);
-    ok &= b.getCurrentProgram() == 9;
-    check(ok, "state v1, defaults, bounds, bad input, A/B and program and user preset round trip");
+    b.getStateInformation(after);
+    check(ok && before == after, "legacy state restores depths, bypass and width, clamps bounds and ignores bad input");
 }
 
 double benchmark(bool silent)
 {
     VibrateProcessor p;
-    p.setCurrentProgram(15);
+    applyFixture(p, 15);
     p.prepareToPlay(48000, 512);
     juce::AudioBuffer<float> block(2, 512);
     juce::MidiBuffer midi;
@@ -803,17 +800,10 @@ juce::Component* find(juce::Component& parent, const juce::String& id)
     return nullptr;
 }
 
-void click(juce::Component& editor, const char* id)
-{
-    if (auto* button = dynamic_cast<juce::Button*>(find(editor, id)))
-        if (button->onClick)
-            button->onClick();
-}
-
 void testFeed()
 {
     VibrateProcessor p;
-    p.setCurrentProgram(15);
+    applyFixture(p, 15);
     p.prepareToPlay(48000, 240);
     juce::AudioBuffer<float> block(2, 240);
     juce::MidiBuffer midi;
@@ -868,7 +858,7 @@ void testFeed()
 
     vibrate::Lanes lanes;
     p.reset();
-    p.setCurrentProgram(15);
+    applyFixture(p, 15);
     set(p, vibrate::phase, 0);
     set(p, vibrate::mix, 0);
     for (int b = 0; b < 20; ++b)
@@ -935,7 +925,7 @@ void testMixColours()
     for (float mix : { 0.0f, 50.0f, 100.0f })
     {
         VibrateProcessor p;
-        p.setCurrentProgram(0);
+        applyFixture(p, 0);
         set(p, vibrate::mix, mix / 100);
         p.prepareToPlay(48000, 240);
         juce::AudioBuffer<float> block(2, 240);
@@ -1048,24 +1038,15 @@ void testEditor()
     auto e = makeEditor(p);
     auto &timer = dynamic_cast<juce::Timer &>(*e);
     auto *macro = dynamic_cast<juce::Slider *>(find(*e, "bloom"));
-    auto *gear = dynamic_cast<juce::Button *>(find(*e, "gear"));
-    bool layout =
-        e->getWidth() == 680 && e->getHeight() == 920 && macro && gear && find(*e, "prev") && find(*e, "next");
-    for (auto id : {"A", "B", "presetMenu", "bypass", "C", "randomize"})
+    bool layout = e->getWidth() == 680 && e->getHeight() == 920 && macro
+               && macro->getParentComponent()->getNumChildComponents() == 1;
+    for (auto id : {"prev", "next", "gear", "preset", "A", "B", "pitch", "pan", "delay", "phase", "side", "mix"})
         layout &= find(*e, id) == nullptr;
-    check(layout, "portrait geometry and face control IDs");
-    if (!macro || !gear)
+    check(layout, "portrait editor layer contains only bloom");
+    if (!macro)
         return;
-    check(macro->isVisible() && macro->getBounds() == juce::Rectangle<int>(32, 746, 616, 142),
-          "main bloom arc geometry");
-    for (int i = 0; i < 16; ++i)
-    {
-        check(p.getCurrentProgram() == i, "next factory program");
-        click(*e, "next");
-    }
-    check(p.getCurrentProgram() == 0, "next wraps");
-    click(*e, "prev");
-    check(p.getCurrentProgram() == 15, "previous wraps");
+    check(macro->isVisible() && macro->getBounds() == juce::Rectangle<int>(32, 746, 616, 142)
+          && macro->getSliderStyle() == juce::Slider::RotaryHorizontalDrag, "bloom arc geometry and drag style");
 
     const auto values = [&]
     {
@@ -1083,6 +1064,14 @@ void testEditor()
         return true;
     };
     macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
+    check(expectValues({}), "Home sets all six values to zero");
+    set(p, vibrate::pitch, .01);
+    timer.timerCallback();
+    macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
+    check(expectValues({}), "Home restores dry after off-curve automation at zero");
+    macro->keyPressed(juce::KeyPress(juce::KeyPress::endKey));
+    check(expectValues({70, 60, 75, 60, 85, 100}), "End writes the top of the bloom curve");
+    macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
     const juce::Point<float> start{50, 65};
     const auto event = [&](float dx)
     {
@@ -1097,34 +1086,14 @@ void testEditor()
     macro->mouseDrag(event(400));
     macro->mouseUp(event(400));
     check(expectValues({70, 60, 75, 60, 85, 100}), "full bloom drag writes six peak values");
-    check(find(*e, "preset") && find(*e, "preset")->getName() == "all *",
-          "bloom away from a factory patch marks the last name");
-
-    const auto idle = picture(*e);
-    click(*e, "gear");
-    bool knobs = !macro->isVisible() && gear->getToggleState();
-    for (int i = 0; i < 6; ++i)
+    const auto before = values();
+    for (int index : {0, 5})
     {
-        auto *k = dynamic_cast<juce::Slider *>(find(*e, vibrate::ids[size_t(i)]));
-        knobs &= k && k->isVisible() && k->getSliderStyle() == juce::Slider::RotaryVerticalDrag &&
-                 k->getBounds() == juce::Rectangle<int>(50 + i % 3 * 216, 296 + i / 3 * 316, 104, 110);
+        p.setCurrentProgram(index);
+        check(p.getNumPrograms() == 1 && p.getCurrentProgram() == 0 && before == values(),
+              "host program selection preserves parameters");
     }
-    check(knobs, "settings exposes six rotary knobs in the v4 positions");
-    const auto open = picture(*e);
-    auto *pitch = dynamic_cast<juce::Slider *>(find(*e, "pitch"));
-    if (!pitch)
-        return;
-    pitch->setValue(32.7, juce::sendNotificationSync);
-    check(expectValues({32.7, 60, 75, 60, 85, 100}), "direct pitch edit preserves other five lanes");
-    check(find(*e, "preset")->getName() == "all *", "a settings knob keeps the modified marker");
-    pitch->setValue(70, juce::sendNotificationSync);
-    timer.timerCallback();
-    click(*e, "gear");
-    bool main = macro->isVisible() && !gear->getToggleState();
-    for (size_t i = 0; i < 6; ++i)
-        main &= !find(*e, vibrate::ids[i])->isVisible();
-    check(main && pixels(picture(*e)) == pixels(idle), "closing gear restores idle main face");
-
+    const auto idle = picture(*e);
     const auto signal = noise(8192);
     feedEditor(p, *e, signal, 150, 48000);
     const auto playing = picture(*e);
@@ -1158,36 +1127,15 @@ void testEditor()
     VibrateProcessor restored;
     restored.setStateInformation(state.getData(), int(state.getSize()));
     auto reopened = makeEditor(restored);
-    check(reopened->getWidth() == width && reopened->getHeight() == height && restored.getCurrentProgram() == 15 &&
+    check(reopened->getWidth() == width && reopened->getHeight() == height && restored.getCurrentProgram() == 0 &&
               pixels(picture(*reopened)) == pixels(picture(*e)),
           "reload reproduces the resized idle face");
 
-    p.setCurrentProgram(0);
-    timer.timerCallback();
-    check(find(*e, "preset")->getName() == "init", "reselecting a preset clears the modified marker");
-    macro->setValue(100, juce::sendNotificationSync);
-    check(find(*e, "preset")->getName() == "init *", "bloom from init is marked");
-    p.setCurrentProgram(1);
-    timer.timerCallback();
-    check(find(*e, "preset")->getName() == "breath", "loading breath clears the marker");
-    auto *phase = dynamic_cast<juce::Slider *>(find(*e, "phase"));
-    phase->setValue(20, juce::sendNotificationSync);
-    timer.timerCallback();
-    check(find(*e, "preset")->getName() == "breath *", "a settings knob marks the preset");
-    phase->setValue(0, juce::sendNotificationSync);
-    timer.timerCallback();
-    check(find(*e, "preset")->getName() == "breath", "matching a factory patch again clears the marker");
-
-    const auto hashes = std::array<juce::String, 3>{pixels(idle), pixels(playing), pixels(open)};
-    std::cout << "Pixel goldens (idle / playing / settings): " << hashes[0] << " " << hashes[1] << " " << hashes[2]
-              << '\n';
+    const auto idleHash = pixels(idle), playingHash = pixels(playing);
+    std::cout << "Pixel goldens (idle / playing): " << idleHash << " " << playingHash << '\n';
 #if JUCE_LINUX && JUCE_INTEL && JUCE_64BIT
     if (std::getenv("GITHUB_ACTIONS") == nullptr)
-        check(hashes ==
-                  std::array<juce::String, 3>{"8548aea62e08462686bea60b57a9be88b7bdc0f9dd20292fda8131375fbe6828",
-                                              "6357f01c5d9469f34c329c32e17ba33ec79710985118c50caa64312a4f314168",
-                                              "ea70d0353f5740ba4c32fd1ee6a9ad2b484df4813913edc88687a9ff3ae0e549"},
-              "local pixel goldens");
+        check(idleHash == "bc3735b9c54fe0666a837f73bbb1859471821d6b15efaa5cc0a34faded528f44" && playingHash == "28419c66f440ba65279e67cf48a19b4ee5fa9768906c738d781c40b01b600bb7", "local pixel goldens");
 #endif
 }
 
@@ -1198,8 +1146,7 @@ int screenshot(const juce::StringArray &args)
     if (width < 340 || width > 1360 || scale < .5f || scale > 3.0f)
         return 1;
     VibrateProcessor p;
-    p.setCurrentProgram(args.size() > 6 ? args[6].getIntValue() : 0);
-    for (const auto &arg : args) // id=value, after the preset (mix=50)
+    for (const auto &arg : args)
         if (auto *param =
                 arg.contains("=") ? p.apvts.getParameter(arg.upToFirstOccurrenceOf("=", false, false)) : nullptr)
             param->setValueNotifyingHost(
@@ -1219,8 +1166,6 @@ int screenshot(const juce::StringArray &args)
             x = { source.readFloat(), source.readFloat() };
         feedEditor(p, *e, samples, args.size() > 5 ? args[5].getIntValue() : 1920, 48000);
     }
-    if (args.contains("settings"))
-        click(*e, "gear");
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
     juce::FileOutputStream out(file);
     if (!out.openedOk() || !out.setPosition(0) || out.truncate().failed())
@@ -1233,7 +1178,7 @@ int benchEditor()
     for (const int width : { 680, 1360 })
     {
         VibrateProcessor p;
-        p.setCurrentProgram(15);
+        applyFixture(p, 15);
         p.prepareToPlay(48000, 128);
         auto e = makeEditor(p);
         e->setSize(width, juce::roundToInt(width * 920 / 680.0));

@@ -30,11 +30,4 @@ inline constexpr Preset presets[] {
 };
 inline constexpr int numPresets = static_cast<int>(std::size(presets));
 
-struct PresetGroup { const char* name; std::array<int, 4> programs; };
-inline constexpr PresetGroup presetGroups[] {
-    { "subtle", { 0, 1, 4, 7 } },
-    { "rhythm", { 2, 3, 6, 10 } },
-    { "doubles", { 5, 8, 11, 14 } },
-    { "space", { 9, 12, 13, 15 } },
-};
 } // namespace vibrate

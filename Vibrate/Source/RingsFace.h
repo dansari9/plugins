@@ -32,10 +32,10 @@ inline void dot(Graphics &g, double x, double y, double radius, double alpha)
     g.setColour(white(alpha));
     g.fillEllipse(float(x - radius), float(y - radius), float(2 * radius), float(2 * radius));
 }
-inline void label(Graphics &g, String s, float em, int x, int y, int w, bool centred = true)
+inline void label(Graphics &g, String s, float em, int x, int y, int w)
 {
     g.setFont(font(em));
-    g.drawText(s, x, y, w, int(em * 1.5), centred ? Justification::centred : Justification::centredLeft);
+    g.drawText(s, x, y, w, int(em * 1.5), Justification::centred);
 }
 inline vibrate::Controls bloom(double percent)
 {
@@ -117,16 +117,16 @@ inline void orb(Graphics &g, double amount, const Motion &m)
         if (vertical)
             g.fillRect(339.5f, 0.f, 1.f, 700.f);
         else
-            g.fillRect(0.f, 383.5f, 680.f, 1.f);
+            g.fillRect(0.f, 367.5f, 680.f, 1.f);
     }
     double open = smooth(amount / .14), spread = .05 + .95 * std::pow(amount, .62);
-    double radius = 168 * spread * (1 + .035 * m.pulse), cx = 340 + 10 * m.pan * amount;
+    double radius = 189 * spread * (1 + .035 * m.pulse), cx = 340 + 10 * m.pan * amount;
     auto project = [&](double x, double y, double z, double r, double alpha)
     {
         double yy = y * std::cos(.4) - z * std::sin(.4), zz = y * std::sin(.4) + z * std::cos(.4);
         double p = 3.4 / (3.4 - zz), front = unit((zz + 1.2) / 2.4);
         double px = cx + radius * p * (x * std::cos(-.46) - yy * std::sin(-.46));
-        double py = 384 - radius * p * (x * std::sin(-.46) + yy * std::cos(-.46));
+        double py = 368 - radius * p * (x * std::sin(-.46) + yy * std::cos(-.46));
         r *= p * (.75 + .75 * front) * (.7 + .3 * spread);
         alpha *= open * (.22 + .78 * std::pow(front, 1.3)) * (.85 + .15 * m.pulse);
         dot(g, px, py, r * 2.3, alpha * .07);
@@ -178,11 +178,11 @@ inline void orb(Graphics &g, double amount, const Motion &m)
     }
     double closed = 1 - smooth(amount / .5);
     float halo = float((22 + 30 * closed) * (1 + .18 * m.pulse));
-    ColourGradient glow(white(.28 + .6 * closed), float(cx), 384, white(0), float(cx) + halo, 384, true);
+    ColourGradient glow(white(.28 + .6 * closed), float(cx), 368, white(0), float(cx) + halo, 368, true);
     glow.addColour(.5, white(.04 + .08 * closed));
     g.setGradientFill(glow);
-    g.fillEllipse(float(cx) - halo, 384 - halo, 2 * halo, 2 * halo);
-    dot(g, cx, 384, 1.6 + 3.6 * closed, .55 + .45 * closed);
+    g.fillEllipse(float(cx) - halo, 368 - halo, 2 * halo, 2 * halo);
+    dot(g, cx, 368, 1.6 + 3.6 * closed, .55 + .45 * closed);
 }
 
 inline void arcDial(Graphics &g, int value)
@@ -210,86 +210,5 @@ inline void arcDial(Graphics &g, int value)
     dot(g, 409, 800, 24, .25);
     g.setColour(white(.52));
     g.drawEllipse(385, 776, 48, 48, 1.4f);
-}
-inline void scope(Graphics &g, int lane, double v)
-{
-    Path path;
-    g.setColour(white(.9));
-    switch (lane)
-    {
-    case 0:
-        for (int x = -20; x <= 20; ++x)
-        {
-            float y = float(std::cos(x * pi / 40) * (1 + 8 * v) * std::sin(x * (.24 + .13 * v) - 2 * v));
-            if (x == -20)
-                path.startNewSubPath(-20, y);
-            else
-                path.lineTo(float(x), y);
-        }
-        break;
-    case 1:
-        g.drawLine(-19, 0, 19, 0, 1.5f);
-        dot(g, 19 * (2 * v - 1), 0, 3.4, 1);
-        break;
-    case 2:
-        for (int i = 0; i < 5; ++i)
-            dot(g, -18 + (6 + 3 * v) * i, 0, 3.3 - .43 * i, i == 0 ? 1 : .16 + v * (1 - i / 6.));
-        break;
-    case 3:
-        for (int sign : {-1, 1})
-        {
-            Path oval;
-            oval.addEllipse(-12, -5, 24, 10);
-            path.addPath(oval,
-                         AffineTransform::rotation(float(sign * (.08 + .7 * v))).translated(float(sign * 5 * v), 0));
-        }
-        break;
-    case 4:
-        for (int sign : {-1, 1})
-            for (int i = 0; i < 3; ++i)
-            {
-                float x = float(sign * (2 + i * (2 + 4 * v)));
-                Path wave;
-                wave.startNewSubPath(x, float(-6 + i));
-                wave.quadraticTo(x + float(sign * (3 + 4 * v)), 0, x, float(6 - i));
-                g.setColour(white(1 - .23 * i));
-                g.strokePath(wave, PathStrokeType(1.5f));
-            }
-        break;
-    case 5:
-        for (int i = 0; i < 9; ++i)
-        {
-            double wet = unit(9 * v - i);
-            dot(g, -20 + 5 * i, 0, 1 + .85 * wet, .32 + .68 * wet);
-        }
-        break;
-    }
-    g.strokePath(path, PathStrokeType(1.5f));
-}
-inline void knob(Graphics &g, int lane, double value, double motion)
-{
-    Graphics::ScopedSaveState save(g);
-    g.addTransform(AffineTransform::translation(float(102 + 216 * (lane % 3)), float(350 + 316 * (lane / 3))));
-    g.setColour(white(.94));
-    label(g, vibrate::ids[size_t(lane)], 24, -46, -106, 140, false);
-    float angle = float(1.25 * pi + 1.5 * pi * value / 100);
-    auto arc = [&](float end, double alpha)
-    {
-        Path p;
-        p.addCentredArc(0, 0, 47.5f, 47.5f, 0, float(1.25 * pi), end, true);
-        g.setColour(white(alpha));
-        g.strokePath(p, PathStrokeType(3.25f, PathStrokeType::curved, PathStrokeType::rounded));
-    };
-    arc(float(2.75 * pi), .24);
-    arc(angle, 1);
-    g.setGradientFill(ColourGradient(white(.38), -20, -35, white(.08), 15, 35, false));
-    g.fillEllipse(-36.25f, -36.25f, 72.5f, 72.5f);
-    g.setColour(white(.65));
-    g.drawEllipse(-36.25f, -36.25f, 72.5f, 72.5f, 2);
-    g.setColour(white());
-    g.drawLine(12.5f * std::sin(angle), -12.5f * std::cos(angle), 30 * std::sin(angle), -30 * std::cos(angle), 4);
-    label(g, String(roundToInt(value)), 16, -40, 51, 80);
-    g.addTransform(AffineTransform::translation(80, 0));
-    scope(g, lane, unit(value / 100 + motion));
 }
 } // namespace rings

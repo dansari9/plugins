@@ -1,13 +1,12 @@
 #pragma once
 
 #include <juce_audio_utils/juce_audio_utils.h>
-#include "Presets.h"
 #include "Feed.h"
 
 class VibrateProcessor final : public juce::AudioProcessor
 {
 public:
-    explicit VibrateProcessor(juce::File presetDirectory = {});
+    VibrateProcessor();
 
     void prepareToPlay(double, int) override;
     void releaseResources() override {}
@@ -25,10 +24,10 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return vibrate::numPresets; }
-    int getCurrentProgram() override { return juce::jmax(0, preset.load()); }
-    void setCurrentProgram(int) override;
-    const juce::String getProgramName(int) override;
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int index) override { return index == 0 ? "Default" : ""; }
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
@@ -36,18 +35,9 @@ public:
     static constexpr int stateVersion = 1;
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<int> editorWidth { 0 };
-    std::atomic<int> preset { 0 };
     vibrate::Feed feed;
     std::atomic<double> sampleRate { 48000 };
     double (*clockMs)() = [] { return juce::Time::getMillisecondCounterHiRes(); };
-
-    juce::String presetName() const;
-    void stepPreset(int delta);
-    juce::StringArray userPresets() const;
-    void loadUserPreset(const juce::String& name);
-    juce::File saveUserPreset();
-    int abSlot() const { return ab.load(); }
-    void selectAb(int slot);
 
 private:
     vibrate::Controls controls() const;
@@ -58,22 +48,11 @@ private:
     vibrate::Engine engine;
     vibrate::Meter meter;
 
-    using Slot = std::array<float, vibrate::numControls>;
-    void setAll(const Slot& values);
-    void applyParams(const juce::XmlElement& state, bool includeBypass);
-    void setIdentity(int index, const juce::String& name);
+    void applyParams(const juce::XmlElement& state);
     void serialize(juce::MemoryBlock& dest);
-    juce::File presetFolder() const;
     struct Transaction;
-
-    const juce::File directory;
     juce::CriticalSection txLock; // writers only, may call the host
     mutable juce::CriticalSection stateLock; // short reads, never across a host callback
     bool busy = false;
     juce::MemoryBlock committed;
-    std::array<Slot, 2> slots {};
-    std::array<int, 2> slotPreset {};
-    std::array<bool, 2> slotStored {};
-    std::atomic<int> ab { 0 };
-    juce::String userName, slotName[2];
 };

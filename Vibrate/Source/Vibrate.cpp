@@ -32,11 +32,10 @@ AudioProcessorValueTreeState::ParameterLayout parameterLayout()
 }
 }
 
-VibrateProcessor::VibrateProcessor(File presetDirectory)
+VibrateProcessor::VibrateProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
                                       .withOutput("Output", AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "VIBRATE", parameterLayout()),
-      directory(std::move(presetDirectory))
+      apvts(*this, nullptr, "VIBRATE", parameterLayout())
 {
     for (std::size_t i = 0; i < parameters.size(); ++i)
         parameters[i] = apvts.getRawParameterValue(vibrate::ids[i]);

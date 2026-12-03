@@ -140,32 +140,14 @@ void VibrateProcessor::serialize(MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty("stateVersion", stateVersion, nullptr);
-    state.setProperty("preset", preset.load(), nullptr);
-    if (preset < 0 && userName.isNotEmpty())
-        state.setProperty("presetName", userName, nullptr);
-    state.setProperty("ab", ab.load(), nullptr);
-    for (std::size_t k = 0; k < slots.size(); ++k)
-        if (slotStored[k])
-        {
-            std::ostringstream text;
-            text.imbue(std::locale::classic());
-            text.precision(9);
-            text << slotPreset[k] << ';';
-            for (const auto& value : slots[k])
-                text << value << (&value == &slots[k].back() ? "" : ",");
-            state.setProperty(k == 0 ? "slotA" : "slotB", String(text.str()), nullptr);
-            state.setProperty(k == 0 ? "slotNameA" : "slotNameB", slotName[k], nullptr);
-        }
-    if (editorWidth > 0)
-        state.setProperty("editorWidth", editorWidth.load(), nullptr);
+    state.setProperty("editorWidth", editorWidth.load(), nullptr);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, dest);
 }
 
-void VibrateProcessor::applyParams(const XmlElement& state, bool includeBypass)
+void VibrateProcessor::applyParams(const XmlElement& state)
 {
-    const auto count = includeBypass ? vibrate::ids.size() : vibrate::ids.size() - 1;
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t i = 0; i < vibrate::ids.size(); ++i)
     {
         auto* parameter = apvts.getParameter(vibrate::ids[i]);
         std::optional<double> value;
@@ -181,13 +163,6 @@ void VibrateProcessor::applyParams(const XmlElement& state, bool includeBypass)
     }
 }
 
-void VibrateProcessor::setIdentity(int index, const String& name)
-{
-    const ScopedLock lock(stateLock);
-    userName = name;
-    preset = index;
-}
-
 void VibrateProcessor::setStateInformation(const void* data, int size)
 {
     const auto* bytes = static_cast<const char*>(data);
@@ -199,153 +174,6 @@ void VibrateProcessor::setStateInformation(const void* data, int size)
         return;
 
     const Transaction transaction(*this);
-    applyParams(*tree, true);
-    for (std::size_t k = 0; k < slots.size(); ++k)
-    {
-        const auto tokens = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
-        const auto program = number(tokens[0]);
-        slotStored[k] = program.has_value() && tokens.size() == vibrate::numControls + 1;
-        slotPreset[k] = static_cast<int>(jlimit(-1.0, vibrate::numPresets - 1.0, program.value_or(-1.0)));
-        slotName[k] = tree->getStringAttribute(k == 0 ? "slotNameA" : "slotNameB");
-        for (int i = 0; i < vibrate::numControls && slotStored[k]; ++i)
-        {
-            const auto value = number(tokens[i + 1]);
-            slotStored[k] = value && *value >= 0.0 && *value <= 1.0;
-            slots[k][static_cast<std::size_t>(i)] = static_cast<float>(value.value_or(0.0));
-        }
-    }
-    ab = number(tree->getStringAttribute("ab")).value_or(0) > 0.5 ? 1 : 0;
+    applyParams(*tree);
     editorWidth = static_cast<int>(jlimit(0.0, 4096.0, number(tree->getStringAttribute("editorWidth")).value_or(0)));
-    const auto index = static_cast<int>(jlimit(-1.0, vibrate::numPresets - 1.0, number(tree->getStringAttribute("preset")).value_or(-1)));
-    setIdentity(index, tree->getStringAttribute("presetName"));
-}
-
-void VibrateProcessor::setAll(const Slot& values)
-{
-    for (std::size_t i = 0; i < values.size(); ++i)
-    {
-        auto* p = apvts.getParameter(vibrate::ids[i]);
-        if (std::abs(p->getValue() - values[i]) > 1e-7f)
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost(values[i]);
-            p->endChangeGesture();
-        }
-    }
-}
-
-void VibrateProcessor::setCurrentProgram(int index)
-{
-    if (!isPositiveAndBelow(index, vibrate::numPresets))
-        return;
-    {
-        const Transaction transaction(*this);
-        Slot normal {};
-        for (std::size_t i = 0; i < normal.size(); ++i)
-            normal[i] = static_cast<float>(vibrate::presets[index].values[i]);
-        setAll(normal);
-        setIdentity(index, {});
-    }
-    updateHostDisplay(ChangeDetails().withProgramChanged(true));
-}
-
-const String VibrateProcessor::getProgramName(int index)
-{
-    return isPositiveAndBelow(index, vibrate::numPresets) ? String(vibrate::presets[index].name) : String();
-}
-
-String VibrateProcessor::presetName() const
-{
-    const ScopedLock lock(stateLock);
-    const int index = preset.load();
-    return index >= 0 ? String(vibrate::presets[index].name) : userName.isEmpty() ? String("custom") : userName;
-}
-
-File VibrateProcessor::presetFolder() const
-{
-    return directory != File() ? directory
-        : File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("daveydidit/vibrate/Presets");
-}
-
-StringArray VibrateProcessor::userPresets() const
-{
-    auto files = presetFolder().findChildFiles(File::findFiles, false, "*.xml");
-    files.sort();
-    StringArray names;
-    for (const auto& file : files)
-        names.add(file.getFileNameWithoutExtension());
-    return names;
-}
-
-void VibrateProcessor::loadUserPreset(const String& name)
-{
-    if (name.isEmpty() || name.containsAnyOf("/\\"))
-        return;
-    if (const auto xml = decode(presetFolder().getChildFile(name + ".xml").loadFileAsString().toStdString()))
-    {
-        const Transaction transaction(*this);
-        applyParams(*xml, false);
-        setIdentity(-1, name);
-    }
-}
-
-void VibrateProcessor::stepPreset(int delta)
-{
-    const auto files = userPresets();
-    const int count = vibrate::numPresets + files.size();
-    int index = preset.load();
-    if (index < 0)
-    {
-        const int userIndex = files.indexOf(presetName());
-        index = userIndex >= 0 ? vibrate::numPresets + userIndex : 0;
-    }
-    index = (index + delta % count + count) % count;
-    if (index < vibrate::numPresets)
-        setCurrentProgram(index);
-    else
-        loadUserPreset(files[index - vibrate::numPresets]);
-}
-
-File VibrateProcessor::saveUserPreset()
-{
-    const ScopedLock writer(txLock);
-    const auto folder = presetFolder();
-    if (folder.createDirectory().failed())
-        return {};
-    auto xml = apvts.copyState().createXml();
-    if (xml == nullptr)
-        return {};
-    xml->setAttribute("stateVersion", stateVersion);
-    for (int k = 1; k < 1000; ++k)
-    {
-        const auto file = folder.getChildFile("user " + String(k).paddedLeft('0', 2) + ".xml");
-        if (file.exists())
-            continue;
-        if (!xml->writeTo(file))
-            return {};
-        setIdentity(-1, file.getFileNameWithoutExtension());
-        return file;
-    }
-    return {};
-}
-
-void VibrateProcessor::selectAb(int slot)
-{
-    const Transaction transaction(*this);
-    const int from = ab.load();
-    if (slot == from || !isPositiveAndBelow(slot, 2))
-        return;
-    const auto oldSlot = static_cast<std::size_t>(from);
-    const auto newSlot = static_cast<std::size_t>(slot);
-    for (std::size_t i = 0; i < slots[oldSlot].size(); ++i)
-        slots[oldSlot][i] = apvts.getParameter(vibrate::ids[i])->getValue();
-    slotStored[oldSlot] = true;
-    slotPreset[oldSlot] = preset.load();
-    slotName[oldSlot] = userName;
-    if (slotStored[newSlot])
-    {
-        setAll(slots[newSlot]);
-        setIdentity(slotPreset[newSlot], slotName[newSlot]);
-    }
-    ab = slot;
 }
