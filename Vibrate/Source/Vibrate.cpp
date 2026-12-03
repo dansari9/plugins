@@ -76,6 +76,7 @@ void VibrateProcessor::process(AudioBuffer<float>& audio, bool hostBypass)
 {
     const ScopedNoDenormals noDenormals;
     const bool bypass = hostBypass || bypassed();
+    feed.bypassed.store(bypass, std::memory_order_release);
     const auto values = controls();
     if (resetPending.exchange(false, std::memory_order_acq_rel))
     {

@@ -48,6 +48,7 @@ public:
 
     void discard() { read.store(write.load(std::memory_order_acquire), std::memory_order_release); }
 
+    std::atomic<bool> bypassed { false };
     std::atomic<double> lastBlockMs { -1e9 };
 
 private:
