@@ -90,3 +90,9 @@ endif()
 set_target_properties(ArsonistTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_compile_definitions(ArsonistTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 # public message pump for the editor tests
     ARSONIST_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests") # the reference vectors the site's engine is held to as well
+
+# The picture's grid against the design's reference frames (Tests/golden): plain C++, no JUCE.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tests/CabinTests.cpp")
+    add_executable(CabinTests Tests/CabinTests.cpp)
+    set_target_properties(CabinTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
