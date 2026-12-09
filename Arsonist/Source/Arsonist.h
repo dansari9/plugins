@@ -48,6 +48,7 @@ public:
     // energy, that level against its recent top (0..1, the picture's breathing); hit, onsets (1 at a transient, falling
     // away over 90 ms: the flare-ups); peak, the output's peak since the editor last took it (exchange it with 0).
     arsonist::Feed feed;
+    std::atomic<uint32_t> blocks { 0 }; // counts the host's calls: the editor lets the picture rest when it stops
     std::atomic<int> editorWidth { 0 }; // 0 = never resized; saved as an additive root attribute
 
     // Presets and A/B. preset: the factory index last loaded (the knobs may have moved since).

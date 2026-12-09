@@ -76,6 +76,7 @@ void ArsonistProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
     auto& d = *dsp;
     if (resetPending.exchange(false))
         d.reset();
+    blocks.fetch_add(1, std::memory_order_relaxed);
     const int n = buffer.getNumSamples(), channels = jmin(2, getMainBusNumInputChannels(), getMainBusNumOutputChannels());
     for (int c = channels; c < buffer.getNumChannels(); ++c)
         buffer.clear(c, 0, n);
@@ -104,6 +105,7 @@ void ArsonistProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuf
     auto& d = *dsp;
     if (resetPending.exchange(false))
         d.reset();
+    blocks.fetch_add(1, std::memory_order_relaxed);
     const int n = buffer.getNumSamples(), channels = jmin(2, getMainBusNumInputChannels(), getMainBusNumOutputChannels());
     for (int c = channels; c < buffer.getNumChannels(); ++c)
         buffer.clear(c, 0, n);
