@@ -7,6 +7,11 @@ Three controls: **drive** (warm saturation at the bottom, heavy distortion at th
 **output**. The level coming out follows the level going in whatever the drive, so turning it up changes the sound and
 not the volume. Nine factory presets in three groups (warm, crunch, burn), and A/B.
 
+The editor (`Source/ArsonistEditor.cpp`, 1120 x 854, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from
+drive, tone, output and what the input is doing) over one row: `< preset >` (the name opens the list), A B, and the three
+dials (drag, double-click for the default, click the value to type). The site's panel (`public/js/arsonist-panel.js`) is
+the same page.
+
 The sound is described in [DSP.md](DSP.md). The engine (`Source/Engine.h`) is also the site's
 (`public/dsp/arsonist-core.js`); `Tests/vectors.json` holds the two together.
 
@@ -18,6 +23,9 @@ cmake --build Arsonist/build --target Arsonist_VST3 Arsonist_Standalone Arsonist
 xvfb-run -a Arsonist/build/ArsonistTests
 Arsonist/build/CabinTests Arsonist/Tests/golden
 ```
+
+`ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu]]]` writes the editor as a PNG with its
+picture held at that state.
 
 `ArsonistTests --write-vectors` rewrites `Tests/vectors.json` after a deliberate change to the sound; copy it to the
 site's `tools/arsonist/vectors.json` and run `node tools/arsonist/engine-test.mjs` there.

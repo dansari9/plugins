@@ -755,14 +755,15 @@ static void testEditor()
     for (int k = 0; k < 40; ++k)
         juce::Thread::sleep(12), timer.timerCallback();
     const auto high = frames(*e);
-    const auto warmth = [&](const juce::Image& s) {
-        double sum = 0;
-        for (int y = 0; y < cabinHeight; y += 2)
-            for (int x = 0; x < editorWidth; x += 2)
-                sum += s.getPixelAt(x, y).getRed();
-        return sum;
+    const auto fire = [&](const juce::Image& s) { // pixels that are flame: bright and warm
+        int n = 0;
+        for (int y = 0; y < cabinHeight; ++y)
+            for (int x = 0; x < editorWidth; ++x)
+                if (const auto c = s.getPixelAt(x, y); c.getRed() > 150 && c.getRed() > 1.4f * c.getBlue())
+                    ++n;
+        return n;
     };
-    check(warmth(high) > 1.5 * warmth(low), "running free, the drive parameter sets the cabin alight");
+    check(fire(high) > 5 * fire(low) && fire(high) > 10000, "running free, the drive parameter sets the cabin alight (" + juce::String(fire(low)) + " -> " + juce::String(fire(high)) + " flame pixels)");
     p.prepareToPlay(48000, 512);
     juce::AudioBuffer<float> buffer(2, 512);
     juce::MidiBuffer midi;
