@@ -1,0 +1,567 @@
+// arsonist's picture: Astra's "cabin", ported line by line from cabin/render.py (the same port as the site's
+// public/js/arsonist/cabin.js, checked against the same golden grids in Tests/golden).
+// A 160 x 53 character grid of a log cabin in snow. drive lights it (lamp -> burning windows -> roof -> engulfed),
+// tone colours the flame and thickens the smoke, output is the glow, the audio envelope and hits are the flicker.
+// The unlit scene (glyphs, luminance, materials) is Astra's own, baked into Cabin.Data.h; everything here is the
+// per-frame part. Nothing in this file depends on JUCE (the paint helper is Cabin.Paint.h).
+//
+//   Cabin cabin;                                   // allocates its scratch once
+//   const Grid& grid = cabin.frame(drive, tone, outputDb, env, hit, seconds);
+//
+// frame() is a pure function of its arguments: there is no hidden state between frames, and it does not allocate.
+#pragma once
+#include "Cabin.Data.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace arsonist { namespace cabin {
+
+constexpr int cols = data::cols, rows = data::rows, cells = data::cells;
+constexpr int cellW = 7, cellH = 14, width = cols * cellW, height = rows * cellH; // Astra's cell: 7 x 14 px, 1120 x 742
+constexpr float fontPx = 12.0f;                                                   // Geist Mono SemiBold 12 px in that cell
+constexpr double flickerGain = 1.52; // Astra's gain on `hit` while audio plays (0.75 during the silent review sweeps)
+
+struct Grid
+{
+    std::uint8_t glyph[cells];   // index into data::glyphs
+    std::uint8_t ink[cells * 3]; // rgb
+    std::uint8_t bg[cells * 3];  // rgb backing of the cell
+};
+
+namespace detail {
+inline double clamp(double x, double low, double high) { return x < low ? low : x > high ? high : x; }
+inline double smooth(double a, double b, double x)
+{
+    double u = (x - a) / (b - a);
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    return u * u * (3 - 2 * u);
+}
+inline double rint(double x) { return std::nearbyint(x); } // half to even, as numpy
+inline double gauss(double X, double Y, double x, double y, double rx, double ry)
+{
+    const double a = (X - x) / rx, b = (Y - y) / ry;
+    return std::exp(-(a * a) - b * b);
+}
+inline double sq(double x) { return x * x; }
+inline std::uint8_t glyphOf(char32_t c)
+{
+    for (int i = 0; i < data::glyphCount; ++i)
+        if (data::glyphs[i] == c) return (std::uint8_t) i;
+    return 0;
+}
+struct Ramp
+{
+    std::uint8_t at[12] {};
+    int n = 0;
+    explicit Ramp(const char32_t* chars)
+    {
+        for (; chars[n] != 0; ++n) at[n] = glyphOf(chars[n]);
+    }
+    std::uint8_t pick(double value) const
+    {
+        const double i = value * (n - 0.01);
+        return at[i < 0 ? 0 : i > n - 1 ? n - 1 : (int) i];
+    }
+};
+
+// hash2 exactly as numpy evaluates it in float32. The lattice the review sweep touches is baked (numpy's float32
+// sine is not correctly rounded, so only a table is bit-faithful); past it the same formula runs in float32.
+inline float hash2(int ix, int iy)
+{
+    if (ix >= data::hashX0 && ix <= data::hashX1 && iy >= data::hashY0 && iy <= data::hashY1)
+        return data::hash[(iy - data::hashY0) * (data::hashX1 - data::hashX0 + 1) + ix - data::hashX0];
+    volatile float a = (float) ix * 127.1f; // volatile: no fused multiply-add, no excess precision
+    volatile float b = (float) iy * 311.7f;
+    volatile float sum = a + b;
+    volatile float s = (float) std::sin((double) sum);
+    volatile float v = s * 43758.5453f;
+    return v - std::floor(v);
+}
+
+// The static layers: closed form over the cell centres (X runs 0.5..159.5, Y runs 1..105), built once.
+struct Statics
+{
+    std::vector<double> edge, lip, drifts, snowfield, cast, wallcast, moon, glow84, smoke82, snowLight, spill, spillSnow, beam1, beam2;
+    double eave[cols], eavefront[cols];
+    Ramp snowRamp { U"·:-~=+x*%$" }, paneRamp { U"·:-+=o*$@" }, smokeRamp { U"·:~ox*%" }, flameRamp { U"·:~x+=*%$@" };
+    std::uint8_t tick = glyphOf(U'\''), dot = glyphOf(U'·'), plus = glyphOf(U'+');
+    Statics()
+    {
+        for (auto* v : { &edge, &lip, &drifts, &snowfield, &cast, &wallcast, &moon, &glow84, &smoke82, &snowLight, &spill, &spillSnow, &beam1, &beam2 })
+            v->assign((size_t) cells, 0.0);
+        const auto footprint = [](double u, double v) { return (1 - smooth(0.62, 1.08, std::abs(u))) * smooth(-0.09, 0.12, v) * (1 - smooth(0.46, 1.1, v)); };
+        for (int r = 0, i = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c, ++i)
+            {
+                const double X = c + 0.5, Y = 2 * r + 1, shelf = data::shelf[i], lum = data::lum[i];
+                const int s = data::surface[i];
+                const double e = edge[i] = 1 - smooth(75, 83, std::abs(X - 79));
+                const double l = lip[i] = 1 - smooth(98, 100, Y + 1.2 * std::sin(X * 0.15));
+                const double d = drifts[i] = sq(0.5 + 0.5 * std::cos(Y * 1.5 + 0.062 * X + 1.9 * std::sin(X * 0.083) + shelf * 3));
+                snowfield[i] = (0.16 + 0.84 * d) * (0.24 + 0.76 * shelf) * e * l;
+                cast[i] = gauss(X, Y, 58, 85, 30, 8) + 0.9 * gauss(X, Y, 100, 87, 40, 9) + 0.23 * gauss(X, Y, 43, 92, 23, 8);
+                wallcast[i] = gauss(X, Y, 61, 72, 14, 11) + 0.87 * gauss(X, Y, 107, 70, 18, 12);
+                moon[i] = (s == 2 || s == 6 ? std::max(lum - 30, 0.0) * 0.110 : 0) + (s == 7 ? (lum - 40) * 0.145 : 0) + (s == 3 ? (lum - 30) * 0.075 : 0);
+                glow84[i] = gauss(X, Y, 84, 54, 42, 25);
+                smoke82[i] = gauss(X, Y, 82, 25, 37, 14);
+                const double footing = std::exp(-sq((Y - 84 - 0.07 * (X - 68)) / 8.7)) * e;
+                snowLight[i] = (4.5 + 10 * shelf + 4.0 * d) * footing * l;
+                const double sp = spill[i] = std::exp(-sq((X - (58 - 0.78 * (Y - 80))) / (7.4 + 0.67 * std::max(0.0, Y - 78))) - sq((Y - 85) / 9.2))
+                                             + 0.83 * std::exp(-sq((X - (109 + 0.74 * (Y - 78))) / (8.4 + 0.44 * std::max(0.0, Y - 73))) - sq((Y - 84) / 9));
+                spillSnow[i] = sp * (0.25 + 0.75 * shelf) * l;
+                const double dist1 = (Y - 82.8) / 13.8, b1 = (X - (60 - 15 * dist1)) / (6.3 + 4.3 * clamp(dist1, 0, 1));
+                const double dist2 = (Y - 79.5) / 14.2, b2 = (X - (106 + 16 * dist2)) / (5.5 + 4.8 * clamp(dist2, 0, 1));
+                const double ground = s == 1 ? 0.34 + 0.66 * shelf : 0;
+                beam1[i] = footprint(b1, dist1) * (0.58 + 0.42 * smooth(0.03, 0.28, std::abs(std::abs(b1) - 0.36))) * ground;
+                beam2[i] = footprint(b2, dist2) * (0.65 + 0.35 * smooth(0.03, 0.27, std::abs(b2))) * ground;
+            }
+        for (int c = 0; c < cols; ++c)
+        {
+            const double X = c + 0.5, travel = (X - 80) / 64;
+            eave[c] = 70.72 - (X - 82.5) * 0.219;
+            eavefront[c] = smooth(-0.025, 0.035, travel) * (1 - smooth(0.94, 1.01, travel));
+        }
+    }
+    static const Statics& get()
+    {
+        static const Statics statics;
+        return statics;
+    }
+};
+
+// origin x, origin y, base half-width, attainable height, ignition threshold, phase
+static const double rearFires[] = { 23, 66, 8, 23, .74, .3, 38, 55, 12, 29, .63, 2.5, 52, 51, 10, 37, .58, 5.8, 64, 47, 14, 25, .61, 4.0, 77, 46, 13, 40, .49, 1.9,
+                                    89, 43, 11, 25, .55, 7.8, 101, 40, 12, 31, .53, 6.1, 117, 43, 11, 27, .62, 3.3, 129, 51, 11, 34, .69, 1.2, 139, 60, 8, 24, .79, 3.6 };
+static const double roofFires[] = { 43, 46, 5, 18, .75, .4, 61, 48, 7, 28, .68, 3.1, 75, 56, 9, 29, .57, 5.7, 84, 59, 8.5, 39, .53, 1.7, 95, 53, 7.8, 24, .61, 3.5,
+                                    106, 48, 9, 30, .69, 5.3, 118, 47, 8, 31, .60, 8.7, 127, 51, 9, 20, .71, 4.2, 137, 55, 5.8, 25, .77, .65 };
+static const double windowFires[] = { 56, 78, 4.7, 30, .24, 1.3, 63, 77.5, 5.3, 35, .30, 4.7, 68, 77.5, 3.1, 19, .43, .5, 101, 71, 4.8, 29, .29, 3.1, 109, 69.4, 4.5, 35, .36, 1.7 };
+static const double wrappingFires[] = { 19.1, 81.2, 5.2, 31, .80, 4.3, 133.1, 75.8, 5.1, 22, .79, 2.2, 139, 74.4, 7.3, 33, .76, 5.2, 143.2, 72, 3.8, 19, .84, 1.1 };
+static const double darkInks[18] = { 69, 25, 29, 129, 33, 31, 186, 47, 34, 226, 65, 31, 248, 94, 40, 255, 137, 65 };
+static const double brightInks[18] = { 141, 45, 32, 218, 65, 33, 255, 122, 52, 255, 195, 94, 255, 234, 184, 255, 253, 238 };
+
+// Pillow's GaussianBlur(3.4) on an 8-bit image: three passes of an extended box blur along x, then three along y.
+inline void blurLine(const std::uint8_t* src, std::uint8_t* dst, int start, int step, int n)
+{
+    constexpr int r = 2;
+    constexpr std::uint32_t ww = 2467049u, fw = 2220985u;
+    const int last = start + (n - 1) * step, edgeA = r + 1, edgeB = n - r - 1;
+    const std::uint32_t first = src[start], end = src[last];
+    std::uint32_t acc = first * (r + 1);
+    for (int x = 0; x < edgeA - 1; ++x) acc += src[start + x * step];
+    for (int x = 0; x < n; ++x)
+    {
+        const int p = start + x * step;
+        const std::uint32_t subtract = x < edgeA ? first : src[p - (r + 1) * step];
+        const std::uint32_t add = x < edgeB ? src[p + r * step] : end, far = x < edgeB ? src[p + (r + 1) * step] : end;
+        acc += add - subtract;
+        dst[p] = (std::uint8_t) ((acc * ww + (subtract + far) * fw + (1u << 23)) >> 24);
+    }
+}
+} // namespace detail
+
+class Cabin
+{
+public:
+    Cabin() : statics(detail::Statics::get()), scratch(std::make_unique<Scratch>()) {}
+
+    // drive 0..1, tone 0..1 (dark..bright), outputDb -24..+12, env 0..1 (smoothed level), hit 0..1 (decaying onset),
+    // t seconds. The grid belongs to this object and is overwritten by the next call.
+    const Grid& frame(double drive, double tone, double outputDb, double env, double hit, double t, double gain = flickerGain)
+    {
+        using namespace detail;
+        using std::sin;
+        Scratch& w = *scratch;
+        const Statics& S = statics;
+        const double pi = 3.141592653589793;
+        const double d = clamp(drive == drive ? drive : 0, 0, 1), e = clamp(env == env ? env : 0, 0, 1);
+        tone = clamp(tone == tone ? tone : 0, 0, 1);
+        const double flicker = clamp(hit == hit ? hit : 0, 0, 1) * gain, norm = (clamp(outputDb == outputDb ? outputDb : 0, -24, 12) + 24) / 36;
+        const double exposure = 0.41 + 0.89 * norm, castlevel = 0.075 + 1.4 * std::pow(norm, 2.8);
+        // The one deviation from Astra's render.py: there the ink is dimmed by the exposure but the flame and pane
+        // colour mixed into the backing is not, so below 0 dB the hot cores and the windows turn into flat blocks.
+        // Here the backing takes the same exposure whenever it is under 1; from -0.14 dB up nothing differs.
+        const double dim = std::min(1.0, exposure);
+        noiseField(w.flow, 0.145, 0.30, 0.092, t, 0.103, t * 1.63);
+        noiseField(w.small, 0.30, 0, 0, 0, 0.25, t * 2.2);
+        noiseField(w.middle, 0.11, 0.55, 0.075, t * 0.8, 0.14, t * 2.6);
+        tongues(w.rear, rearFires, 10, d, t, flicker, e);
+        tongues(w.upper, roofFires, 9, d, t, flicker, e);
+        tongues(w.windows, windowFires, 5, std::pow(d, 0.76), t, flicker, e);
+        tongues(w.corner, wrappingFires, 4, d, t, flicker, e);
+        const double spread = smooth(0.55, 0.93, d), inside = smooth(0.025, 0.44, d), smokeLevel = std::pow(d, 1.8) * std::pow(1 - tone, 1.6);
+        const double structureLum = (1 - 0.27 * d) * (0.67 + 0.56 * norm), airLum = 0.67 + 0.56 * norm, snowLum = (15 + 125 * d) * castlevel;
+        const double warmth = (0.08 + std::pow(d, 1.30)) * castlevel, lightR = 53 + 152 * d, lightG = 42 + 65 * (1 - d) + 36 * tone, lightB = 32 + 69 * (1 - d);
+        const double moonlight = 1 - 0.72 * d, snowGain = 0.58 + 0.5 * norm, reflect = (0.07 + std::pow(d, 1.15)) * (castlevel * 1.17);
+        const double directGain = (0.11 + 0.85 * d) * (0.25 + 1.55 * std::pow(norm, 2.45)), beam2Gain = 0.13 + 0.71 * d;
+        double hotTable[18], paneTable[18], hot[3];
+        for (int k = 0; k < 18; ++k)
+        {
+            hotTable[k] = darkInks[k] + (brightInks[k] - darkInks[k]) * tone;
+            paneTable[k] = darkInks[k] + (brightInks[k] - darkInks[k]) * (tone * 0.83);
+        }
+        const auto hotInk = [&hot](const double* table, double heat) {
+            const double a = clamp(heat, 0, 1) * 5;
+            const int i = (int) a, j = i < 5 ? i + 1 : 5;
+            const double f = a - i;
+            for (int ch = 0; ch < 3; ++ch) hot[ch] = table[i * 3 + ch] + (table[j * 3 + ch] - table[i * 3 + ch]) * f;
+        };
+        std::uint8_t* G = grid.glyph;
+        for (int r = 0, i = 0; r < rows; ++r)
+        {
+            const double Y = 2 * r + 1, z = 22.5 - Y;
+            // thin chimney breath and heavy low-tone smoke share the same wind
+            const double bend = 102 + 0.22 * z + 1.55 * sin(z * 0.31 - t * 0.93) + 0.46 * sin(z * 0.7 + t), column = smooth(-1, 2, z) * (1 - smooth(9, 19, z));
+            for (int c = 0; c < cols; ++c, ++i)
+            {
+                const double X = c + 0.5;
+                const int s = data::surface[i], flags = data::flags[i];
+                const bool structure = s >= 2, ground = s == 1, pane = (flags & 1) != 0;
+                const double fl = w.flow[i], sm = w.small[i], mid = w.middle[i], shelf = data::shelf[i], drifts = S.drifts[i], cast = S.cast[i], wallcast = S.wallcast[i];
+                std::uint8_t g = data::code[i];
+                double lum = data::lum[i] * (structure ? structureLum : airLum);
+                if (ground) lum += S.snowfield[i] * cast * snowLum;
+                double ir = std::max(13.0, lum), ig = ir, ib = ir;
+                const double warm = clamp(((ground && Y < 98 ? cast * 0.72 : 0) + (structure && ! pane ? wallcast * 0.56 : 0)) * warmth, 0, 1);
+                ig += (lightG - ig) * warm, ib += (lightB - ib) * warm, ir += (std::max(ir, lightR) - ir) * warm;
+                double br = 13 + rint(S.moon[i] * moonlight), bgn = br, bb = br, direct = 0;
+                if (ground)
+                {
+                    const double snowLight = S.snowLight[i] * snowGain, reflected = reflect * S.spillSnow[i];
+                    br += rint(snowLight + reflected * 85), bgn += rint(snowLight + reflected * 43), bb += rint(snowLight + reflected * 23);
+                    if (S.spill[i] > 0.025 && g != 0)
+                    {
+                        const double a = clamp(reflected * (0.78 + 0.24 * drifts), 0, 0.9);
+                        ir += (255 - ir) * a, ig += (162 - ig) * a, ib += (82 - ib) * a;
+                    }
+                    direct = (S.beam1[i] + beam2Gain * S.beam2[i]) * directGain;
+                }
+                const double haze = rint(clamp((S.glow84[i] * d * d + 0.33 * cast * d + 0.16 * wallcast) * castlevel, 0, 1) * 5);
+                br += haze * 2, bgn += haze * 0.54, bb += haze * 0.15;
+                if (direct > 0)
+                {
+                    // the window light on the snow: two perspective pools, split by the casement bars
+                    if (direct > 0.085) g = S.snowRamp.pick(clamp(0.16 + 1.3 * direct * (0.33 + 0.64 * drifts) + 0.32 * shelf, 0, 0.85));
+                    const double a = clamp(direct * 1.35, 0, 0.82);
+                    ir += (255 - ir) * a, ig += (184 - ig) * a, ib += (111 - ib) * a;
+                    br += rint(direct * 55), bgn += rint(direct * 27), bb += rint(direct * 13);
+                }
+                if (pane)
+                {
+                    // lamp pools in the glass, then the furnace behind it
+                    const double lamplight = data::paneGlow[i] * (1 - inside) * (X < 78 ? 1 : 0.24);
+                    const double furnace = clamp(0.18 + 0.48 * mid + 0.23 * fl + 0.22 * e + 0.20 * flicker, 0, 1);
+                    hotInk(paneTable, (0.09 + 0.65 * lamplight) * (1 - inside) + inside * furnace);
+                    const double gain2 = (0.56 + 0.64 * lamplight) * (X < 78 ? 1.13 : 0.58) * (1 - inside) + inside, back = 0.16 + 0.29 * lamplight + 0.16 * inside;
+                    const double lr = 160 + lamplight * 88, lg = 111 + lamplight * 68, lb = 65 + lamplight * 42;
+                    ir = (lr + (hot[0] - lr) * inside) * gain2, ig = (lg + (hot[1] - lg) * inside) * gain2, ib = (lb + (hot[2] - lb) * inside) * gain2;
+                    g = S.paneRamp.pick(clamp(0.15 + lamplight * 0.68 + inside * (furnace - 0.12), 0, 1));
+                    if (dim < 1) br = 13 + (ir - 13) * dim * back, bgn = 13 + (ig - 13) * dim * back, bb = 13 + (ib - 13) * dim * back;
+                    else br = 13 + (ir - 13) * back, bgn = 13 + (ig - 13) * back, bb = 13 + (ib - 13) * back;
+                }
+                bool lit = s != 0;
+                if (! structure && ! ground && r > 0)
+                {
+                    const double wisp = (1 - smooth(0.28, 2.1, std::abs(X - bend))) * column * (0.35 + 0.65 * fl);
+                    const double thick = smokeLevel * S.smoke82[i] * (0.29 + 0.78 * fl) * smooth(0.13, 0.6, mid);
+                    const double smoke = std::max(wisp * (1 - 0.62 * d), thick);
+                    if (smoke > 0.13)
+                    {
+                        g = S.smokeRamp.pick(clamp(smoke, 0, 1));
+                        ir = ig = ib = 26 + 75 * smoke;
+                        lit = true;
+                    }
+                }
+                // the distant sheet only shows around the architecture; the nearer flames start on the shakes, the eave and each window
+                double up = w.upper[i];
+                if (spread > 0 && S.eavefront[c] > 0)
+                {
+                    const double delta = S.eave[c] - Y;
+                    if (delta > -0.3)
+                    {
+                        const double h = (2.4 + 7.2 * fl + 5.8 * sq(0.5 + 0.5 * sin(X * 0.34 + 1.5 * t + fl * 4))) * spread;
+                        const double sheet = clamp(1 - delta / std::max(h, 0.01), 0, 1) * smooth(-0.3, 1.22, delta) * (S.eavefront[c] * spread * (0.46 + 0.48 * mid));
+                        if (sheet > up) up = sheet;
+                    }
+                }
+                const double wrap = s == 3 && X < 24 && X > 18 ? w.corner[i] * 0.22 : w.corner[i], win = w.windows[i];
+                double f = std::max(structure ? 0.0 : w.rear[i], std::max(std::max(up, wrap), win));
+                if ((flags & 2) != 0 || (s == 3 && Y > 66 && win > 0.1 && (flags & 4) != 0)) f *= 0.18;
+                if (f > 0)
+                {
+                    // slender channels of cooler gas part the incandescent ribbons
+                    const double ripples = sin(0.34 * X + 0.16 * Y + fl * 6.4 + t * 2.7), vein = clamp(0.51 + 0.38 * ripples + 0.20 * (sm - 0.5), 0, 1);
+                    const double split = smooth(0.46, 0.78, fl) * smooth(-0.08, 0.86, ripples) * (0.38 + 0.38 * mid);
+                    f = clamp(f - 0.57 * split * (1 - 0.38 * f), 0, 1);
+                    if (f > 0.05)
+                    {
+                        const double heat = clamp(-0.12 + 0.93 * f + 0.36 * vein + 0.32 * (mid - 0.5) + 0.06 * e + 0.11 * flicker, 0, 1);
+                        hotInk(hotTable, heat);
+                        const double white = smooth(0.70, 0.99, heat) * 0.54 * tone, back = 0.055 + 0.26 * std::pow(f, 1.2);
+                        ir = hot[0] + (255 - hot[0]) * white, ig = hot[1] + (218 - hot[1]) * white, ib = hot[2] + (154 - hot[2]) * white;
+                        g = f < 0.20 && fl > 0.55 ? S.tick : S.flameRamp.pick(clamp(0.018 + 0.75 * f + 0.31 * vein + 0.14 * (fl - 0.5) + 0.055 * flicker, 0, 1));
+                        if (dim < 1) br += (13 + (ir - 13) * dim - br) * back, bgn += (13 + (ig - 13) * dim - bgn) * back, bb += (13 + (ib - 13) * dim - bb) * back;
+                        else br += (ir - br) * back, bgn += (ig - bgn) * back, bb += (ib - bb) * back;
+                        lit = true;
+                    }
+                }
+                w.fire[i] = f, G[i] = g, w.exposed[i] = lit ? 1 : 0;
+                const int o = i * 3;
+                w.ink[o] = ir, w.ink[o + 1] = ig, w.ink[o + 2] = ib, w.bg[o] = br, w.bg[o + 1] = bgn, w.bg[o + 2] = bb;
+            }
+        }
+        // flecks on deterministic looping trajectories, many more at bright tone, hidden behind unburnt walls
+        const int count = std::min((int) ((3 + 78 * std::pow(tone, 1.45)) * smooth(0.27, 0.97, d)), (int) (sizeof(data::embol) / sizeof(double) / 7));
+        for (int j = 0; j < count; ++j)
+        {
+            const double* m = data::embol + j * 7;
+            const double a = m[0], b = m[1], cc = m[2], ph = m[3], v = m[4], dc = m[5], sz = m[6];
+            const double turn = ph + t * (0.29 + 0.25 * v), age = turn - std::floor(turn);
+            const double x = 22 + 118 * a + age * (6 + 9 * b) + 1.7 * sin(age * 5 + dc * 7 + t * 0.45);
+            const double y = 51 - 21 * sin(pi * a) + 5 * b - (18 + 25 * cc) * (0.24 + 0.76 * d) * age;
+            if (! (x > -1 && x < cols && y > -2 && y < 2 * rows)) continue;
+            const int ix = (int) x, iy = (int) (y / 2);
+            if (! (ix >= 0 && ix < cols && iy >= 2 && iy < rows)) continue;
+            const int i = iy * cols + ix;
+            if (data::surface[i] >= 2 || w.fire[i] > 0.1) continue;
+            G[i] = sz < 0.89 ? (sz > 0.47 ? S.tick : S.dot) : S.plus;
+            hotInk(hotTable, 0.29 + 0.70 * sz);
+            const double fade = 0.60 + 0.40 * sin(age * pi);
+            w.ink[i * 3] = hot[0] * fade, w.ink[i * 3 + 1] = hot[1] * fade, w.ink[i * 3 + 2] = hot[2] * fade;
+        }
+        // very low-frequency light scattered by the smoke around the hot forms
+        const bool glow = d > 0.2;
+        if (glow)
+        {
+            const double paneEnergy = 0.04 + 0.38 * inside;
+            for (int i = 0; i < cells; ++i) w.blurA[i] = (std::uint8_t) (clamp(w.fire[i] * 0.90 + ((data::flags[i] & 1) != 0 ? paneEnergy : 0), 0, 1) * 255);
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                const std::uint8_t* src = (pass & 1) ? w.blurB : w.blurA;
+                std::uint8_t* dst = (pass & 1) ? w.blurA : w.blurB;
+                for (int r = 0; r < rows; ++r) blurLine(src, dst, r * cols, 1, cols);
+            }
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                const std::uint8_t* src = (pass & 1) ? w.blurA : w.blurB;
+                std::uint8_t* dst = (pass & 1) ? w.blurB : w.blurA;
+                for (int c = 0; c < cols; ++c) blurLine(src, dst, c, cols, rows);
+            }
+        }
+        const double air = (0.35 + 1.08 * norm) * d;
+        for (int i = 0, o = 0; i < cells; ++i, o += 3)
+        {
+            if (glow)
+            {
+                const double atmosphere = (double) ((float) w.blurA[i] / 255.0f) * (data::surface[i] >= 2 ? 0.28 : 1) * air;
+                w.bg[o] += rint(atmosphere * 68), w.bg[o + 1] += rint(atmosphere * 24), w.bg[o + 2] += rint(atmosphere * 9);
+            }
+            const double k = w.exposed[i] ? exposure : 1;
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                grid.ink[o + ch] = (std::uint8_t) (rint(clamp(13 + (w.ink[o + ch] - 13) * k, 0, 255) / 5) * 5); // stable ink quantization: no shimmer in the timber
+                grid.bg[o + ch] = (std::uint8_t) clamp(rint(w.bg[o + ch]), 0, 255);
+            }
+        }
+        return grid;
+    }
+
+    const Grid& last() const { return grid; }
+
+private:
+    struct Scratch
+    {
+        double flow[cells], small[cells], middle[cells], rear[cells], upper[cells], windows[cells], corner[cells], fire[cells];
+        double ink[cells * 3], bg[cells * 3];
+        std::uint8_t exposed[cells], blurA[cells], blurB[cells];
+        float lattice[64 * 40];
+    };
+
+    // value noise over a lattice of hash2: the lattice this frame can touch is hashed once, then every cell interpolates
+    void noiseField(double* out, double xScale, double wobble, double wobbleRate, double wobblePhase, double yScale, double yShift)
+    {
+        float* lattice = scratch->lattice;
+        const int x0 = (int) std::floor(0.5 * xScale - std::abs(wobble)), x1 = (int) std::floor(159.5 * xScale + std::abs(wobble)) + 1;
+        const long long y0 = (long long) std::floor(yScale + yShift), y1 = (long long) std::floor(105 * yScale + yShift) + 1;
+        const int w = x1 - x0 + 1, h = (int) (y1 - y0) + 1; // at most 51 x 29 for the three fields used
+        for (int y = 0, k = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x, ++k) lattice[k] = detail::hash2(x0 + x, (int) (y0 + y));
+        for (int r = 0, i = 0; r < rows; ++r)
+        {
+            const double Y = 2 * r + 1, shift = wobble != 0 ? std::sin(Y * wobbleRate + wobblePhase) * wobble : 0, y = Y * yScale + yShift, iy = std::floor(y);
+            double fy = y - iy;
+            fy = fy * fy * (3 - 2 * fy);
+            const int row = (int) ((long long) iy - y0) * w - x0;
+            for (int c = 0; c < cols; ++c, ++i)
+            {
+                const double x = (c + 0.5) * xScale + shift, ix = std::floor(x);
+                const int k = row + (int) ix;
+                double fx = x - ix;
+                fx = fx * fx * (3 - 2 * fx);
+                out[i] = ((1 - fx) * lattice[k] + fx * lattice[k + 1]) * (1 - fy) + ((1 - fx) * lattice[k + w] + fx * lattice[k + w + 1]) * fy;
+            }
+        }
+    }
+
+    // The flame tongues. Only the cells a tongue can reach are visited; the result is the same as evaluating everywhere.
+    void tongues(double* out, const double* sources, int count, double drive, double t, double hit, double energy)
+    {
+        using namespace detail;
+        const double* flow = scratch->flow;
+        const double* small = scratch->small;
+        const double pi = 3.141592653589793;
+        std::fill(out, out + cells, 0.0);
+        for (int n = 0; n < count; ++n)
+        {
+            const double* q = sources + n * 6;
+            const double x = q[0], y = q[1], w = q[2], h = q[3], at = q[4], p = q[5];
+            double g = clamp((drive - at) / (1 - at), 0, 1);
+            if (g <= 0) continue;
+            g = std::pow(g, 0.88);
+            const double height = std::max(h * g * (0.92 + 0.067 * std::sin(2.5 * t + p) + 0.054 * energy + 0.13 * hit * (0.65 + 0.35 * std::sin(p))), 0.1);
+            const double base = w * (0.26 + 0.74 * g), reach = 1.12 * std::max(base * 1.41 * 1.2, 0.02), drift = 0.97 * w;
+            const int c0 = std::max(0, (int) std::floor(x - 1.9 * g - drift - reach - 0.5)), c1 = std::min(cols - 1, (int) std::ceil(x + 13.1 * g + drift + reach - 0.5));
+            for (int c = c0; c <= c1; ++c)
+            {
+                const double X = c + 0.5, top = y + (X - x) * 0.18;
+                const int r0 = std::max(0, (int) std::floor((top - 0.95 - height - 1) / 2)), r1 = std::min(rows - 1, (int) std::ceil((top + 0.95 + 0.04 * height - 1) / 2));
+                for (int r = r0; r <= r1; ++r)
+                {
+                    const int i = r * cols + c;
+                    const double fl = flow[i], v = (y - (2 * r + 1) + (X - x) * 0.18 + 1.9 * (fl - 0.5)) / height;
+                    if (! (v >= -0.04 && v < 1)) continue;
+                    const double k = v < 0 ? 0 : v;
+                    const double stream = (fl - 0.5) * w * (0.59 + 1.04 * k) + (small[i] - 0.5) * w * 0.31, off = X - x - stream, gk = g * k;
+                    if (off <= -1.9 * gk - reach || off >= 13.1 * gk + reach) continue; // the lean is within gk * [-1.9, 13.1]
+                    const double lean = gk * (5.6 + 5.1 * std::sin(1.18 * t + p + k * 5.8) + 2.4 * std::sin(2.19 * t + p + k * 8.7));
+                    const double side = X - x - lean, dx = side - stream;
+                    if (std::abs(dx) >= reach) continue;
+                    const double width = base * (0.94 + 0.47 * std::sin(pi * std::pow(k, 0.69))) * std::pow(1 - k, 0.74);
+                    const double sign = side > 0 ? 1 : side < 0 ? -1 : 0;
+                    const double core = 1 - std::abs(dx / std::max(width * (1 + 0.20 * std::sin(p + 2 * k) * sign), 0.02));
+                    double f = core * (1 - 0.42 * k) + 0.13 * (fl - 0.5);
+                    if (f <= 0) continue;
+                    f *= smooth(-0.04, 0.11 + 0.16 * (1 - core), v); // jagged, scalloped fuel line at the lower edge
+                    if (f > out[i]) out[i] = f;
+                }
+            }
+        }
+    }
+
+    const detail::Statics& statics;
+    std::unique_ptr<Scratch> scratch;
+    Grid grid {};
+};
+
+// ---- audio: what env and hit should be ----
+// Astra measured the drum loop per 50 ms frame: RMS -> env (smoothed to 31 % memory per 50 ms), spectral flux -> hit
+// (instant attack, decaying to 62 % per 50 ms), both scaled between quantiles of the whole loop. Live there is no
+// whole loop, so the level is read on a fixed dB scale and a hit is fast energy jumping over slow energy; the
+// constants were fitted to Astra's envelopes on that loop. Feed it the RMS of each new block of the plugin's output
+// (any block length, the result does not depend on it). Same code as the site's createFollower().
+class Follower
+{
+public:
+    double env = 0, hit = 0;
+    // rms: linear RMS of the newest block (1 = full scale), seconds: its duration
+    void push(double rms, double seconds)
+    {
+        const double db = rms > 1e-5 ? 20 * std::log10(rms) : -100, level = detail::clamp((db + 36) / 30, 0, 1); // -36 dBFS .. -6 dBFS
+        env += (std::pow(level, 2.5) - env) * (1 - std::pow(0.31, seconds / 0.05));
+        const double power = rms * rms;
+        fast += (power - fast) * (1 - std::exp(-seconds / 0.008));
+        const double onset = detail::clamp((10 * std::log10((fast + 1e-9) / (slow + 1e-9)) - 2) / 6, 0, 1) * std::min(1.0, level * 4); // 8 dB over the last 60 ms = a full hit
+        slow += (power - slow) * (1 - std::exp(-seconds / 0.06));
+        hit = std::max(onset, hit * std::pow(0.62, seconds / 0.05));
+    }
+    void reset() { env = hit = fast = slow = 0; }
+
+private:
+    double fast = 0, slow = 0;
+};
+
+// ---- compositing (still no JUCE) ----
+// Every cell is its backing colour with its glyph in its ink, as in Astra's compositor. The host rasterises the
+// glyphs once per size into alpha masks (mask(g), tileWidth() x tileHeight(), the cell's top left at 0,0); a frame
+// then only recomposites the cells whose glyph or colours changed. Pixels are 32-bit 0xffRRGGBB words (JUCE's ARGB on
+// little-endian machines). resize() allocates; composite() never does.
+class Compositor
+{
+public:
+    struct Rect { int x = 0, y = 0, w = 0, h = 0; };
+
+    bool resize(int pixelsWide, int pixelsHigh) // true if the masks need rasterising again
+    {
+        if (pixelsWide == wide && pixelsHigh == high) return false;
+        wide = pixelsWide, high = pixelsHigh;
+        cw = (double) wide / cols, ch = (double) high / rows;
+        tw = (int) std::ceil(cw) + 1, th = (int) std::ceil(ch) + 1;
+        masks.assign((size_t) (tw * th * data::glyphCount), 0);
+        for (int c = 0; c <= cols; ++c) x0[c] = (int) std::lround(c * cw);
+        for (int r = 0; r <= rows; ++r) y0[r] = (int) std::lround(r * ch);
+        invalidate();
+        return true;
+    }
+    void invalidate() { std::memset(seenGlyph, 255, sizeof(seenGlyph)); }
+    int tileWidth() const { return tw; }
+    int tileHeight() const { return th; }
+    double cellWidth() const { return cw; }
+    double cellHeight() const { return ch; }
+    double fontSize() const { return fontPx / cellW * cw; }      // em size in pixels
+    double baseline() const { return ch * 12.0 / 14.0; }         // Pillow's anchor "mm" in Astra's cell
+    std::uint8_t* mask(int glyph) { return masks.data() + (size_t) (glyph * tw * th); }
+
+    // pixels: top-left of a wide x high buffer of 32-bit words, lineStride in bytes. Returns the changed rectangle.
+    Rect composite(const Grid& grid, std::uint8_t* pixels, std::ptrdiff_t lineStride)
+    {
+        int top = rows, bottom = -1, left = cols, right = -1;
+        for (int r = 0, i = 0; r < rows; ++r)
+        {
+            const int ya = y0[r], yb = y0[r + 1];
+            for (int c = 0; c < cols; ++c, ++i)
+            {
+                const std::uint8_t* I = grid.ink + i * 3;
+                const std::uint8_t* B = grid.bg + i * 3;
+                const std::uint8_t g = grid.glyph[i];
+                const std::uint32_t ink = (std::uint32_t) (I[0] << 16 | I[1] << 8 | I[2]), paper = 0xff000000u | (std::uint32_t) (B[0] << 16 | B[1] << 8 | B[2]);
+                if (seenGlyph[i] == g && seenBg[i] == paper && (g == 0 || seenInk[i] == ink)) continue;
+                seenGlyph[i] = g, seenInk[i] = ink, seenBg[i] = paper;
+                top = std::min(top, r), bottom = std::max(bottom, r), left = std::min(left, c), right = std::max(right, c);
+                const int xa = x0[c], xb = x0[c + 1];
+                const int br = B[0], bg = B[1], bb = B[2], dr = I[0] - br, dg = I[1] - bg, db = I[2] - bb;
+                const std::uint8_t* tile = masks.data() + (size_t) (g * tw * th);
+                for (int y = ya; y < yb; ++y)
+                {
+                    std::uint32_t* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
+                    if (g == 0)
+                    {
+                        std::fill(p, p + (xb - xa), paper);
+                        continue;
+                    }
+                    const std::uint8_t* m = tile + (y - ya) * tw;
+                    for (int x = xa; x < xb; ++x, ++m, ++p)
+                    {
+                        const int a = *m;
+                        *p = a == 0 ? paper
+                                    : 0xff000000u | (std::uint32_t) ((br + (dr * a + 127) / 255) << 16 | (bg + (dg * a + 127) / 255) << 8 | (bb + (db * a + 127) / 255));
+                    }
+                }
+            }
+        }
+        if (bottom < 0) return {};
+        return { x0[left], y0[top], x0[right + 1] - x0[left], y0[bottom + 1] - y0[top] };
+    }
+
+private:
+    int wide = 0, high = 0, tw = 0, th = 0;
+    double cw = 0, ch = 0;
+    int x0[cols + 1] {}, y0[rows + 1] {};
+    std::vector<std::uint8_t> masks;
+    std::uint8_t seenGlyph[cells] {};
+    std::uint32_t seenInk[cells] {}, seenBg[cells] {};
+};
+
+}} // namespace arsonist::cabin
