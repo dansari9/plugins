@@ -91,10 +91,10 @@ void ArsonistProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
             d.dry[c][(d.at + i) % arsonist::latency] = x[i];
     }
     d.at = (d.at + n) % arsonist::latency;
-    e.feed.peak = 0;
+    e.feed.peak = 0, e.feed.flare = 0;
     e.process(buffer.getArrayOfReadPointers(), buffer.getArrayOfWritePointers(), channels, n);
     feed.env.store((float) e.feed.env, std::memory_order_relaxed), feed.energy.store((float) e.feed.energy, std::memory_order_relaxed);
-    feed.hit.store((float) e.feed.hit, std::memory_order_relaxed);
+    feed.hit.store((float) e.feed.flare, std::memory_order_relaxed); // the block's sharpest onset
     if (const auto peak = (float) e.feed.peak; peak > feed.peak.load(std::memory_order_relaxed))
         feed.peak.store(peak, std::memory_order_relaxed);
 }

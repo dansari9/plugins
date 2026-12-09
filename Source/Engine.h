@@ -43,8 +43,8 @@ inline double db(double v) { return std::pow(10.0, v / 20); }
 inline double flush(double v) { return std::abs(v) < tiny ? 0 : v; }
 
 // What the editor's picture reads, written by the audio thread with relaxed stores: the input's level (linear RMS over
-// 30 ms), the same against its recent top (0..1), onsets (0..1: 1 at a hit, falling away over 90 ms) and the output's
-// peak since the editor last took it (exchange it with 0).
+// 30 ms), the same against its recent top (0..1), onsets (0..1: 1 at a hit, falling away over 90 ms; the largest of the
+// block just played, so a long block cannot hide one) and the output's peak since the editor last took it (exchange it with 0).
 struct Feed
 {
     std::atomic<float> env { 0 }, energy { 0 }, hit { 0 }, peak { 0 };
@@ -54,7 +54,7 @@ class Engine
 {
 public:
     double p[3] { 25, 50, 0 }; // drive %, tone %, output dB: what the engine moves toward
-    struct { double env = 0, energy = 0, hit = 0, peak = 0; } feed;
+    struct { double env = 0, energy = 0, hit = 0, peak = 0, flare = 0; } feed; // peak and flare: the largest output sample and hit since the reader last zeroed them
 
     explicit Engine(double sampleRate = 48000)
     {
@@ -221,7 +221,7 @@ private:
         const double rise = 10 * std::log10((pFast + 1e-9) / (pSlow + 1e-9));
         const double on = pFast > 1e-6 ? std::min(1.0, std::max(0.0, (rise - 3) / 6)) : 0;
         hit = std::max(on, hit * hitDecay);
-        feed.env = env, feed.energy = std::min(1.0, env / ref), feed.hit = hit;
+        feed.env = env, feed.energy = std::min(1.0, env / ref), feed.hit = hit, feed.flare = std::max(feed.flare, hit);
     }
 
     std::array<double, firSize> h {};

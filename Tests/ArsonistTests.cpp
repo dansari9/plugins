@@ -3,9 +3,14 @@
 //                                             site's tools/arsonist/vectors.json: its engine is held to the same file)
 //   ArsonistTests --render in.f32 out.f32 drive tone output [rate]   stereo interleaved float32, 128-sample blocks
 #include "Arsonist.h"
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <set>
 #include <sstream>
+#include <vector>
 
 static int failures = 0, checks = 0;
 static void check(bool ok, const juce::String& what)
@@ -249,6 +254,17 @@ static void testLatencyAndSilence()
     for (float v : then)
         ok = ok && std::isfinite(v) && std::abs(v) < 300;
     check(ok, "NaN, infinity and 1e30 in the input leave a finite, bounded output");
+    // every sample rate a host may ask for
+    for (double rate : { 8000.0, 22050.0, 88200.0, 192000.0, 384000.0 })
+    {
+        const auto noise = pink((int) rate * 2, 0.1, 13);
+        const auto heard = run(noise, 100, 100, 0, rate);
+        bool fine = true;
+        for (double v : heard)
+            fine = fine && std::isfinite(v) && std::abs(v) < 2;
+        const double change = dB(rms(heard, (int) rate)) - dB(rms(noise, (int) rate));
+        check(fine && std::abs(change) < 3, "at " + juce::String(rate) + " Hz the output is sane (level changes by " + juce::String(change, 2) + " dB)");
+    }
 }
 
 // A 5 kHz sine at full drive and 44.1 kHz: everything that is not a harmonic of 5 kHz is aliasing.
@@ -440,6 +456,16 @@ static void testProcessor()
         }
         check(same, "the processor is the engine, whatever the block size (" + juce::String(channels) + " ch)");
         check(a.feed.env.load() > 0.05f && a.feed.peak.exchange(0) > 0.05f && a.feed.energy.load() > 0, "and it feeds the picture");
+        // a hit early in one long block still shows after it
+        a.prepareToPlay(48000, 8192);
+        juce::AudioBuffer<float> big(channels, 8192);
+        big.clear();
+        a.processBlock(big, midi);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < 2400; ++i)
+                big.setSample(c, i, 0.5f * (float) (std::sin(twoPi * 80 * i / 48000) * std::exp(-i / 600.0)));
+        a.processBlock(big, midi);
+        check(a.feed.hit.load() > 0.9f, "a hit at the start of an 8192-sample block is still fed after it (" + juce::String(a.feed.hit.load()) + ")");
         // bypassed: the input, late by the latency
         a.prepareToPlay(48000, 512);
         juce::AudioBuffer<float> b(channels, 300);
