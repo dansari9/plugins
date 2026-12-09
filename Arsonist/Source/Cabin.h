@@ -181,10 +181,6 @@ public:
         tone = clamp(tone == tone ? tone : 0, 0, 1);
         const double flicker = clamp(hit == hit ? hit : 0, 0, 1) * gain, norm = (clamp(outputDb == outputDb ? outputDb : 0, -24, 12) + 24) / 36;
         const double exposure = 0.41 + 0.89 * norm, castlevel = 0.075 + 1.4 * std::pow(norm, 2.8);
-        // The one deviation from Astra's render.py: there the ink is dimmed by the exposure but the flame and pane
-        // colour mixed into the backing is not, so below 0 dB the hot cores and the windows turn into flat blocks.
-        // Here the backing takes the same exposure whenever it is under 1; from -0.14 dB up nothing differs.
-        const double dim = std::min(1.0, exposure);
         noiseField(w.flow, 0.145, 0.30, 0.092, t, 0.103, t * 1.63);
         noiseField(w.small, 0.30, 0, 0, 0, 0.25, t * 2.2);
         noiseField(w.middle, 0.11, 0.55, 0.075, t * 0.8, 0.14, t * 2.6);
@@ -259,8 +255,7 @@ public:
                     const double lr = 160 + lamplight * 88, lg = 111 + lamplight * 68, lb = 65 + lamplight * 42;
                     ir = (lr + (hot[0] - lr) * inside) * gain2, ig = (lg + (hot[1] - lg) * inside) * gain2, ib = (lb + (hot[2] - lb) * inside) * gain2;
                     g = S.paneRamp.pick(clamp(0.15 + lamplight * 0.68 + inside * (furnace - 0.12), 0, 1));
-                    if (dim < 1) br = 13 + (ir - 13) * dim * back, bgn = 13 + (ig - 13) * dim * back, bb = 13 + (ib - 13) * dim * back;
-                    else br = 13 + (ir - 13) * back, bgn = 13 + (ig - 13) * back, bb = 13 + (ib - 13) * back;
+                    br = 13 + (ir - 13) * back, bgn = 13 + (ig - 13) * back, bb = 13 + (ib - 13) * back;
                 }
                 bool lit = s != 0;
                 if (! structure && ! ground && r > 0)
@@ -303,8 +298,7 @@ public:
                         const double white = smooth(0.70, 0.99, heat) * 0.54 * tone, back = 0.055 + 0.26 * std::pow(f, 1.2);
                         ir = hot[0] + (255 - hot[0]) * white, ig = hot[1] + (218 - hot[1]) * white, ib = hot[2] + (154 - hot[2]) * white;
                         g = f < 0.20 && fl > 0.55 ? S.tick : S.flameRamp.pick(clamp(0.018 + 0.75 * f + 0.31 * vein + 0.14 * (fl - 0.5) + 0.055 * flicker, 0, 1));
-                        if (dim < 1) br += (13 + (ir - 13) * dim - br) * back, bgn += (13 + (ig - 13) * dim - bgn) * back, bb += (13 + (ib - 13) * dim - bb) * back;
-                        else br += (ir - br) * back, bgn += (ig - bgn) * back, bb += (ib - bb) * back;
+                        br += (ir - br) * back, bgn += (ig - bgn) * back, bb += (ib - bb) * back;
                         lit = true;
                     }
                 }
