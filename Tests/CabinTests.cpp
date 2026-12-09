@@ -1,8 +1,9 @@
 // Golden test for the cabin grid port (Source/Cabin.h) against the Python reference: Astra's render.py refactored
 // into frame(), goldens dumped by qa/viz/golden.py in the arsonist build. Standalone, no JUCE:
 //   c++ -std=c++17 -O2 Tests/CabinTests.cpp -o CabinTests && ./CabinTests [golden dir] [--dump dir]
-// Pass: >= 99 % of glyphs equal and >= 99 % of cells within +-5 (ink) / +-2 (backing) per channel, for every state,
-// and the compositor only repaints what changed. --dump writes each grid as <name>.grid (glyph, ink rgb, bg rgb bytes).
+// Pass: >= 99 % of glyphs equal and >= 99 % of cells within +-5 (ink) / +-2 (backing) per channel, for every state;
+// the compositor at Astra's raster (1120 x 742) and at twice it gives his compositor's pixels exactly (cabin-pixels.json:
+// checksums of the RGB bytes of Astra's compose() over the three still states) and only repaints what changed. --dump writes each grid as <name>.grid (glyph, ink rgb, bg rgb bytes).
 #include "../Source/Cabin.h"
 #include <chrono>
 #include <cstdio>
@@ -103,13 +104,68 @@ int main(int argc, char** argv)
         }
     }
 
+    // the drawing: at 1x and 2x of Astra's raster the masks are his atlas, so the pixels must be his to the last one
+    {
+        std::string wanted;
+        const bool have = readFile(dir + "/cabin-pixels.json", wanted);
+        failed += ! have;
+        if (! have) std::printf("FAIL cannot read %s/cabin-pixels.json\n", dir.c_str());
+        for (const char* name : { "astra-min", "astra-mid", "astra-max" })
+        {
+            std::string json;
+            if (! have || ! readFile(dir + "/cabin-" + name + ".json", json)) continue;
+            const Grid& grid = cabin.frame(number(json, "drive"), number(json, "tone"), number(json, "output_db"), number(json, "env"), number(json, "hit"),
+                                           number(json, "t"), number(json, "flicker_gain"));
+            const auto entry = wanted.find(std::string("\"") + name + "\"");
+            for (const int scale : { 1, 2 })
+            {
+                const std::string key = std::string("\"") + (scale == 1 ? "1x" : "2x") + "\":";
+                const auto at = entry == std::string::npos ? entry : wanted.find(key, entry);
+                const std::uint32_t want = at == std::string::npos ? 0u : (std::uint32_t) std::strtoull(wanted.c_str() + at + key.size(), nullptr, 10);
+                Compositor comp;
+                const int wide = width * scale, high = height * scale;
+                const bool baked = ! comp.resize(wide, high) && ! comp.needsMasks();
+                std::vector<std::uint32_t> pixels((size_t) (wide * high), 0u);
+                comp.composite(grid, reinterpret_cast<std::uint8_t*>(pixels.data()), wide * 4);
+                std::uint32_t h = 0, i = 0;
+                for (const auto p : pixels)
+                    for (const int shift : { 16, 8, 0 }) h += ((p >> shift & 255u) + 1u) * ((i++ * 2654435761u) | 1u);
+                const bool ok = baked && at != std::string::npos && h == want;
+                failed += ! ok;
+                if (ok) std::printf("ok   %-12s compositor %d x %d: pixels equal Astra's compositor\n", name, wide, high);
+                else std::printf("FAIL %-12s compositor %d x %d: atlas %d, checksum %u, want %u\n", name, wide, high, (int) baked, h, want);
+            }
+        }
+    }
+
+    // any other size: the host's masks, cut to Astra's four coverage levels
+    {
+        Compositor comp;
+        const int wide = 1000, high = 663;
+        const bool host = comp.resize(wide, high) && comp.needsMasks();
+        for (int g = 1; g < arsonist::cabin::data::glyphCount; ++g)
+            for (int k = 0; k < comp.tileWidth() * comp.tileHeight(); ++k) comp.mask(g)[k] = (std::uint8_t) ((k * 7 + g * 13) % 256);
+        comp.mask(1)[0] = 42, comp.mask(1)[1] = 43, comp.mask(1)[2] = 127, comp.mask(1)[3] = 128, comp.mask(1)[4] = 212, comp.mask(1)[5] = 213;
+        comp.quantise();
+        bool levels = true;
+        for (int g = 0; g < arsonist::cabin::data::glyphCount; ++g)
+            for (int k = 0; k < comp.tileWidth() * comp.tileHeight(); ++k) levels = levels && comp.mask(g)[k] <= 3;
+        const std::uint8_t* m = comp.mask(1);
+        const bool steps = m[0] == 0 && m[1] == 1 && m[2] == 1 && m[3] == 2 && m[4] == 2 && m[5] == 3;
+        std::vector<std::uint32_t> pixels((size_t) (wide * high), 0u);
+        const auto first = comp.composite(cabin.frame(1, 0.6, 0, 0.5, 0.3, 2.0), reinterpret_cast<std::uint8_t*>(pixels.data()), wide * 4);
+        bool opaque = true;
+        for (auto p : pixels) opaque = opaque && (p >> 24) == 255u;
+        const bool ok = host && levels && steps && first.w == wide && first.h == high && opaque;
+        failed += ! ok;
+        std::printf("%s compositor   1000 x 663: host masks %d, four levels %d, thresholds 43/128/213 %d, opaque %d\n", ok ? "ok  " : "FAIL", (int) host, (int) levels, (int) steps, (int) opaque);
+    }
+
     // the compositor: a full first frame, nothing on a repeat, only the changed cells after that
     {
         Compositor comp;
         const int wide = 1120, high = 742;
         comp.resize(wide, high);
-        for (int g = 1; g < arsonist::cabin::data::glyphCount; ++g)
-            for (int k = 0; k < comp.tileWidth() * comp.tileHeight(); ++k) comp.mask(g)[k] = (std::uint8_t) ((k * 7 + g * 13) % 256);
         std::vector<std::uint32_t> pixels((size_t) (wide * high), 0u);
         auto* raw = reinterpret_cast<std::uint8_t*>(pixels.data());
         Grid a = cabin.frame(1, 0.6, 0, 0.5, 0.3, 2.0);

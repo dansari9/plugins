@@ -478,9 +478,11 @@ private:
 };
 
 // ---- compositing (still no JUCE) ----
-// Every cell is its backing colour with its glyph in its ink, as in Astra's compositor. The host rasterises the
-// glyphs once per size into alpha masks (mask(g), tileWidth() x tileHeight(), the cell's top left at 0,0); a frame
-// then only recomposites the cells whose glyph or colours changed. Pixels are 32-bit 0xffRRGGBB words (JUCE's ARGB on
+// Astra's compositor: every cell is its backing colour with its glyph stamped in its ink through a mask of four coverage
+// levels (0, 1/3, 2/3, 1). At Astra's own raster (1120 x 742) the masks are his atlas itself, so the pixels are his frame
+// exactly; at twice that they are the same atlas made at 24 px. At any other size the host rasterises the
+// glyphs once per size as coverage 0..255 (mask(g), tileWidth() x tileHeight(), the cell's top left at 0,0, the baseline
+// at baseline()) and calls quantise(). A frame only recomposites the cells whose glyph or colours changed. Pixels are 32-bit 0xffRRGGBB words (JUCE's ARGB on
 // little-endian machines). resize() allocates; composite() never does.
 class Compositor
 {
@@ -492,14 +494,31 @@ public:
         if (pixelsWide == wide && pixelsHigh == high) return false;
         wide = pixelsWide, high = pixelsHigh;
         cw = (double) wide / cols, ch = (double) high / rows;
-        tw = (int) std::ceil(cw) + 1, th = (int) std::ceil(ch) + 1;
-        masks.assign((size_t) (tw * th * data::glyphCount), 0);
+        const int k = wide % width == 0 && high == wide / width * height ? wide / width : 0;
+        const std::uint8_t* atlas = k == 1 ? data::atlas1 : k == 2 ? data::atlas2 : nullptr;
+        if (atlas != nullptr) // Astra's own raster, or twice it: his atlas
+        {
+            tw = cellW * k, th = cellH * k;
+            masks.assign(atlas, atlas + tw * th * data::glyphCount);
+        }
+        else
+        {
+            tw = (int) std::ceil(cw) + 1, th = (int) std::ceil(ch) + 1;
+            masks.assign((size_t) (tw * th * data::glyphCount), 0);
+        }
+        hostMasks = atlas == nullptr;
         for (int c = 0; c <= cols; ++c) x0[c] = (int) std::lround(c * cw);
         for (int r = 0; r <= rows; ++r) y0[r] = (int) std::lround(r * ch);
         invalidate();
-        return true;
+        return hostMasks;
     }
     void invalidate() { std::memset(seenGlyph, 255, sizeof(seenGlyph)); }
+    bool needsMasks() const { return hostMasks; } // false at 1120 x 742 and 2240 x 1484, where the masks are Astra's atlas
+    // After the host has written every mask() as coverage 0..255: cut them to Astra's four levels.
+    void quantise()
+    {
+        for (auto& m : masks) m = (std::uint8_t) ((3 * m + 127) / 255);
+    }
     int tileWidth() const { return tw; }
     int tileHeight() const { return th; }
     double cellWidth() const { return cw; }
@@ -527,6 +546,7 @@ public:
                 const int xa = x0[c], xb = x0[c + 1];
                 const int br = B[0], bg = B[1], bb = B[2], dr = I[0] - br, dg = I[1] - bg, db = I[2] - bb;
                 const std::uint8_t* tile = masks.data() + (size_t) (g * tw * th);
+                const std::uint32_t shades[4] = { paper, shade(br, bg, bb, dr, dg, db, 2), shade(br, bg, bb, dr, dg, db, 4), 0xff000000u | ink };
                 for (int y = ya; y < yb; ++y)
                 {
                     std::uint32_t* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
@@ -536,12 +556,7 @@ public:
                         continue;
                     }
                     const std::uint8_t* m = tile + (y - ya) * tw;
-                    for (int x = xa; x < xb; ++x, ++m, ++p)
-                    {
-                        const int a = *m;
-                        *p = a == 0 ? paper
-                                    : 0xff000000u | (std::uint32_t) ((br + (dr * a + 127) / 255) << 16 | (bg + (dg * a + 127) / 255) << 8 | (bb + (db * a + 127) / 255));
-                    }
+                    for (int x = xa; x < xb; ++x, ++m, ++p) *p = shades[*m & 3];
                 }
             }
         }
@@ -550,7 +565,15 @@ public:
     }
 
 private:
+    // Astra's stamp: backing + floor((ink - backing) * weight / 6 + 1/2), weight 2 or 4 of 6
+    static int floorSixth(int v) { return v >= 0 ? v / 6 : -((5 - v) / 6); }
+    static std::uint32_t shade(int br, int bg, int bb, int dr, int dg, int db, int weight)
+    {
+        return 0xff000000u | (std::uint32_t) ((br + floorSixth(dr * weight + 3)) << 16 | (bg + floorSixth(dg * weight + 3)) << 8 | (bb + floorSixth(db * weight + 3)));
+    }
+
     int wide = 0, high = 0, tw = 0, th = 0;
+    bool hostMasks = true;
     double cw = 0, ch = 0;
     int x0[cols + 1] {}, y0[rows + 1] {};
     std::vector<std::uint8_t> masks;

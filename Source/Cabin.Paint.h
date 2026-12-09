@@ -1,5 +1,6 @@
-// The JUCE side of the cabin: rasterises Geist Mono SemiBold into the Compositor's glyph masks once per size, then
-// every paint only recomposites the cells that changed (straight into the image's pixels) and draws the image.
+// The JUCE side of the cabin: every paint recomposites only the cells that changed (straight into the image's pixels)
+// and draws the image. At 1120 x 742 device pixels and at twice that the glyph masks are Astra's atlas (Cabin.Data.h);
+// at any other size Geist Mono SemiBold is rasterised into the Compositor's masks once and cut to his four levels.
 // The grid itself comes from Cabin.h, which has no JUCE in it.
 //
 //   arsonist::cabin::Cabin cabin;                                  // members of the visualizer component
@@ -37,7 +38,7 @@ public:
             image = juce::Image (juce::Image::ARGB, wide, high, true, juce::SoftwareImageType()); // software: the cells are written in place
             compositor.resize (wide, high);
             compositor.invalidate();
-            rasterise();
+            if (compositor.needsMasks()) rasterise(); // not at 1x and 2x of 1120 x 742: there the masks are Astra's atlas
         }
         {
             // the compositor writes opaque 0xffRRGGBB words, which is PixelARGB on every machine JUCE's desktop targets run on
@@ -76,6 +77,7 @@ private:
             for (int y = 0; y < th; ++y)
                 for (int x = 0; x < tw; ++x) mask[y * tw + x] = *alpha.getPixelPointer (x, y);
         }
+        compositor.quantise(); // Astra's four coverage levels
     }
 
     juce::Typeface::Ptr face;
