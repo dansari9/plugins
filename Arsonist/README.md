@@ -1,19 +1,27 @@
 # arsonist
 
-Distortion, by daveydidit. Version 0.1.0. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
+Distortion, by daveydidit. Version 0.2.0. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
 Linux, AU and VST3 on macOS.
 
-Three controls: **drive** (warm saturation at the bottom, heavy distortion at the top), **tone** (dark to bright) and
-**output**. The level coming out follows the level going in whatever the drive, so turning it up changes the sound and
-not the volume. Nine factory presets in three groups (warm, crunch, burn), and A/B.
+Six controls: **drive** (warm saturation at the bottom, heavy distortion at the top), **feedback** (a feedbacker's
+tone an octave over the note, swelling in while it sounds), **fuel** (fatter: more low end into the clipper, a second
+clipper, sustain), **tone** (dark to bright), **mix** (the input against the rest) and **output**. The level coming
+out follows the level going in whatever the settings, so turning them up changes the sound and not the volume. Twelve
+factory presets in three groups (warm, crunch, burn), and A/B.
+
+0.2.0 added feedback, fuel and mix (and three presets, at the end of the list). At feedback 0, fuel 0, mix 100 it is
+0.1.0 bit for bit, and those are the values a 0.1.0 session opens with, so old sessions sound as they did.
 
 The editor (`Source/ArsonistEditor.cpp`, 1120 x 854, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from
-drive, tone, output and what the input is doing) over one row: `< preset >` (the name opens the list), A B, and the three
-dials (drag, double-click for the default, click the value to type). The site's panel (`public/js/arsonist-panel.js`) is
-the same page.
+the six parameters and what the input is doing: feedback stands a column of sparks on the flue, fuel makes the
+building smoke, mix fades between the dry cabin and the burning one) over one row: `< preset >` (the name opens the
+list), A B, and the six dials (drag, double-click for the default, click the value to type). The site's panel
+(`public/js/arsonist-panel.js`) is the same page.
 
 The sound is described in [DSP.md](DSP.md). The engine (`Source/Engine.h`) is also the site's
-(`public/dsp/arsonist-core.js`); `Tests/vectors.json` holds the two together.
+(`public/dsp/arsonist-core.js`); `Tests/vectors.json` and `Tests/vectors-v3/vectors-v3.json` hold the two together. The
+picture (`Source/Cabin.h`) is also the site's (`public/js/arsonist/cabin.js`, `cabin-fx.js`); `Tests/golden` (the
+design's reference frames) and `Tests/golden-fx` (the site's grids for feedback, fuel, mix) hold those together.
 
 ## Build
 
@@ -24,14 +32,22 @@ xvfb-run -a Arsonist/build/ArsonistTests
 Arsonist/build/CabinTests Arsonist/Tests/golden
 ```
 
-`ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu]]]` writes the editor as a PNG with its
-picture held at that state.
+`ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu|- [feedback fuel mix [swell]]]]]` writes
+the editor as a PNG with its picture held at that state.
 
-`ArsonistTests --write-vectors` rewrites `Tests/vectors.json` after a deliberate change to the sound; copy it to the
-site's `tools/arsonist/vectors.json` and run `node tools/arsonist/engine-test.mjs` there.
+After a deliberate change to the sound: `ArsonistTests --write-vectors` rewrites `Tests/vectors.json` (copy it to the
+site's `tools/arsonist/vectors.json`); the 0.2.0 vectors are written by the site (`node tools/arsonist/vectors-v3.mjs
+--write`, which also writes `Tests/vectors-v3/vectors-v3.json` here). Then run `node tools/arsonist/engine-test.mjs`
+there and `ArsonistTests` here. `Tests/legacy/Engine-0.1.0.h` is 0.1.0's engine as released; it is never edited.
+
+After a deliberate change to the picture's fx: `node Arsonist/Tests/golden-fx/make.mjs <site checkout>` rewrites the
+grids in `Tests/golden-fx` from the site's renderer (`--wide file.bin 400` with `CabinTests --wide file.bin 400`
+compares 400 random states byte for byte).
 
 ## Frozen
 
 `BUNDLE_ID com.dripworks.arsonist`, `PLUGIN_MANUFACTURER_CODE Dwks`, `PLUGIN_CODE Arsn`, AU type `aufx`; the parameter
-IDs `drive`, `tone`, `output` and their ranges; the order of the factory presets (hosts recall them by index); the state
-format (`<ARSONIST stateVersion="1">`).
+IDs `drive`, `tone`, `output` (ParameterID version 1), `feedback`, `fuel`, `mix` (version 2), their order and ranges;
+the order of the factory presets (hosts recall them by index; new ones go at the end); the state format (`<ARSONIST>`
+with one `PARAM` per id, plus root attributes). `stateVersion` 1 is 0.1.0's (three parameters, three values in an A/B
+slot), 2 is 0.2.0's (six); a version 1 state loads with feedback 0, fuel 0, mix 100.

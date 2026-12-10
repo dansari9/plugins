@@ -1,8 +1,14 @@
 # arsonist: the sound
 
 One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, doubles) and the site's
-`public/dsp/arsonist-core.js`, the same lines in the same order. Both are held to `Tests/vectors.json`
-(`ArsonistTests`, and the site's `tools/arsonist/engine-test.mjs`): they agree to 5e-9.
+`public/dsp/arsonist-core.js`, the same lines in the same order. Both are held to `Tests/vectors.json` (0.1.0's six
+cases, written by the plug-in) and to `Tests/vectors-v3/vectors-v3.json` (0.2.0's ten cases with feedback, fuel and
+mix, written by the site's `tools/arsonist/vectors-v3.mjs`), by `ArsonistTests` and the site's
+`tools/arsonist/engine-test.mjs`: they agree to 5e-9 on both.
+
+0.2.0 added feedback, fuel and mix. At feedback 0, fuel 0, mix 100 every output sample is **bit for bit 0.1.0's**:
+`ArsonistTests` runs 0.1.0's engine as released (`Tests/legacy/Engine-0.1.0.h`) beside this one over three sample
+rates, mono and stereo, with drive, tone and output moving, and compares the bits (270 000 samples, none differ).
 
 ## Parameters (frozen IDs)
 
@@ -11,8 +17,13 @@ One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, doubles
 | `drive` | 0 .. 100 % | 25 | how hard the signal is pushed into the clipper: +3 dB at 0, +42 dB at 100 |
 | `tone` | 0 .. 100 % | 50 | dark to bright: a tilt around 1.5 kHz and the low-pass after the clipper |
 | `output` | -24 .. +12 dB | 0 | a plain gain after everything |
+| `feedback` | 0 .. 100 % | 0 | 0.2.0. A feedbacker's tone: an octave over the note being played, swelling in while it sounds |
+| `fuel` | 0 .. 100 % | 0 | 0.2.0. Fattens: lows into the clipper, a second heavier clipper, sustain |
+| `mix` | 0 .. 100 % | 100 | 0.2.0. The input (as late as the output) against everything else |
 
-All three snap to 0.1. There is no mix.
+All six snap to 0.1. The first three are ParameterID version 1, the 0.2.0 ones version 2 (an AU host orders by it, so
+the first three keep their places); in every list they come in this order. On the page the dials read drive,
+feedback, fuel, tone, mix, output.
 
 ## Signal path
 
@@ -53,8 +64,75 @@ Per channel, at the host's rate unless noted. `d` = drive / 100, `t` = tone / 10
 13. **Output gain.**
 
 Parameters glide over 30 ms (a step every 16 samples of the engine's own clock, where the filter coefficients are
-recomputed) and the four gains follow per sample over 2 ms. The clock belongs to the engine, not the block, so the
+recomputed) and the gains follow per sample over 2 ms. The clock belongs to the engine, not the block, so the
 output is bit-identical however the host cuts its blocks. Filter states under 1e-30 are flushed at each step.
+
+## 0.2.0: feedback, fuel, mix
+
+Notation: `pole(hz) = g / (1 + g)`, `g = tan(pi min(hz, 0.45 fs) / fs)`; `db(v) = 10^(v/20)`; `b`, `f`, `m` are
+feedback, fuel and mix / 100, smoothed like the others (30 ms), and then **snapped** to their target once within
+1e-5 of it, so the neutral values are reached exactly and their stages switch off (each one is skipped by a branch,
+never multiplied by zero: that is what keeps the neutral case bit-exact).
+
+**fuel** works before the loudness match, so the match holds the level whatever it does:
+
+- three lines of the path above change: the pre high-pass is `20 + 90 d (1 - 0.7 f)` Hz (the sub is let in), the
+  pre-emphasis `5 d (1 - 0.6 f)` dB, the de-emphasis `-3.5 d - 4 f` dB (darker);
+- after the pre high-pass, a one-pole low shelf under 200 Hz, `+9 f` dB: the lows go into the clipper;
+- beside the clipper of step 6, at 8x, a second one: `tanh(4 (u - 0.2))` (12 dB hotter, no bias, so odd
+  harmonics), with the same first-order antiderivative anti-aliasing, added at `0.5 f`;
+- the body: the dry input (delayed by the latency) through two one-pole low-passes at 160 Hz, added to the signal
+  after the tone low-pass at `0.7 f / (the match's gain)`, i.e. at the level the match will give the rest;
+- a sustain compressor on the result, both channels alike: the 10 ms mean square against the 300 ms one, limited to
+  1/64 .. 64, to the power `-0.25 f` as a gain (at most 2:1 around the running level).
+
+**feedback** is a feedbacker beside the distortion, feed-forward, so it cannot run away by construction. From the
+mono sum of the late dry input:
+
+1. one-pole high-pass at 70 Hz, two-pole low-pass at 700 Hz (Butterworth): `z`;
+2. the note's pitch from `z`'s zero crossings: a Schmitt trigger at +-0.3 of `z`'s 30 ms RMS; each upward crossing
+   gives `hz = fs / samples since the last`; if it lies in 55 .. 1100 Hz the estimate moves 0.3 of the way to it;
+3. the octave: `|z| + 0.25 z` (a full-wave rectifier, and a quarter of the note itself);
+4. a resonator (state-variable band-pass, Q 10) at twice the estimate, held to 110 .. 2200 Hz, gliding over 40 ms;
+5. brought to one level: divided by its own 30 ms RMS (plus 0.05 of the held level, so a tail does not blow up
+   noise), then `tanh(0.7 x) / 0.7`;
+6. added after the loudness match at `share x level x room`, `share = b x swell`:
+   - `level`: the input's 300 ms RMS (the one the match keeps), held with a 4 s fall;
+   - `swell` (0..1) rises while something sounds (time constant `0.9 - 0.55 b` s), is knocked back by every onset
+     (`exp(-onset x 16 / (0.3 fs))` per step), and falls in 0.25 s once the input is 26 dB under the held level or
+     under -70 dBFS;
+   - `room = 1 / sqrt(1 + 0.5 share^2)`: everything else gives way as the tone comes in (the distortion's gain is
+     multiplied by it too), so a held note keeps its loudness.
+   The tone also takes the drive trim and the output gain.
+
+**mix**: the input delayed by the engine's 32 samples (so nothing combs) against the whole wet signal, tone included:
+`dry gain = (1 - m)(1 + 0.3 m)`, `wet gain = m (1 + 0.3 (1 - m))` (1 and 0 at the ends, 0.575 each in the middle,
+between equal-gain and equal-power). Output gain applies to both. Mix 0 is the input, 32 samples late, times output
+(tested exactly).
+
+Order at the output: `((wet x agc x trim x out x room) + tone) x wet gain + late dry x dry gain x out`.
+
+Measured (site, `tools/arsonist/measure-v3.mjs`; 44.1 kHz, tone 50, output 0; RMS after 1 s against the same drive at
+the neutral values):
+
+| source | feedback 50 / 100 | fuel 50 / 100 | mix 0 / 50 | all three 100 |
+| --- | --- | --- | --- | --- |
+| pink noise -12 dBFS, drive 0 / 50 / 100 | -0.3 / -0.9 dB at every drive | 0.0 / 0.0 | 0.0, +1.0, +2.0 / +0.5, +0.7, +1.1 | -0.9 |
+| snap drums | -0.2 / -0.9 .. -1.0 | +0.6, +0.3, 0.0 / +0.9, +0.4, 0.0 | 0.0, +0.6, +1.4 / +0.9, +0.4, -0.1 | -0.3, -0.8, -1.2 |
+| crumb loop | 0.0 / -0.1 | +0.1 / +0.2 | 0.0, +0.8, +1.9 / +1.1 | -0.2 .. -0.4 |
+| plucked notes | +0.4 .. +0.9 / +0.8 .. +1.6 | 0.0 .. +0.2 | 0.0, +0.7, +1.8 / +1.2 .. +1.6 | +0.3 .. +1.1 |
+
+The largest move against the neutral setting is 2.0 dB (mix 0 at drive 100: the dry input, which is the drive trim
+undone). A 220 Hz sine at -12 dBFS with everything at 100 holds -13.9 dBFS from the second second to the twentieth;
+cut to silence, the output is exact zeros within two seconds. On a plucked A2 the strongest added partial is the
+octave (219.4 Hz); at feedback 100 the output at 5 s is 11 dB louder than without (the tone holding as the string
+dies). Fuel 0 -> 100 at drive 40 on pink noise: 20-80 Hz +7 dB,
+80-250 Hz +3 dB, 1-4 kHz -8 dB, 4-16 kHz -9 dB at the same total level; a drum loop's crest factor 9.5 -> 7.1 dB.
+`ArsonistTests` repeats the level, no-runaway, octave, weight, robustness and smoothing checks natively.
+
+Port note: the pitch tracker takes decisions (threshold crossings), so a last-bit difference in a libm could in
+principle move a crossing by a sample. x86_64 gcc and node agree to 5e-9 on every case; if a feedback case alone
+misses its vector on another machine, compare the pitch estimate over time first.
 
 ## The picture's feed
 
@@ -65,6 +143,9 @@ Computed in the engine from the input (so the site and the plug-in show the same
 - `hit`: onsets, 0 .. 1. The 4 ms mean square against the 80 ms one: 3 dB above it is 0, 9 dB is 1, nothing below
   -60 dBFS; held and let go with a 90 ms time constant.
 - `peak`: the output's largest sample since it was last taken.
+- `swell` (0.2.0): how far the feedback tone has come in, `min(1, swell x the tone's RMS / 0.7)`, 0 when feedback
+  is off. The spark column over the flue glows with it (eased over 120 ms) while audio runs; with nothing playing, or
+  bypassed, the column breathes on its own 2.6 s sine.
 
 ## Measured (44.1 kHz, output 0 dB, tone 50; `tools/arsonist/measure.mjs` in the site repo)
 
