@@ -4,6 +4,10 @@
 // Pass: >= 99 % of glyphs equal and >= 99 % of cells within +-5 (ink) / +-2 (backing) per channel, for every state;
 // the compositor at Astra's raster (1120 x 742) and at twice it gives his compositor's pixels exactly (cabin-pixels.json:
 // checksums of the RGB bytes of Astra's compose() over the three still states) and only repaints what changed. --dump writes each grid as <name>.grid (glyph, ink rgb, bg rgb bytes).
+// 0.2.0, the fx knobs (feedback, fuel, mix, swell): the grids of the site's renderer in <golden dir>-fx (written by its
+// make.mjs) to the same measure; at the neutral values the grid is the plain cabin's byte for byte, mix 0 is the cabin
+// at drive 0, and each knob moves the picture.
+//   CabinTests --wide file.bin [count]     compare `count` random fx states byte for byte with make.mjs --wide's dump
 #include "../Source/Cabin.h"
 #include <chrono>
 #include <cstdio>
@@ -49,12 +53,64 @@ static std::vector<std::uint8_t> bytes(const std::string& json, const char* key)
     return out;
 }
 
+static bool sameGrid(const Grid& a, const Grid& b)
+{
+    return std::memcmp(a.glyph, b.glyph, sizeof(a.glyph)) == 0 && std::memcmp(a.ink, b.ink, sizeof(a.ink)) == 0 && std::memcmp(a.bg, b.bg, sizeof(a.bg)) == 0;
+}
+static int cellsChanged(const Grid& a, const Grid& b)
+{
+    int n = 0;
+    for (int i = 0; i < cells; ++i) n += a.glyph[i] != b.glyph[i] || std::memcmp(a.ink + i * 3, b.ink + i * 3, 3) != 0 || std::memcmp(a.bg + i * 3, b.bg + i * 3, 3) != 0;
+    return n;
+}
+
+// make.mjs --wide's states, through this port, against its dump
+static int wide(const std::string& file, int count)
+{
+    std::string want;
+    if (! readFile(file, want) || want.size() != (size_t) count * (size_t) cells * 7)
+    {
+        std::printf("FAIL cannot read %d grids from %s\n", count, file.c_str());
+        return 1;
+    }
+    std::uint32_t seed = 20261210u;
+    const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return seed / 4294967296.0; };
+    auto cabin = std::make_unique<FxCabin>();
+    int grids = 0;
+    long glyphs = 0, inks = 0, backs = 0;
+    for (int k = 0; k < count; ++k)
+    {
+        const double drive = rnd(), tone = rnd(), out = -24 + 36 * rnd(), env = rnd(), hit = rnd(), t = 40 * rnd();
+        Fx fx;
+        fx.feedback = rnd(), fx.fuel = rnd(), fx.mix = rnd(), fx.swell = rnd();
+        const int kind = k % 5;
+        if (kind == 0) fx.swell = -1;
+        if (kind == 1) fx.mix = 1;
+        if (kind == 2) fx.feedback = 0, fx.mix = 1;
+        if (kind == 3) fx.fuel = 0, fx.mix = 1;
+        const Grid& g = cabin->frame(drive, tone, out, env, hit, t, fx);
+        const auto* w = reinterpret_cast<const std::uint8_t*>(want.data()) + (size_t) k * (size_t) cells * 7;
+        int a = 0, b = 0, c = 0;
+        for (int i = 0; i < cells; ++i)
+        {
+            a += g.glyph[i] != w[i];
+            b += std::memcmp(g.ink + i * 3, w + cells + i * 3, 3) != 0;
+            c += std::memcmp(g.bg + i * 3, w + cells * 4 + i * 3, 3) != 0;
+        }
+        grids += a + b + c > 0, glyphs += a, inks += b, backs += c;
+    }
+    std::printf("wide: %d fx states against the site's grids: %d grids differ (cells: %ld glyph, %ld ink, %ld backing of %ld)\n", count, grids, glyphs, inks, backs,
+                (long) count * cells);
+    return grids > 0;
+}
+
 int main(int argc, char** argv)
 {
     std::string dir = CABIN_GOLDEN_DIR, dump;
     for (int i = 1; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--dump" && i + 1 < argc) dump = argv[++i];
+        else if (std::string(argv[i]) == "--wide" && i + 1 < argc) return wide(argv[i + 1], i + 2 < argc ? std::atoi(argv[i + 2]) : 300);
         else dir = argv[i];
     }
     const char* names[] = { "astra-min", "astra-mid", "astra-max", "tone-dark", "tone-bright", "out-min", "out-max", "hit-late" };
@@ -102,6 +158,80 @@ int main(int argc, char** argv)
                 std::fclose(f);
             }
         }
+    }
+
+    // 0.2.0: the fx knobs against the site's grids
+    {
+        auto fxCabin = std::make_unique<FxCabin>();
+        for (const char* name : { "feedback", "fuel", "mix-half", "combined", "swell", "late" })
+        {
+            std::string json;
+            if (! readFile(dir + "-fx/cabin-fx-" + name + ".json", json))
+            {
+                std::printf("FAIL fx-%s: cannot read %s-fx/cabin-fx-%s.json\n", name, dir.c_str(), name);
+                ++failed;
+                continue;
+            }
+            Fx fx;
+            fx.feedback = number(json, "feedback"), fx.fuel = number(json, "fuel"), fx.mix = number(json, "mix"), fx.swell = number(json, "swell");
+            const Grid& grid = fxCabin->frame(number(json, "drive"), number(json, "tone"), number(json, "output_db"), number(json, "env"), number(json, "hit"), number(json, "t"), fx);
+            const auto glyph = bytes(json, "glyph"), ink = bytes(json, "ink"), bg = bytes(json, "bg");
+            if ((int) glyph.size() != cells || (int) ink.size() != cells * 3 || (int) bg.size() != cells * 3)
+            {
+                std::printf("FAIL fx-%s: malformed golden\n", name);
+                ++failed;
+                continue;
+            }
+            int same = 0, inkNear = 0, bgNear = 0, inkWorst = 0, bgWorst = 0, exact = 0;
+            for (int i = 0; i < cells; ++i)
+            {
+                same += glyph[(size_t) i] == grid.glyph[i];
+                int a = 0, b = 0;
+                for (int ch = 0; ch < 3; ++ch)
+                {
+                    a = std::max(a, std::abs((int) ink[(size_t) (i * 3 + ch)] - grid.ink[i * 3 + ch]));
+                    b = std::max(b, std::abs((int) bg[(size_t) (i * 3 + ch)] - grid.bg[i * 3 + ch]));
+                }
+                inkNear += a <= 5, bgNear += b <= 2, inkWorst = std::max(inkWorst, a), bgWorst = std::max(bgWorst, b);
+                exact += glyph[(size_t) i] == grid.glyph[i] && a == 0 && b == 0;
+            }
+            const bool ok = same * 100 >= cells * 99 && inkNear * 100 >= cells * 99 && bgNear * 100 >= cells * 99;
+            failed += ! ok;
+            std::printf("%s fx-%-9s glyph %.3f %%  ink within 5: %.3f %% (worst %d)  backing within 2: %.3f %% (worst %d)  cells exact: %d of %d\n", ok ? "ok  " : "FAIL", name,
+                        100.0 * same / cells, 100.0 * inkNear / cells, inkWorst, 100.0 * bgNear / cells, bgWorst, exact, cells);
+        }
+        // identity: at feedback 0, fuel 0, mix 1 (with or without a swell) the grid is the plain cabin's, byte for byte
+        std::uint32_t seed = 12345u;
+        const auto rnd = [&seed] { seed = seed * 1103515245u + 12345u; return seed / 4294967296.0; };
+        int compared = 0, differ = 0;
+        for (int k = 0; k < 125; ++k)
+        {
+            const double st[6] = { k == 0 ? 0 : rnd(), rnd(), -24 + 36 * rnd(), rnd(), rnd(), 16 * rnd() };
+            const Grid ref = cabin.frame(st[0], st[1], st[2], st[3], st[4], st[5]);
+            Fx none, swelled;
+            swelled.swell = 0.7;
+            for (const Grid* got : { &cabin.frame(st[0], st[1], st[2], st[3], st[4], st[5], flickerGain, &none), &fxCabin->frame(st[0], st[1], st[2], st[3], st[4], st[5]),
+                                     &fxCabin->frame(st[0], st[1], st[2], st[3], st[4], st[5], swelled) })
+                ++compared, differ += ! sameGrid(ref, *got);
+        }
+        failed += differ != 0;
+        std::printf("%s fx neutral   %d grids at feedback 0, fuel 0, mix 1 against the plain cabin: %d differ\n", differ == 0 ? "ok  " : "FAIL", compared, differ);
+        // each knob and the swell move the picture; mix 0 is the cabin at drive 0
+        const auto shot = [&](double feedback, double fuel, double mix, double swell) {
+            Fx fx;
+            fx.feedback = feedback, fx.fuel = fuel, fx.mix = mix, fx.swell = swell;
+            return fxCabin->frame(0.6, 0.5, 0, 0.35, 0.2, 3.75, fx);
+        };
+        const Grid base = shot(0, 0, 1, -1), fb = shot(1, 0, 1, -1), fuel = shot(0, 1, 1, -1), mix = shot(0, 0, 0, -1), lo = shot(1, 0, 1, 0), hi = shot(1, 0, 1, 1);
+        const int a = cellsChanged(base, fb), b = cellsChanged(base, fuel), c = cellsChanged(base, mix), d = cellsChanged(lo, hi);
+        const bool dry = sameGrid(mix, cabin.frame(0, 0.5, 0, 0.35, 0.2, 3.75));
+        const double own = 0.5 + 0.5 * std::sin(3.75 * 2 * 3.141592653589793 / 2.6 - 1.2);
+        const Grid free = shot(0.7, 0.3, 1, -1);
+        const bool stands = sameGrid(free, shot(0.7, 0.3, 1, own));
+        const bool ok = a > 20 && b > 300 && c > 300 && d > 10 && dry && stands;
+        failed += ! ok;
+        std::printf("%s fx knobs     cells changed: feedback %d, fuel %d, mix %d, swell 0 -> 1 %d; mix 0 is the cabin at drive 0: %d; a given swell stands in for the free one: %d\n",
+                    ok ? "ok  " : "FAIL", a, b, c, d, (int) dry, (int) stands);
     }
 
     // the drawing: at 1x and 2x of Astra's raster the masks are his atlas, so the pixels must be his to the last one

@@ -4,19 +4,22 @@
 #include "Presets.h"
 
 // arsonist: distortion by daveydidit (clean room: textbook DSP, see DSP.md).
-// FROZEN: the parameter IDs drive, tone, output (ParameterID version 1, their ranges) and the state format
-// (APVTS XML <ARSONIST stateVersion="1"> plus additive root attributes). Never rename, remove or reorder; only append.
+// FROZEN: the parameter IDs drive, tone, output (ParameterID version 1, their ranges), feedback, fuel, mix (0.2.0,
+// ParameterID version 2: AU hosts keep the first three where they were) and the state format (APVTS XML <ARSONIST>
+// plus additive root attributes). Never rename, remove or reorder; only append.
+// stateVersion 1 is 0.1.0's (three parameters; an A/B slot holds three values); 2 is 0.2.0's (six). A version 1 session
+// loads with feedback 0, fuel 0, mix 100 (in the parameters and in its slots): the sound it was saved with.
 namespace arsonist
 {
-inline constexpr int numParams = 3;
-inline constexpr const char* ids[numParams] { "drive", "tone", "output" };
-enum { Drive, Tone, Output };
+inline constexpr int numParams = 6;
+inline constexpr const char* ids[numParams] { "drive", "tone", "output", "feedback", "fuel", "mix" };
+enum { Drive, Tone, Output, Feedback, Fuel, Mix };
 } // namespace arsonist
 
 class ArsonistProcessor : public juce::AudioProcessor
 {
 public:
-    static constexpr int stateVersion = 1;
+    static constexpr int stateVersion = 2;
 
     ArsonistProcessor();
     ~ArsonistProcessor() override;
@@ -46,9 +49,11 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     // Audio thread -> editor (relaxed atomics, written once per block): env, the input's level (linear RMS, 30 ms);
     // energy, that level against its recent top (0..1, the picture's breathing); hit, onsets (1 at a transient, falling
-    // away over 90 ms: the flare-ups); peak, the output's peak since the editor last took it (exchange it with 0).
+    // away over 90 ms: the flare-ups); peak, the output's peak since the editor last took it (exchange it with 0); swell,
+    // how far the feedback tone has come in (0..1: the spark column's glow).
     arsonist::Feed feed;
     std::atomic<uint32_t> blocks { 0 }; // counts the host's calls: the editor lets the picture rest when it stops
+    std::atomic<bool> bypassed { false }; // the last block was a bypassed one: nothing of the engine's is heard
     std::atomic<int> editorWidth { 0 }; // 0 = never resized; saved as an additive root attribute
 
     // Presets and A/B. preset: the factory index last loaded (the knobs may have moved since).

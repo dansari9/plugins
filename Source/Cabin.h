@@ -9,6 +9,11 @@
 //   const Grid& grid = cabin.frame(drive, tone, outputDb, env, hit, seconds);
 //
 // frame() is a pure function of its arguments: there is no hidden state between frames, and it does not allocate.
+//
+// 0.2.0 (the v3 knobs, the site's cabin.js and cabin-fx.js): frame() takes an optional last argument, an Fx
+// (feedback, fuel, swell). Every addition is inside a branch marked [fx]; with it absent, or feedback and fuel zero, the
+// grid is byte-identical to 0.1.0's. mix is the crossfade in FxCabin (below Cabin): the dry cabin (drive 0) against the
+// burning one, cell by cell. Tests/golden/cabin-fx.json holds the site's grids for the fx states.
 #pragma once
 #include "Cabin.Data.h"
 #include <algorithm>
@@ -30,6 +35,13 @@ struct Grid
     std::uint8_t glyph[cells];   // index into data::glyphs
     std::uint8_t ink[cells * 3]; // rgb
     std::uint8_t bg[cells * 3];  // rgb backing of the cell
+};
+
+// [fx] the three 0.2.0 knobs, 0..1 each. mix 1 = all fire. swell: how far the engine's feedback tone has come in; below 0
+// there is none to follow and the spark column breathes on its own 2.6 s swell.
+struct Fx
+{
+    double feedback = 0, fuel = 0, mix = 1, swell = -1;
 };
 
 namespace detail {
@@ -82,16 +94,43 @@ inline float hash2(int ix, int iy)
     return v - std::floor(v);
 }
 
+// [fx] fuel: one octave of the billows, value noise over hash2
+inline double puff(double x, double y)
+{
+    const double fx = std::floor(x), fy = std::floor(y);
+    const int ix = (int) clamp(fx, -2e9, 2e9), iy = (int) clamp(fy, -2e9, 2e9);
+    double u = x - fx, v = y - fy;
+    u = u * u * (3 - 2 * u), v = v * v * (3 - 2 * v);
+    return ((1 - u) * hash2(ix, iy) + u * hash2(ix + 1, iy)) * (1 - v) + ((1 - u) * hash2(ix, iy + 1) + u * hash2(ix + 1, iy + 1)) * v;
+}
+// Math.hypot as V8 computes it (scaled by the larger, Kahan sum), so the billows sit where the site's do to the last bit
+inline double hypot2(double a, double b)
+{
+    a = std::abs(a), b = std::abs(b);
+    const double top = std::max(a, b);
+    if (top == 0) return 0;
+    double sum = 0, compensation = 0;
+    for (const double value : { a, b })
+    {
+        const double n = value / top, summand = n * n - compensation, preliminary = sum + summand;
+        compensation = (preliminary - sum) - summand;
+        sum = preliminary;
+    }
+    return std::sqrt(sum) * top;
+}
+
 // The static layers: closed form over the cell centres (X runs 0.5..159.5, Y runs 1..105), built once.
 struct Statics
 {
     std::vector<double> edge, lip, drifts, snowfield, cast, wallcast, moon, glow84, smoke82, snowLight, spill, spillSnow, beam1, beam2;
+    std::vector<double> polarA, polarR, skyfade; // [fx] fuel: polar coordinates about a point under the cabin, and the fade into the sky's edges
     double eave[cols], eavefront[cols];
     Ramp snowRamp { U"·:-~=+x*%$" }, paneRamp { U"·:-+=o*$@" }, smokeRamp { U"·:~ox*%" }, flameRamp { U"·:~x+=*%$@" };
     std::uint8_t tick = glyphOf(U'\''), dot = glyphOf(U'·'), plus = glyphOf(U'+');
+    std::uint8_t star = glyphOf(U'*'), bar = glyphOf(U'|'), bang = glyphOf(U'!'), colon = glyphOf(U':'); // [fx] feedback
     Statics()
     {
-        for (auto* v : { &edge, &lip, &drifts, &snowfield, &cast, &wallcast, &moon, &glow84, &smoke82, &snowLight, &spill, &spillSnow, &beam1, &beam2 })
+        for (auto* v : { &edge, &lip, &drifts, &snowfield, &cast, &wallcast, &moon, &glow84, &smoke82, &snowLight, &spill, &spillSnow, &beam1, &beam2, &polarA, &polarR, &skyfade })
             v->assign((size_t) cells, 0.0);
         const auto footprint = [](double u, double v) { return (1 - smooth(0.62, 1.08, std::abs(u))) * smooth(-0.09, 0.12, v) * (1 - smooth(0.46, 1.1, v)); };
         for (int r = 0, i = 0; r < rows; ++r)
@@ -118,6 +157,9 @@ struct Statics
                 const double ground = s == 1 ? 0.34 + 0.66 * shelf : 0;
                 beam1[i] = footprint(b1, dist1) * (0.58 + 0.42 * smooth(0.03, 0.28, std::abs(std::abs(b1) - 0.36))) * ground;
                 beam2[i] = footprint(b2, dist2) * (0.65 + 0.35 * smooth(0.03, 0.27, std::abs(b2))) * ground;
+                const double px = X - 44, py = 130 - Y;
+                polarR[i] = hypot2(px, py), polarA[i] = std::atan2(px, py);
+                skyfade[i] = smooth(1, 15, Y) * e;
             }
         for (int c = 0; c < cols; ++c)
         {
@@ -142,6 +184,12 @@ static const double windowFires[] = { 56, 78, 4.7, 30, .24, 1.3, 63, 77.5, 5.3, 
 static const double wrappingFires[] = { 19.1, 81.2, 5.2, 31, .80, 4.3, 133.1, 75.8, 5.1, 22, .79, 2.2, 139, 74.4, 7.3, 33, .76, 5.2, 143.2, 72, 3.8, 19, .84, 1.1 };
 static const double darkInks[18] = { 69, 25, 29, 129, 33, 31, 186, 47, 34, 226, 65, 31, 248, 94, 40, 255, 137, 65 };
 static const double brightInks[18] = { 141, 45, 32, 218, 65, 33, 255, 122, 52, 255, 195, 94, 255, 234, 184, 255, 253, 238 };
+static const double whiteHot[3] = { 255, 253, 238 }; // [fx] feedback
+// [fx] fuel: the building smokes more. Astra's smoke layer (the same ramp, the same grey law, the same mask rules) with
+// more sources: the roof ridge (his broad field over the roof, grown), the chimney (his column, grown into a plume) and
+// the window tops (two plumes up the wall and over the roof). The billows are slow value noise in polar coordinates
+// about a point under the cabin, moving away from it: they roll up and outward and grow as they go.
+static const double fuelWindows[6] = { 60.5, 70, 7.5, 104.5, 64, 6.5 }; // the near and the far window: the middle of the pane tops, half-width
 
 // Pillow's GaussianBlur(3.4) on an 8-bit image: three passes of an extended box blur along x, then three along y.
 inline void blurLine(const std::uint8_t* src, std::uint8_t* dst, int start, int step, int n)
@@ -170,7 +218,8 @@ public:
 
     // drive 0..1, tone 0..1 (dark..bright), outputDb -24..+12, env 0..1 (smoothed level), hit 0..1 (decaying onset),
     // t seconds. The grid belongs to this object and is overwritten by the next call.
-    const Grid& frame(double drive, double tone, double outputDb, double env, double hit, double t, double gain = flickerGain)
+    // fx: the 0.2.0 knobs (feedback, fuel, swell; mix is FxCabin's), or none.
+    const Grid& frame(double drive, double tone, double outputDb, double env, double hit, double t, double gain = flickerGain, const Fx* fx = nullptr)
     {
         using namespace detail;
         using std::sin;
@@ -189,6 +238,10 @@ public:
         tongues(w.windows, windowFires, 5, std::pow(d, 0.76), t, flicker, e);
         tongues(w.corner, wrappingFires, 4, d, t, flicker, e);
         const double spread = smooth(0.55, 0.93, d), inside = smooth(0.025, 0.44, d), smokeLevel = std::pow(d, 1.8) * std::pow(1 - tone, 1.6);
+        // [fx] feedback and fuel
+        const double fb = fx != nullptr && fx->feedback == fx->feedback ? clamp(fx->feedback, 0, 1) : 0, fuel = fx != nullptr && fx->fuel == fx->fuel ? clamp(fx->fuel, 0, 1) : 0;
+        const double fuelCover = std::pow(fuel, 0.45) * (0.45 + 0.55 * smooth(0, 0.5, d)), fuelLean = 0.45 + 0.35 * fuel, roofFan = 0.20 + 0.15 * fuel;
+        const double roofX = 85 + 3 * fuel, roofRx = 22 + 13 * fuel, roofReach = 8 + 62 * std::pow(fuel, 0.7), plumeLen = 16 + 44 * std::pow(fuel, 0.7);
         const double structureLum = (1 - 0.27 * d) * (0.67 + 0.56 * norm), airLum = 0.67 + 0.56 * norm, snowLum = (15 + 125 * d) * castlevel;
         const double warmth = (0.08 + std::pow(d, 1.30)) * castlevel, lightR = 53 + 152 * d, lightG = 42 + 65 * (1 - d) + 36 * tone, lightB = 32 + 69 * (1 - d);
         const double moonlight = 1 - 0.72 * d, snowGain = 0.58 + 0.5 * norm, reflect = (0.07 + std::pow(d, 1.15)) * (castlevel * 1.17);
@@ -258,6 +311,7 @@ public:
                     br = 13 + (ir - 13) * back, bgn = 13 + (ig - 13) * back, bb = 13 + (ib - 13) * back;
                 }
                 bool lit = s != 0;
+                double own = 0, shadeF = 1;
                 if (! structure && ! ground && r > 0)
                 {
                     const double wisp = (1 - smooth(0.28, 2.1, std::abs(X - bend))) * column * (0.35 + 0.65 * fl);
@@ -269,6 +323,51 @@ public:
                         ir = ig = ib = 26 + 75 * smoke;
                         lit = true;
                     }
+                    own = smoke;
+                }
+                if (fuel > 0)
+                {
+                    // [fx] fuel: heavier smoke from the roof ridge, the chimney and the window tops
+                    double q = 0;
+                    if (! ground && ! pane && r > 0)
+                    {
+                        double clear = 1;
+                        if (! structure)
+                        {
+                            // the roof's: Astra's field over the ridge, grown and leaning with his wind; the chimney's: his column, grown
+                            const double h = 36 - Y, hc = 23 - Y, side = (X - fuelLean * h - roofX) / (roofRx + roofFan * std::max(h, 0.0));
+                            clear *= 1 - std::exp(-std::pow(side, 4.0)) * smooth(-8, 3, h) * (1 - 0.72 * smooth(0.3 * roofReach, roofReach, h));
+                            if (hc > -1) clear *= 1 - std::exp(-sq((X - (102 + 0.36 * hc + 1.3 * sin(hc * 0.21 - t * 0.45))) / (2.6 + (0.20 + 0.40 * fuel) * hc))) * smooth(-1, 2, hc) * (0.6 + 0.4 * fuel);
+                        }
+                        for (int k = 0; k < 6; k += 3)
+                        {
+                            // the windows': a stream from the top of each, up the wall and over the roof
+                            const double h = fuelWindows[k + 1] - Y;
+                            if (h <= -1) continue;
+                            const double wide = fuelWindows[k + 2] * (0.70 + 0.30 * fuel) + (0.08 + 0.10 * fuel) * h;
+                            clear *= 1 - std::exp(-sq((X - (fuelWindows[k] + 0.30 * h + 1.6 * sin(h * 0.15 - t * 0.4 + k))) / wide)) * smooth(-1, 2.5, h) * std::exp(-h / plumeLen);
+                        }
+                        if (clear < 0.99)
+                        {
+                            // billows: where the smoke is thin only the crests of the noise show, as separate puffs; where it is thick they close up
+                            const double a = S.polarA[i], rho = S.polarR[i], cover = (1 - clear) * fuelCover;
+                            const double n = 0.62 * puff(a * 10.5 + 40.5, (rho - 4.4 * t) * 0.075) + 0.38 * puff(a * 23.0 + 9.7, (rho - 5.6 * t) * 0.17);
+                            const double below = 0.62 * puff(a * 10.5 + 40.5, (rho - 3.2 - 4.4 * t) * 0.075) + 0.38 * puff(a * 23.0 + 9.7, (rho - 3.2 - 5.6 * t) * 0.17);
+                            const double level = 0.64 - 0.38 * cover, body = 0.32 * cover * cover;
+                            q = (0.35 + 0.85 * cover) * (body + (1 - body) * smooth(level, level + 0.36, n)) * S.skyfade[i];
+                            shadeF = 0.86 + 1.5 * clamp(n - below, -0.12, 0.12); // the undersides face the fire
+                        }
+                    }
+                    if (q > (structure ? 0.28 : 0.13) && q > own)
+                    {
+                        // the same ramp and the same grey; the thickest of it goes sooty: dense marks, a little darker
+                        g = S.smokeRamp.pick(clamp(q, 0, 1));
+                        ir = ig = ib = 26 + 75 * std::min(q, 1.0) * shadeF * (1 - 0.22 * fuel * smooth(0.5, 1.05, q));
+                        lit = true;
+                    }
+                    else
+                        q = 0;
+                    w.veil[i] = q;
                 }
                 // the distant sheet only shows around the architecture; the nearer flames start on the shakes, the eave and each window
                 double up = w.upper[i];
@@ -326,6 +425,54 @@ public:
             const double fade = 0.60 + 0.40 * sin(age * pi);
             w.ink[i * 3] = hot[0] * fade, w.ink[i * 3 + 1] = hot[1] * fade, w.ink[i * 3 + 2] = hot[2] * fade;
         }
+        if (fb > 0)
+        {
+            // [fx] feedback: the chimney whistles. A thin standing column of sparks straight up from the flue (column 102,
+            // rows 10 and up), as tall and as bright as the knob; it holds, and the tone's swell breathes through it (the
+            // engine's when something plays, a slow 2.6 s one otherwise).
+            const double swell = ! (fx->swell >= 0) ? (fx->swell != fx->swell ? 0 : 0.5 + 0.5 * sin(t * 2 * pi / 2.6 - 1.2)) : clamp(fx->swell, 0, 1);
+            const double tall = fb * (9.3 + 0.7 * swell), level = (0.50 + 0.50 * fb) * (0.70 + 0.30 * swell);
+            const double top = 10 - tall;
+            const int core = 102;
+            for (int r = std::max(0, (int) std::floor(top) - 1); r <= 13; ++r)
+            {
+                const double u = clamp((10 - r) / std::max(tall, 0.01), 0, 1), body = r <= 10 ? (r < top + 1 ? clamp(r + 1 - top, 0, 1) : 1) : 0;
+                for (int c = core - 7; c <= core + 7; ++c)
+                {
+                    const int i = r * cols + c, o = i * 3, dx = c - core;
+                    const double halo = (0.62 * std::exp(-sq(dx / 1.5)) + 0.38 * std::exp(-sq(dx / 4.2)))
+                                        * (r <= 10 ? (1 - 0.45 * u) * std::min(1.0, 10.9 - top > 0 ? (r - top + 1.5) / 1.5 : 0.0) : std::exp(-(r - 10) * 0.9)) * level
+                                        * (data::surface[i] >= 2 ? 0.45 : 1) * (r < 2 ? (r + 1) / 3.0 : 1);
+                    if (halo > 0.01) w.bg[o] += rint(halo * 58), w.bg[o + 1] += rint(halo * 27), w.bg[o + 2] += rint(halo * 10);
+                    if (r > 10 || r < 1 || body <= 0 || data::surface[i] >= 2) continue;
+                    std::uint8_t gl = 0;
+                    double heat = 0, shine = 0;
+                    if (dx == 0)
+                    {
+                        // the held tone: a solid line low down, thinning to dots at the tip, with sparks climbing through it
+                        const double climb = r + t * 2.6;
+                        const bool spark = climb / 3 - std::floor(climb / 3) < 0.34;
+                        gl = spark ? (u < 0.6 ? S.star : S.plus) : u < 0.58 ? S.bar : u < 0.78 ? S.bang : u < 0.92 ? S.colon : S.tick;
+                        heat = 0.80 + 0.20 * (1 - u), shine = (spark ? 1 : 0.82) * (1 - 0.42 * u * u) * body;
+                    }
+                    else if (dx == 1 || dx == -1)
+                    {
+                        const double drift = sin(r * 2.3 - t * 1.9 + dx * 1.7 + 0.6 * sin(t * 0.7 + r));
+                        if (drift > 1.02 - 0.34 * fb && u < 0.9) gl = drift > 0.93 ? S.tick : S.dot, heat = 0.62, shine = 0.62 * (1 - 0.5 * u) * body;
+                    }
+                    if (gl == 0) continue;
+                    hotInk(hotTable, heat);
+                    const double glare = 0.9 * level * shine, lvl = (0.40 + 0.60 * level) * shine;
+                    G[i] = gl, w.exposed[i] = 1;
+                    for (int ch = 0; ch < 3; ++ch) w.ink[o + ch] = (hot[ch] + (whiteHot[ch] - hot[ch]) * glare) * lvl + 13 * (1 - lvl);
+                    if (dx == 0)
+                    {
+                        const double back = 0.20 * lvl;
+                        for (int ch = 0; ch < 3; ++ch) w.bg[o + ch] += (w.ink[o + ch] - w.bg[o + ch]) * back;
+                    }
+                }
+            }
+        }
         // very low-frequency light scattered by the smoke around the hot forms
         const bool glow = d > 0.2;
         if (glow)
@@ -350,7 +497,8 @@ public:
         {
             if (glow)
             {
-                const double atmosphere = (double) ((float) w.blurA[i] / 255.0f) * (data::surface[i] >= 2 ? 0.28 : 1) * air;
+                double atmosphere = (double) ((float) w.blurA[i] / 255.0f) * (data::surface[i] >= 2 ? 0.28 : 1) * air;
+                if (fuel > 0) atmosphere *= 1 - 0.6 * fuel * clamp(w.veil[i], 0, 1); // [fx] fuel: thick smoke keeps the glow back
                 w.bg[o] += rint(atmosphere * 68), w.bg[o + 1] += rint(atmosphere * 24), w.bg[o + 2] += rint(atmosphere * 9);
             }
             const double k = w.exposed[i] ? exposure : 1;
@@ -364,12 +512,14 @@ public:
     }
 
     const Grid& last() const { return grid; }
+    const double* fire() const { return scratch->fire; } // per cell, how much flame the last frame had there (FxCabin's crossfade reads it)
 
 private:
     struct Scratch
     {
         double flow[cells], small[cells], middle[cells], rear[cells], upper[cells], windows[cells], corner[cells], fire[cells];
         double ink[cells * 3], bg[cells * 3];
+        double veil[cells]; // [fx] fuel: how much of the fire's scattered light the heavy smoke keeps back
         std::uint8_t exposed[cells], blurA[cells], blurB[cells];
         float lattice[64 * 40];
     };
@@ -448,6 +598,55 @@ private:
     const detail::Statics& statics;
     std::unique_ptr<Scratch> scratch;
     Grid grid {};
+};
+
+// [fx] The picture with the three 0.2.0 knobs, the site's cabin-fx.js. feedback and fuel are layers inside Cabin::frame;
+// mix is here: the dry cabin (Astra's drive 0: dark, the lamp in one window) and the burning one are two frames of the
+// same renderer at the same instant, and every cell is a blend of the two. At feedback 0, fuel 0, mix 1 the frame is
+// the plain cabin's.
+class FxCabin
+{
+public:
+    const Grid& frame(double drive, double tone, double outputDb, double env, double hit, double t, const Fx& fx = {})
+    {
+        const double m = fx.mix == fx.mix ? detail::clamp(fx.mix, 0, 1) : 1;
+        if (m >= 1) return wet.frame(drive, tone, outputDb, env, hit, t, flickerGain, &fx);
+        const Grid& D = dry.frame(0, tone, outputDb, env, hit, t);
+        if (m <= 0) return D;
+        const Grid& W = wet.frame(drive, tone, outputDb, env, hit, t, flickerGain, &fx);
+        const double* fire = wet.fire();
+        for (int i = 0, o = 0; i < cells; ++i, o += 3)
+        {
+            const std::uint8_t gd = D.glyph[i], gw = W.glyph[i];
+            std::uint8_t g = gd;
+            const std::uint8_t* from = D.ink;
+            const std::uint8_t* to = W.ink;
+            if (gd != gw)
+            {
+                // a cell that differs turns when the mix passes its own level: the hottest cores first, the thin edges last
+                const double strength = fire[i] > 0.05 ? fire[i] : 0.45, level = 0.12 + 0.76 * (1 - strength);
+                if (m > level)
+                {
+                    g = gw;
+                    if (gd == 0) from = D.bg;
+                }
+                else if (gw == 0)
+                    to = W.bg;
+            }
+            out.glyph[i] = g;
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                out.ink[o + ch] = (std::uint8_t) (detail::rint((from[o + ch] + (to[o + ch] - from[o + ch]) * m) / 5) * 5);
+                const double b = D.bg[o + ch] + (W.bg[o + ch] - D.bg[o + ch]) * m, low = std::floor(b);
+                out.bg[o + ch] = (std::uint8_t) (b - low >= 0.5 ? low + 1 : low); // Math.round
+            }
+        }
+        return out;
+    }
+
+private:
+    Cabin wet, dry;
+    Grid out {};
 };
 
 // ---- audio: what env and hit should be ----
