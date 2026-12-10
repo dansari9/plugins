@@ -11,12 +11,28 @@
 // in -> pre high-pass -> pre-emphasis -> drive gain -> 8x up (Kaiser FIR) -> asymmetric tanh / hard-clip blend with
 // first-order antiderivative anti-aliasing -> 8x down -> DC block -> de-emphasis -> tone tilt -> tone low-pass
 // -> loudness match (output RMS follows input RMS) -> output gain.
+//
+// 0.2.0 adds three parameters after the first three (their indexes and behaviour are untouched; at feedback 0, fuel 0,
+// mix 100 the output is bit for bit 0.1.0's):
+//   fuel      fattens, before the loudness match: lows let into the clipper, a second heavier clipper beside the first,
+//             a sustain compressor on what comes out.
+//   feedback  a feedbacker beside the distortion: an octave shaper and a resonator that follows the note's pitch, held
+//             at the level of what was just played, swelling in slowly while a note sounds.
+//   mix       the input, as late as the engine's output, against all of the above.
 namespace arsonist
 {
 inline constexpr int oversampling = 8, taps = 32, latency = taps; // FIR taps per phase; the engine's delay in samples
 inline constexpr int firSize = oversampling * taps + 1, ringSize = 512, histSize = 64, tick = 16;
 inline constexpr double bias = 0.2, eps = 1e-6, powerFloor = 1e-8, tiny = 1e-30, pi = 3.141592653589793, ln2 = 0.6931471805599453;
 inline constexpr double tanhBias = 0.197375320224904; // tanh(bias)
+// fuel
+inline constexpr double fuelHp = 0.7, fuelShelfHz = 200, fuelShelfDb = 9, fuelPre = 0.6, fuelDeDb = 4, fatGain = 4, fatMixMax = 0.5;
+inline constexpr double bodyHz = 160, bodyMix = 0.7, compSlope = 0.25, compMin = 1.0 / 64, compMax = 64;
+// feedback
+inline constexpr double fbHpHz = 70, fbLpHz = 700, fbFund = 0.25, fbQ = 10, fbMinHz = 55, fbMaxHz = 1100, fbLoHz = 110, fbHiHz = 2200;
+inline constexpr double fbTrack = 0.3, fbSchmitt = 0.3, fbFloor = 0.05, fbLimit = 0.7, fbLevel = 1, fbRoom = 0.5, fbGate = 0.05, fbGateAbs = 3e-4, fbDuckS = 0.3, fbFull = 0.7;
+// mix
+inline constexpr double mixK = 0.3;
 
 inline double bessel0(double x)
 {
@@ -41,31 +57,33 @@ inline double clipInt(double x)
 inline double hard(double x) { return x > 1 ? 1 : x < -1 ? -1 : x; }
 inline double db(double v) { return std::pow(10.0, v / 20); }
 inline double flush(double v) { return std::abs(v) < tiny ? 0 : v; }
+inline bool exactly(double a, double b) { return ! (a < b) && ! (a > b); } // a == b, meant: the ends of a parameter are reached, and switch a stage off
 
 // What the editor's picture reads, written by the audio thread with relaxed stores: the input's level (linear RMS over
 // 30 ms), the same against its recent top (0..1), onsets (0..1: 1 at a hit, falling away over 90 ms; the largest of the
-// block just played, so a long block cannot hide one) and the output's peak since the editor last took it (exchange it with 0).
+// block just played, so a long block cannot hide one), the output's peak since the editor last took it (exchange it with 0)
+// and how far the feedback tone has come in (0..1).
 struct Feed
 {
-    std::atomic<float> env { 0 }, energy { 0 }, hit { 0 }, peak { 0 };
+    std::atomic<float> env { 0 }, energy { 0 }, hit { 0 }, peak { 0 }, swell { 0 };
 };
 
 class Engine
 {
 public:
-    double p[3] { 25, 50, 0 }; // drive %, tone %, output dB: what the engine moves toward
-    struct { double env = 0, energy = 0, hit = 0, peak = 0, flare = 0; } feed; // peak and flare: the largest output sample and hit since the reader last zeroed them
+    double p[6] { 25, 50, 0, 0, 0, 100 }; // drive %, tone %, output dB, feedback %, fuel %, mix %: what the engine moves toward
+    struct { double env = 0, energy = 0, hit = 0, peak = 0, flare = 0, swell = 0; } feed; // peak and flare: the largest output sample and hit since the reader last zeroed them; swell: how far the feedback tone has come in, 0..1
 
     explicit Engine(double sampleRate = 48000)
     {
         // The one low-pass both resamplers use: Kaiser-windowed sinc at the base rate's Nyquist, unity gain at DC.
-        const double m = (firSize - 1) / 2.0, beta = 8.5, fc = 0.5 / oversampling, i0 = bessel0(beta);
+        const double m = (firSize - 1) / 2.0, beta = 8.5, cut = 0.5 / oversampling, i0 = bessel0(beta);
         double sum = 0;
         for (int k = 0; k < firSize; ++k)
         {
             const double at = k - m, r = at / m;
             const double w = bessel0(beta * std::sqrt(std::max(0.0, 1 - r * r))) / i0;
-            const double s = 2 * k == firSize - 1 ? 2 * fc : std::sin(2 * pi * fc * at) / (pi * at);
+            const double s = 2 * k == firSize - 1 ? 2 * cut : std::sin(2 * pi * cut * at) / (pi * at);
             h[(size_t) k] = s * w, sum += h[(size_t) k];
         }
         for (auto& v : h)
@@ -86,6 +104,16 @@ public:
         hitDecay = std::exp(-tick / (0.09 * sampleRate));
         refDecay = std::exp(-tick / (4 * sampleRate));
         dcG = pole(12);
+        kComp = 1 - std::exp(-1 / (0.01 * sampleRate)); // fuel's compressor: the fast level
+        kTone = 1 - std::exp(-1 / (0.03 * sampleRate)); // feedback: the tone's own level
+        kGlide = 1 - std::exp(-tick / (0.04 * sampleRate)); // the resonator's pitch
+        kDown = 1 - std::exp(-tick / (0.25 * sampleRate)); // the swell's fall
+        holdDecay = std::exp(-tick / (4 * sampleRate));
+        fbHpG = pole(fbHpHz);
+        {
+            const double g = std::tan(pi * std::min(fbLpHz, 0.45 * sampleRate) / sampleRate), k = 1.4142135623730951;
+            z1 = 1 / (1 + g * (g + k)), z2 = g * z1, z3 = g * z2;
+        }
         reset();
     }
     void reset()
@@ -96,6 +124,9 @@ public:
         pos = 0, dpos = 0, ppos = 0, clock = 0, first = true;
         pIn = 0, pWet = 0, agc = 1;
         pFast = 0, pSlow = 0, pEnv = 0, ref = 0, hit = 0;
+        dryAt = 0, pFat = 0, pFatSlow = 0;
+        fbHp = 0, zi1 = 0, zi2 = 0, ri1 = 0, ri2 = 0, pZ = 0, pTone = 0, pUnit = 0;
+        armed = false, since = 0, fEst = 220, fc = 440, hold = 0, swell = 0, toneT = 0, tone = 0, roomT = 1, room = 1;
         feed = {};
     }
     // input, output: 1 or 2 channels of n samples; output may be the input. T: float or double.
@@ -103,7 +134,7 @@ public:
     void process(const T* const* input, T* const* output, int channels, int n)
     {
         const int nch = std::min(2, channels);
-        double wet[2] {};
+        double wet[2] {}, late[2] {};
         for (int i = 0; i < n; ++i)
         {
             if (clock == 0)
@@ -111,9 +142,13 @@ public:
             clock = (clock + 1) % tick;
             gain += kGain * (gainT - gain), blend += kGain * (blendT - blend);
             trim += kGain * (trimT - trim), out += kGain * (outT - out);
+            fuel += kGain * (fuelT - fuel), gDry += kGain * (dryT - gDry), gWet += kGain * (wetT - gWet);
+            tone += kGain * (toneT - tone), room += kGain * (roomT - room);
+            const bool fat = fuel > 0;
+            const double fatMix = fatMixMax * fuel, shelf = shelfA;
             const double m = blend, fb = (1 - m) * tanhBias + m * bias;
             const double small = gain * ((1 - m) * (1 - tanhBias * tanhBias) + m); // the chain's gain for a signal too small to bend
-            double pin = 0, pwet = 0;
+            double pin = 0, pwet = 0, mono = 0;
             for (int q = 0; q < nch; ++q)
             {
                 auto& c = ch[q];
@@ -121,8 +156,14 @@ public:
                 if (!(x >= -64 && x <= 64))
                     x = x > 64 ? 64 : x < -64 ? -64 : 0; // NaN -> 0, absurd -> +-64
                 pin += x * x;
+                late[q] = c.dry[(size_t) dryAt], c.dry[(size_t) dryAt] = x, mono += late[q]; // the input, as late as the output will be
                 double v = (x - c.hp) * hpG, lp = v + c.hp;
                 c.hp = lp + v, x -= lp;
+                if (fat) // fuel: the lows, into the fire
+                {
+                    v = (x - c.fl) * shelfG, lp = v + c.fl;
+                    c.fl = lp + v, x += shelf * lp;
+                }
                 v = (x - c.pe) * peG, lp = v + c.pe;
                 c.pe = lp + v, x += (peA - 1) * (x - lp);
                 c.hist[(size_t) pos] = x * gain;
@@ -141,6 +182,17 @@ public:
                         y = (1 - m) * std::tanh(mid) + m * hard(mid);
                     }
                     c.u0 = u, c.l0 = l1, c.c0 = c1;
+                    if (fat) // fuel: a second clipper beside the first, 12 dB hotter and even-handed
+                    {
+                        const double w = fatGain * (u - bias), l2 = lncosh(w);
+                        if (! c.fat)
+                            c.u2 = w, c.l2 = l2, c.fat = true;
+                        const double dw = w - c.u2;
+                        y += fatMix * (std::abs(dw) > eps ? (l2 - c.l2) / dw : std::tanh(0.5 * (w + c.u2)));
+                        c.u2 = w, c.l2 = l2;
+                    }
+                    else
+                        c.fat = false;
                     c.down[(size_t) ((dpos + ph) & (ringSize - 1))] = y - fb;
                 }
                 double acc = 0;
@@ -154,24 +206,79 @@ public:
                 c.de = lp + v, y += (deA - 1) * (y - lp);
                 v = (y - c.tilt) * tiltG, lp = v + c.tilt;
                 c.tilt = lp + v, y += (tiltA - 1) * (y - lp);
-                const double v3 = y - c.ic2, v1 = a1 * c.ic1 + a2 * v3, v2 = c.ic2 + a2 * c.ic1 + a3 * v3;
+                const double v3 = y - c.ic2, v1 = a1 * c.ic1 + a2 * v3;
+                double v2 = c.ic2 + a2 * c.ic1 + a3 * v3;
                 c.ic1 = 2 * v1 - c.ic1, c.ic2 = 2 * v2 - c.ic2;
+                if (fat) // fuel: the input's own lows under it all, at the level the match will give the rest
+                {
+                    v = (late[q] - c.b1) * bodyG, lp = v + c.b1;
+                    c.b1 = lp + v;
+                    v = (lp - c.b2) * bodyG, lp = v + c.b2;
+                    c.b2 = lp + v;
+                    v2 += fuel * bodyMix * lp / agc;
+                }
                 wet[q] = v2, pwet += v2 * v2;
             }
             pin /= nch, pwet /= nch;
+            dryAt = (dryAt + 1) % latency;
+            if (fat)
+            {
+                // fuel: what is louder than the last 300 ms comes down, what is quieter comes up (both channels alike), before the match
+                pFat += kComp * (pwet + tiny - pFat), pFatSlow += kRms * (pwet + tiny - pFatSlow);
+                const double ratio = std::min(compMax, std::max(compMin, (pFat + powerFloor) / (pFatSlow + powerFloor)));
+                const double squeeze = std::pow(ratio, -compSlope * fuel);
+                for (int q = 0; q < nch; ++q)
+                    wet[q] *= squeeze;
+                pwet *= squeeze * squeeze;
+            }
             pos = (pos + 1) & (histSize - 1), dpos = (dpos + oversampling) & (ringSize - 1);
             // Loudness match: the output's 300 ms RMS is held to the input's (as it was `latency` samples ago), less a
             // trim that grows with drive. Out of silence the gain is the one a small signal needs, so nothing starts loud;
             // it rises in half a millisecond and falls in three.
-            const double late = power[(size_t) ppos];
+            const double was = power[(size_t) ppos];
             power[(size_t) ppos] = pin, ppos = (ppos + 1) % latency;
-            pIn += kRms * (late + tiny - pIn), pWet += kRms * (pwet + tiny - pWet);
+            pIn += kRms * (was + tiny - pIn), pWet += kRms * (pwet + tiny - pWet);
             const double want = std::min(4.0, std::max(0.001, std::sqrt((pIn + powerFloor) / (pWet + powerFloor * small * small))));
             agc += (want > agc ? kRise : kAgc) * (want - agc);
-            const double g = agc * trim * out;
+            const double g = agc * trim * out * room;
+            double sing = 0;
+            if (fbOn)
+            {
+                // feedback: the late input, band-limited; its pitch from its zero crossings; rectified for the octave; a
+                // resonator there; brought to one level whatever the note is doing; limited; then as loud as the swell
+                // and the held level say
+                double s = mono / nch;
+                double v = (s - fbHp) * fbHpG, lp = v + fbHp;
+                fbHp = lp + v, s -= lp;
+                double v3 = s - zi2, v1 = z1 * zi1 + z2 * v3, v2 = zi2 + z2 * zi1 + z3 * v3;
+                zi1 = 2 * v1 - zi1, zi2 = 2 * v2 - zi2;
+                const double z = v2;
+                pZ += kTone * (z * z + tiny - pZ);
+                const double th = fbSchmitt * std::sqrt(pZ);
+                ++since;
+                if (z < -th)
+                    armed = true;
+                else if (armed && z > th)
+                {
+                    armed = false;
+                    const double hz = fs / since;
+                    since = 0;
+                    if (hz >= fbMinHz && hz <= fbMaxHz)
+                        fEst += fbTrack * (hz - fEst);
+                }
+                const double sh = std::abs(z) + fbFund * z;
+                v3 = sh - ri2, v1 = r1 * ri1 + r2 * v3, v2 = ri2 + r2 * ri1 + r3 * v3;
+                ri1 = 2 * v1 - ri1, ri2 = 2 * v2 - ri2;
+                const double bp = v1 / fbQ;
+                pTone += kTone * (bp * bp + tiny - pTone);
+                const double unit = std::tanh(fbLimit * bp / (std::sqrt(pTone) + fbFloor * std::sqrt(hold) + 1e-9)) / fbLimit;
+                pUnit += kTone * (unit * unit + tiny - pUnit);
+                sing = unit * tone * trim * out;
+            }
+            const double gw = gWet, gd = gDry * out;
             for (int q = 0; q < nch; ++q)
             {
-                const double y = wet[q] * g;
+                const double y = (wet[q] * g + sing) * gw + late[q] * gd;
                 output[q][i] = (T) y;
                 feed.peak = std::max(feed.peak, std::abs(y));
             }
@@ -186,6 +293,9 @@ private:
         std::array<double, ringSize> down {};
         double hp = 0, pe = 0, dc = 0, de = 0, tilt = 0, ic1 = 0, ic2 = 0;
         double u0 = bias, l0 = lncosh(bias), c0 = clipInt(bias);
+        std::array<double, latency> dry {};
+        double fl = 0, b1 = 0, b2 = 0, u2 = 0, l2 = lncosh(0);
+        bool fat = false;
     };
     double pole(double hz) const
     {
@@ -196,25 +306,51 @@ private:
     void control()
     {
         const double dT = std::min(1.0, std::max(0.0, p[0] / 100)), tT = std::min(1.0, std::max(0.0, p[1] / 100)), oT = std::min(12.0, std::max(-24.0, p[2]));
+        const double bT = std::min(1.0, std::max(0.0, p[3] / 100)), fT = std::min(1.0, std::max(0.0, p[4] / 100)), mT = std::min(1.0, std::max(0.0, p[5] / 100));
         if (first)
-            d = dT, t = tT, o = oT;
+            d = dT, t = tT, o = oT, b = bT, f = fT, mx = mT;
         else
+        {
             d += kParam * (dT - d), t += kParam * (tT - t), o += kParam * (oT - o);
+            b += kParam * (bT - b), f += kParam * (fT - f), mx += kParam * (mT - mx);
+            // the ends are reached, not only approached: the neutral values switch their stages off
+            if (std::abs(bT - b) < 1e-5)
+                b = bT;
+            if (std::abs(fT - f) < 1e-5)
+                f = fT;
+            if (std::abs(mT - mx) < 1e-5)
+                mx = mT;
+        }
         gainT = db(3 + 39 * std::pow(d, 1.3));
         blendT = 0.5 * d * d;
         trimT = db(-2 * d);
         outT = db(o);
-        hpG = pole(20 + 90 * d);
-        peG = pole(700), peA = db(5 * d), deA = db(-3.5 * d);
+        hpG = pole(20 + 90 * d * (1 - fuelHp * f));
+        peG = pole(700), peA = db(5 * d * (1 - fuelPre * f)), deA = db(-3.5 * d - fuelDeDb * f);
         tiltG = pole(1500), tiltA = db(10 * (t - 0.5));
-        double fc = t < 0.5 ? 1400 * std::pow(9000.0 / 1400, 2 * t) : 9000 * std::pow(20000.0 / 9000, 2 * t - 1);
-        fc = std::min({ 20000.0, 0.45 * fs, fc * std::pow(2.0, 0.8 * (1 - d)) });
-        const double g = std::tan(pi * fc / fs), k = 1.4142135623730951;
+        double lpHz = t < 0.5 ? 1400 * std::pow(9000.0 / 1400, 2 * t) : 9000 * std::pow(20000.0 / 9000, 2 * t - 1);
+        lpHz = std::min({ 20000.0, 0.45 * fs, lpHz * std::pow(2.0, 0.8 * (1 - d)) });
+        const double g = std::tan(pi * lpHz / fs), k = 1.4142135623730951;
         a1 = 1 / (1 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        fuelT = f, shelfG = pole(fuelShelfHz), shelfA = db(fuelShelfDb * f) - 1, bodyG = pole(bodyHz);
+        dryT = (1 - mx) * (1 + mixK * mx), wetT = mx * (1 + mixK * (1 - mx));
         if (first)
+        {
             gain = gainT, blend = blendT, trim = trimT, out = outT, first = false, agc = 1 / (gain * ((1 - blend) * (1 - tanhBias * tanhBias) + blend));
+            fuel = fuelT, gDry = dryT, gWet = wetT;
+        }
+        if (exactly(fuelT, 0) && fuel < 1e-7)
+            fuel = 0;
+        if (exactly(dryT, 0) && gDry < 1e-9)
+            gDry = 0;
+        if (exactly(wetT, 1) && 1 - gWet < 1e-9)
+            gWet = 1;
+        pFat = flush(pFat), pFatSlow = flush(pFatSlow);
         for (auto& c : ch)
+        {
             c.hp = flush(c.hp), c.pe = flush(c.pe), c.dc = flush(c.dc), c.de = flush(c.de), c.tilt = flush(c.tilt), c.ic1 = flush(c.ic1), c.ic2 = flush(c.ic2);
+            c.fl = flush(c.fl), c.b1 = flush(c.b1), c.b2 = flush(c.b2);
+        }
         // The picture's feed, from the input: level, level against its recent top, onsets.
         const double env = std::sqrt(pEnv);
         ref = std::max({ env, ref * refDecay, 1e-3 });
@@ -222,6 +358,32 @@ private:
         const double on = pFast > 1e-6 ? std::min(1.0, std::max(0.0, (rise - 3) / 6)) : 0;
         hit = std::max(on, hit * hitDecay);
         feed.env = env, feed.energy = std::min(1.0, env / ref), feed.hit = hit, feed.flare = std::max(feed.flare, hit);
+        // feedback: the level it holds (the input's 300 ms level, slow to fall), the swell (in while something sounds, each
+        // onset knocks it back, out when the input is gone) and where the resonator sits (an octave over the tracked pitch)
+        fbOn = b > 0 || tone > 1e-9;
+        if (fbOn)
+        {
+            hold = std::max(pIn, hold * holdDecay);
+            const double level = std::sqrt(hold);
+            const bool open = env > std::max(fbGate * level, fbGateAbs);
+            swell += open ? (1 - std::exp(-tick / ((0.9 - 0.55 * b) * fs))) * (1 - swell) : -kDown * swell;
+            swell *= std::exp(-on * tick / (fbDuckS * fs));
+            if (swell < 1e-6)
+                swell = 0;
+            // as the tone comes in, everything makes room for it: a held note keeps its loudness, and the tone is what stays
+            const double share = b * fbLevel * swell;
+            roomT = 1 / std::sqrt(1 + fbRoom * share * share), toneT = share * level * roomT;
+            if (exactly(toneT, 0) && tone < 1e-9)
+                tone = 0, room = 1;
+            fc += kGlide * (std::min(fbHiHz, std::max(fbLoHz, 2 * fEst)) - fc);
+            const double rg = std::tan(pi * std::min(fc, 0.45 * fs) / fs), rk = 1 / fbQ;
+            r1 = 1 / (1 + rg * (rg + rk)), r2 = rg * r1, r3 = rg * r2;
+            fbHp = flush(fbHp), zi1 = flush(zi1), zi2 = flush(zi2), ri1 = flush(ri1), ri2 = flush(ri2);
+            pZ = flush(pZ), pTone = flush(pTone), pUnit = flush(pUnit);
+            feed.swell = std::min(1.0, swell * std::sqrt(pUnit) / fbFull);
+        }
+        else
+            swell = 0, hold = 0, toneT = 0, tone = 0, roomT = 1, room = 1, feed.swell = 0;
     }
 
     std::array<double, firSize> h {};
@@ -231,7 +393,12 @@ private:
     double d = 0, t = 0, o = 0, gainT = 1, blendT = 0, trimT = 1, outT = 1, gain = 1, blend = 0, trim = 1, out = 1;
     double hpG = 0, peG = 0, peA = 1, deA = 1, tiltG = 0, tiltA = 1, a1 = 0, a2 = 0, a3 = 0;
     double pIn = 0, pWet = 0, agc = 1, pFast = 0, pSlow = 0, pEnv = 0, ref = 0, hit = 0;
-    int pos = 0, dpos = 0, ppos = 0, clock = 0;
-    bool first = true;
+    // 0.2.0
+    double kComp = 0, kTone = 0, kGlide = 0, kDown = 0, holdDecay = 0, fbHpG = 0, z1 = 0, z2 = 0, z3 = 0, r1 = 0, r2 = 0, r3 = 0;
+    double b = 0, f = 0, mx = 1, fuelT = 0, fuel = 0, dryT = 0, gDry = 0, wetT = 1, gWet = 1, shelfG = 0, shelfA = 0, bodyG = 0;
+    double pFat = 0, pFatSlow = 0, fbHp = 0, zi1 = 0, zi2 = 0, ri1 = 0, ri2 = 0, pZ = 0, pTone = 0, pUnit = 0;
+    double fEst = 220, fc = 440, hold = 0, swell = 0, toneT = 0, tone = 0, roomT = 1, room = 1;
+    int pos = 0, dpos = 0, ppos = 0, clock = 0, dryAt = 0, since = 0;
+    bool first = true, armed = false, fbOn = false;
 };
 } // namespace arsonist

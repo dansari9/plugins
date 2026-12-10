@@ -2,10 +2,12 @@
 //   ArsonistTests --write-vectors            rewrite Tests/vectors.json from this build's engine (then copy it to the
 //                                             site's tools/arsonist/vectors.json: its engine is held to the same file)
 //   ArsonistTests --render in.f32 out.f32 drive tone output [rate]   stereo interleaved float32, 128-sample blocks
-//   ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu]]]   the editor as a PNG, its picture
-//                                             held at that state (the parity shots against the site)
+//   ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu|- [feedback fuel mix [swell]]]]]
+//                                             the editor as a PNG, its picture held at that state (the parity shots
+//                                             against the site); swell absent or negative: the column's own swell
 #include "Arsonist.h"
 #include "ArsonistEditor.h"
+#include "legacy/Engine-0.1.0.h" // 0.1.0's engine as released (namespace arsonist010): 0.2.0 at its neutral values must equal it bit for bit
 #include "PresetMenu.h"
 #include <algorithm>
 #include <cstdint>
@@ -128,6 +130,134 @@ static void testVectors()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// 0.2.0: feedback, fuel, mix. Tests/vectors-v3/vectors-v3.json is written by the site's engine
+// (site/tools/arsonist/vectors-v3.mjs, which also documents the input); this engine must give the same samples.
+static std::vector<double> v3Input(double rate, double scale, int channel, int length)
+{
+    std::vector<double> x((size_t) length);
+    uint32_t s = (uint32_t) (channel + 1);
+    const double f = channel == 0 ? 220 : 330;
+    for (int i = 0; i < length; ++i)
+    {
+        s = s * 1664525u + 1013904223u;
+        const double noise = s / 4294967296.0 * 2 - 1;
+        x[(size_t) i] = scale * (0.1 * noise + (i >= 2000 && i < 20000 ? 0.5 * std::sin(6.283185307179586 * f * i / rate) : 0.0));
+    }
+    return x;
+}
+struct RenderedV3
+{
+    std::vector<double> out[2];
+    double feed[5];
+};
+static RenderedV3 renderV3(double rate, int channels, double scale, const double* from, const double* to, int length, int block)
+{
+    arsonist::Engine e(rate);
+    RenderedV3 r;
+    r.out[0] = v3Input(rate, scale, 0, length), r.out[1] = v3Input(rate, scale, 1, length);
+    for (int at = 0; at < length; at += block)
+    {
+        const double* p = at < length / 2 ? from : to;
+        std::copy(p, p + 6, e.p);
+        double* io[2] { r.out[0].data() + at, r.out[1].data() + at };
+        e.process<double>(io, io, channels, std::min(block, length - at));
+    }
+    r.feed[0] = e.feed.env, r.feed[1] = e.feed.energy, r.feed[2] = e.feed.hit, r.feed[3] = e.feed.peak, r.feed[4] = e.feed.swell;
+    return r;
+}
+static void testVectorsV3()
+{
+    const auto json = juce::JSON::parse(juce::File(ARSONIST_TESTS_DIR).getChildFile("vectors-v3/vectors-v3.json"));
+    const auto* list = json["cases"].getArray();
+    const int length = (int) json["length"], stride = (int) json["stride"], block = (int) json["block"];
+    const auto* names = json["ids"].getArray();
+    check(list != nullptr && list->size() == 10 && length == 24000 && stride == 11 && block == 256, "vectors-v3.json is the site's (ten cases)");
+    bool sameIds = names != nullptr && names->size() == arsonist::numParams;
+    for (int k = 0; sameIds && k < arsonist::numParams; ++k)
+        sameIds = names->getReference(k).toString() == arsonist::ids[k];
+    check(sameIds, "the site's parameter ids, in its order, are the plug-in's");
+    if (list == nullptr || length <= 0 || stride <= 0 || block <= 0)
+        return;
+    double worst = 0, worstFeed = 0;
+    bool swelled = false;
+    for (int k = 0; k < list->size(); ++k)
+    {
+        const auto& c = list->getReference(k);
+        double from[6], to[6];
+        for (int i = 0; i < 6; ++i)
+            from[i] = (double) c["from"][i], to[i] = (double) c["to"][i];
+        const int channels = (int) c["channels"];
+        const auto r = renderV3((double) c["rate"], channels, (double) c["scale"], from, to, length, block);
+        bool finite = true;
+        double caseWorst = 0;
+        for (int q = 0; q < channels; ++q)
+        {
+            const auto* v = c["out"][q].getArray();
+            check(v != nullptr && v->size() == (length + stride - 1) / stride, "v3 vector " + juce::String(k) + " has every sample");
+            for (int i = 0; v != nullptr && i < v->size(); ++i)
+                caseWorst = std::max(caseWorst, std::abs((double) v->getReference(i) - r.out[q][(size_t) (i * stride)]));
+            for (double y : r.out[q])
+                finite = finite && std::isfinite(y);
+        }
+        for (int i = 0; i < 5; ++i)
+            worstFeed = std::max(worstFeed, std::abs((double) c["feed"][i] - r.feed[i]));
+        swelled = swelled || r.feed[4] > 0.05;
+        check(finite && caseWorst < 1e-5, "v3 vector " + juce::String(k) + " within 1e-5 of the site's engine (" + juce::String(caseWorst, 12) + ")");
+        worst = std::max(worst, caseWorst);
+        // whatever the block size (the parameters hold in these cases, so nothing lands on a block's edge)
+        bool holds = true;
+        for (int i = 0; i < 6; ++i)
+            holds = holds && from[i] == to[i];
+        if (holds)
+            for (int other : { 1, 100, 24000 })
+            {
+                if (other == 1 && k != 4)
+                    continue; // sample by sample once (the mono case, everything on) is enough
+                const auto b = renderV3((double) c["rate"], channels, (double) c["scale"], from, to, length, other);
+                check(b.out[0] == r.out[0] && (channels == 1 || b.out[1] == r.out[1]), "v3 vector " + juce::String(k) + " is bit-identical in blocks of " + juce::String(other));
+            }
+    }
+    std::cout << "vectors-v3: worst difference " << worst << ", feed " << worstFeed << std::endl;
+    check(worst < 1e-5 && worstFeed < 1e-5, "the engine reproduces the site's 0.2.0 vectors and feed within 1e-5");
+    check(swelled, "and a feedback case reports its swell");
+}
+
+// At feedback 0, fuel 0, mix 100 the engine is 0.1.0's, bit for bit: every rate, mono and stereo, the first three moving.
+static void testNeutral()
+{
+    long differ = 0, total = 0;
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+        for (int channels : { 1, 2 })
+        {
+            arsonist::Engine now(rate);
+            arsonist010::Engine then(rate);
+            const int n = 30000, block = 200;
+            std::vector<double> x[2], y[2];
+            uint32_t s = 7;
+            for (int q = 0; q < 2; ++q)
+            {
+                x[q].resize((size_t) n);
+                for (int i = 0; i < n; ++i)
+                    s = s * 1664525u + 1013904223u, x[q][(size_t) i] = 0.3 * (s / 4294967296.0 * 2 - 1) + 0.4 * std::sin(0.03 * i * (q + 1));
+                y[q] = x[q];
+            }
+            for (int at = 0; at < n; at += block)
+            {
+                now.p[0] = then.p[0] = 100.0 * at / n, now.p[1] = then.p[1] = 100 - 100.0 * at / n, now.p[2] = then.p[2] = -24 + 36.0 * at / n;
+                double* a[2] { x[0].data() + at, x[1].data() + at };
+                double* b[2] { y[0].data() + at, y[1].data() + at };
+                now.process<double>(a, a, channels, block), then.process<double>(b, b, channels, block);
+            }
+            for (int q = 0; q < channels; ++q)
+                for (int i = 0; i < n; ++i)
+                    ++total, differ += std::memcmp(&x[q][(size_t) i], &y[q][(size_t) i], sizeof(double)) != 0;
+            check(now.feed.swell == 0 && now.feed.env == then.feed.env && now.feed.hit == then.feed.hit, "and the same feed, no swell (" + juce::String(rate) + ", " + juce::String(channels) + " ch)");
+        }
+    std::cout << "neutral: " << differ << " of " << total << " samples differ from 0.1.0's engine" << std::endl;
+    check(differ == 0 && total == 270000, "feedback 0, fuel 0, mix 100: bit for bit 0.1.0's output");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 static std::vector<double> pink(int n, double level, uint32_t seed)
 {
     std::vector<double> a((size_t) n);
@@ -164,6 +294,168 @@ static std::vector<double> run(std::vector<double> x, double drive, double tone,
         e.process<double>(io, io, 1, std::min(block, (int) x.size() - at));
     }
     return x;
+}
+
+static std::vector<double> runSix(std::vector<double> x, const double* six, double rate = 48000, int block = 512)
+{
+    arsonist::Engine e(rate);
+    std::copy(six, six + 6, e.p);
+    for (int at = 0; at < (int) x.size(); at += block)
+    {
+        double* io[1] { x.data() + at };
+        e.process<double>(io, io, 1, std::min(block, (int) x.size() - at));
+    }
+    return x;
+}
+
+// 0.2.0's three: mix 0 is the input; nothing they do moves the level far; nothing runs away, rings on or misbehaves.
+static void testFeedbackFuelMix()
+{
+    // mix 0: the input, late by the latency, times output (exactly), whatever the others are
+    {
+        const auto x = pink(24000, 0.2, 21);
+        const double six[6] { 80, 30, -6, 100, 100, 0 };
+        const auto y = runSix(x, six);
+        const double gain = std::pow(10.0, -6 / 20.0);
+        double worst = 0;
+        for (int i = 4800; i < 24000; ++i)
+            worst = std::max(worst, std::abs(y[(size_t) i] - gain * x[(size_t) (i - arsonist::latency)]));
+        check(worst < 1e-12, "mix 0 is the input, " + juce::String(arsonist::latency) + " samples late, times output (" + juce::String(worst, 15) + ")");
+        const double dry[6] { 80, 30, 0, 0, 0, 0 };
+        const auto z = runSix(x, dry);
+        bool exact = true;
+        for (int i = arsonist::latency; i < 24000; ++i)
+            exact = exact && z[(size_t) i] == x[(size_t) (i - arsonist::latency)];
+        check(exact, "and at 0 dB it is the input exactly");
+    }
+    // level: against the same drive at the neutral values, pink noise at two levels
+    for (double level : { -12.0, -24.0 })
+    {
+        const auto x = pink(48000 * 4, std::pow(10, level / 20), 3);
+        for (double drive : { 0.0, 50.0, 100.0 })
+        {
+            const double neutral[6] { drive, 50, 0, 0, 0, 100 };
+            const double base = dB(rms(runSix(x, neutral), 48000));
+            const double sets[][6] { { drive, 50, 0, 100, 0, 100 }, { drive, 50, 0, 0, 100, 100 }, { drive, 50, 0, 0, 0, 50 }, { drive, 50, 0, 0, 0, 0 }, { drive, 50, 0, 100, 100, 100 }, { drive, 50, 0, 100, 100, 50 } };
+            const char* what[] { "feedback 100", "fuel 100", "mix 50", "mix 0", "feedback and fuel 100", "all, mix 50" };
+            for (int k = 0; k < 6; ++k)
+            {
+                const auto y = runSix(x, sets[k]);
+                const double change = dB(rms(y, 48000)) - base;
+                double peak = 0;
+                for (double v : y)
+                    peak = std::max(peak, std::abs(v));
+                check(std::abs(change) < 3 && dB(peak) < level + 16, juce::String(what[k]) + " at drive " + juce::String(drive) + ", pink " + juce::String(level) + " dBFS: level moves by " + juce::String(change, 2) + " dB against the neutral setting");
+            }
+        }
+    }
+    // no runaway: a held note at everything 100 for 20 s keeps its level; cut to silence, it is gone (exact zeros)
+    {
+        const int fs = 48000, n = fs * 24;
+        std::vector<double> x((size_t) n, 0.0);
+        for (int i = 0; i < fs * 20; ++i)
+            x[(size_t) i] = 0.25 * std::sin(twoPi * 220 * i / fs);
+        const double six[6] { 100, 50, 0, 100, 100, 100 };
+        const auto y = runSix(x, six);
+        const auto level = [&](int from, int to) {
+            double sum = 0;
+            for (int i = from; i < to; ++i)
+                sum += y[(size_t) i] * y[(size_t) i];
+            return dB(std::sqrt(sum / (to - from)));
+        };
+        const double early = level(fs * 2, fs * 3), late = level(fs * 19, fs * 20);
+        double peak = 0;
+        bool finite = true;
+        for (double v : y)
+            finite = finite && std::isfinite(v), peak = std::max(peak, std::abs(v));
+        check(finite && std::abs(late - early) < 1 && dB(peak) < 0, "a note held 20 s at everything 100 holds its level (" + juce::String(early, 1) + " -> " + juce::String(late, 1) + " dBFS, peak " + juce::String(dB(peak), 1) + ")");
+        bool gone = true;
+        for (int i = fs * 23; i < n; ++i)
+            gone = gone && y[(size_t) i] == 0;
+        check(level(fs * 21, fs * 22) < -60 && gone, "and after it stops the tone dies: exact silence three seconds on");
+    }
+    // the tone: an octave over the note, and it swells in (the feed says so)
+    {
+        const int fs = 48000, n = fs * 4;
+        std::vector<double> x((size_t) n);
+        for (int i = 0; i < n; ++i)
+            x[(size_t) i] = 0.3 * std::sin(twoPi * 110 * i / fs) * std::exp(-i / (1.5 * fs));
+        arsonist::Engine with(fs), without(fs);
+        with.p[0] = without.p[0] = 30, with.p[3] = 100;
+        auto a = x, b = x;
+        double* pa[1] { a.data() };
+        double* pb[1] { b.data() };
+        with.process<double>(pa, pa, 1, n), without.process<double>(pb, pb, 1, n);
+        const auto tone = [&](const std::vector<double>& y, double hz) { // one bin over the last second
+            double re = 0, im = 0;
+            for (int i = n - fs; i < n; ++i)
+                re += y[(size_t) i] * std::cos(twoPi * hz * i / fs), im += y[(size_t) i] * std::sin(twoPi * hz * i / fs);
+            return dB(std::hypot(re, im) / (fs / 2));
+        };
+        check(tone(a, 220) > tone(b, 220) + 10 && with.feed.swell > 0.3 && without.feed.swell == 0, "feedback adds the octave over a dying note (220 Hz: " + juce::String(tone(b, 220), 1) + " -> " + juce::String(tone(a, 220), 1) + " dB), swell " + juce::String(with.feed.swell, 2));
+    }
+    // fuel: more low end, less top, a flatter loop
+    {
+        const auto x = pink(48000 * 3, 0.1, 17);
+        const double lean[6] { 40, 50, 0, 0, 0, 100 }, fat[6] { 40, 50, 0, 0, 100, 100 };
+        const auto a = runSix(x, lean), b = runSix(x, fat);
+        const auto band = [](const std::vector<double>& y, double hz) { // one-pole low-pass, then RMS
+            double s = 0, sum = 0;
+            const double k = 1 - std::exp(-twoPi * hz / 48000);
+            for (size_t i = 48000; i < y.size(); ++i)
+                s += k * (y[i] - s), sum += s * s;
+            return dB(std::sqrt(sum / (double) (y.size() - 48000)));
+        };
+        check(band(b, 100) > band(a, 100) + 2 && std::abs(dB(rms(b, 48000)) - dB(rms(a, 48000))) < 1, "fuel puts weight under 100 Hz (" + juce::String(band(b, 100) - band(a, 100), 1) + " dB) at the same level");
+    }
+    // rubbish in with everything on; every rate; parameters jumping end to end
+    {
+        arsonist::Engine g(48000);
+        g.p[0] = 100, g.p[3] = 100, g.p[4] = 100, g.p[5] = 50;
+        std::vector<float> bad(4096);
+        for (size_t i = 0; i < bad.size(); ++i)
+            bad[i] = i % 97 == 3 ? std::numeric_limits<float>::quiet_NaN() : i % 89 == 5 ? std::numeric_limits<float>::infinity() : i % 83 == 7 ? -1e30f : (float) std::sin(0.05 * (double) i);
+        float* bp[1] { bad.data() };
+        g.process<float>(bp, bp, 1, (int) bad.size());
+        std::vector<float> then(8192, 0.1f);
+        float* tp[1] { then.data() };
+        g.process<float>(tp, tp, 1, (int) then.size());
+        bool ok = std::isfinite(g.feed.swell);
+        for (float v : bad)
+            ok = ok && std::isfinite(v) && std::abs(v) < 300;
+        for (float v : then)
+            ok = ok && std::isfinite(v) && std::abs(v) < 300;
+        check(ok, "NaN, infinity and 1e30 in with feedback, fuel and mix on: finite, bounded");
+    }
+    for (double rate : { 8000.0, 22050.0, 44100.0, 88200.0, 192000.0, 384000.0 })
+    {
+        const auto noise = pink((int) rate * 2, 0.1, 13);
+        const double six[6] { 100, 100, 0, 100, 100, 70 };
+        const auto heard = runSix(noise, six, rate);
+        bool fine = true;
+        for (double v : heard)
+            fine = fine && std::isfinite(v) && std::abs(v) < 2;
+        const double change = dB(rms(heard, (int) rate)) - dB(rms(noise, (int) rate));
+        check(fine && std::abs(change) < 3.5, "everything on at " + juce::String(rate) + " Hz is sane (level changes by " + juce::String(change, 2) + " dB)");
+    }
+    {
+        arsonist::Engine e(48000);
+        std::vector<double> x(48000);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = 0.3 * std::sin(twoPi * 50 * (double) i / 48000);
+        double worst = 0, last = 0;
+        for (int at = 0; at < 48000; at += 480)
+        {
+            const bool flip = (at / 480) % 20 >= 10;
+            e.p[0] = 60, e.p[3] = flip ? 100 : 0, e.p[4] = flip ? 100 : 0, e.p[5] = flip ? 0 : 100;
+            double* io[1] { x.data() + at };
+            e.process<double>(io, io, 1, 480);
+            for (int i = 0; i < 480; ++i)
+                worst = at > 4800 ? std::max(worst, std::abs(x[(size_t) (at + i)] - last)) : worst, last = x[(size_t) (at + i)];
+        }
+        std::cout << "smoothing (feedback, fuel, mix): largest sample-to-sample step " << worst << std::endl;
+        check(worst < 0.12, "feedback, fuel and mix jumping end to end never step the output");
+    }
 }
 
 static void testBlocks()
@@ -387,29 +679,50 @@ static void testProcessor()
             check(seen.insert(i).second && juce::isPositiveAndBelow(i, arsonist::numPresets), "each preset is in one group");
     check((int) seen.size() == arsonist::numPresets, "every preset is in a group");
     for (const auto& q : arsonist::presets)
-        check(q.v[0] >= 0 && q.v[0] <= 100 && q.v[1] >= 0 && q.v[1] <= 100 && q.v[2] >= -24 && q.v[2] <= 12 && juce::String(q.name) == juce::String(q.name).toLowerCase(), juce::String("preset ") + q.name);
+        check(q.v[0] >= 0 && q.v[0] <= 100 && q.v[1] >= 0 && q.v[1] <= 100 && q.v[2] >= -24 && q.v[2] <= 12 && q.v[3] >= 0 && q.v[3] <= 100 && q.v[4] >= 0 && q.v[4] <= 100 && q.v[5] >= 0 && q.v[5] <= 100
+                  && juce::String(q.name) == juce::String(q.name).toLowerCase(),
+              juce::String("preset ") + q.name);
+    // FROZEN: ids, their order, the first nine presets at their indexes with the three new values neutral
+    const char* frozen[] { "drive", "tone", "output", "feedback", "fuel", "mix" };
+    bool order = arsonist::numParams == 6 && p.getParameters().size() == 6;
+    for (int k = 0; order && k < 6; ++k)
+        order = juce::String(arsonist::ids[k]) == frozen[k] && dynamic_cast<juce::AudioProcessorParameterWithID*>(p.getParameters()[k])->paramID == frozen[k];
+    check(order, "the parameters are drive, tone, output, feedback, fuel, mix, in that order");
+    check(value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100, "feedback 0, fuel 0, mix 100 by default");
+    check(p.apvts.getParameter("feedback")->getText(0.7f, 16) == "70%" && p.apvts.getParameter("mix")->getText(1.0f, 16) == "100%" && p.apvts.getParameter("fuel")->getText(0.0f, 16) == "0%", "their texts");
+    const float old[9][3] { { 25, 50, 0 }, { 14, 36, 0 }, { 34, 62, 0 }, { 48, 52, 0 }, { 58, 72, 0 }, { 62, 28, 0 }, { 78, 58, 0 }, { 90, 38, 0 }, { 100, 55, 0 } };
+    bool kept = arsonist::numPresets == 12;
+    for (int k = 0; k < 9; ++k)
+        kept = kept && std::equal(old[k], old[k] + 3, arsonist::presets[k].v) && arsonist::presets[k].v[3] == 0 && arsonist::presets[k].v[4] == 0 && arsonist::presets[k].v[5] == 100;
+    check(kept && p.getProgramName(9) == "coal bed" && p.getProgramName(10) == "flue howl" && p.getProgramName(11) == "wildfire", "0.1.0's nine presets keep their indexes and their sound; three follow");
 
     // presets, A/B, state
     p.setCurrentProgram(7);
     check(value(p, "drive") == 90 && value(p, "tone") == 38 && p.getCurrentProgram() == 7 && p.presetName() == "backdraft", "a program loads its preset");
+    p.setCurrentProgram(arsonist::numPresets - 2);
     p.stepPreset(1), p.stepPreset(1);
     check(p.getCurrentProgram() == 0, "the arrows wrap");
     p.stepPreset(-1);
-    check(p.getCurrentProgram() == arsonist::numPresets - 1 && value(p, "drive") == 100, "both ways");
-    set(p, "tone", 12.3f), set(p, "output", -3.5f);
+    check(p.getCurrentProgram() == arsonist::numPresets - 1 && value(p, "drive") == 85 && value(p, "feedback") == 50 && value(p, "fuel") == 60 && value(p, "mix") == 85, "both ways; a preset sets all six");
+    p.setCurrentProgram(8);
+    check(value(p, "drive") == 100 && value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100, "and an old one puts the new three back to neutral");
+    set(p, "tone", 12.3f), set(p, "output", -3.5f), set(p, "feedback", 40.0f), set(p, "fuel", 30.5f), set(p, "mix", 60.0f);
     p.selectAb(1);
-    check(p.abSlot() == 1 && value(p, "tone") == 12.3f, "B starts as a copy of A");
+    check(p.abSlot() == 1 && value(p, "tone") == 12.3f && value(p, "feedback") == 40 && value(p, "mix") == 60, "B starts as a copy of A");
     p.setCurrentProgram(3);
+    check(value(p, "feedback") == 0 && value(p, "mix") == 100, "B takes a preset");
     p.selectAb(0);
     check(p.abSlot() == 0 && value(p, "drive") == 100 && value(p, "tone") == 12.3f && value(p, "output") == -3.5f && p.getCurrentProgram() == 8, "A comes back as it was left");
+    check(value(p, "feedback") == 40 && value(p, "fuel") == 30.5f && value(p, "mix") == 60, "with all six values");
     p.editorWidth = 900;
     juce::MemoryBlock saved;
     p.getStateInformation(saved);
     ArsonistProcessor q;
     q.setStateInformation(saved.getData(), (int) saved.getSize());
     check(value(q, "drive") == 100 && value(q, "tone") == 12.3f && value(q, "output") == -3.5f && q.getCurrentProgram() == 8 && q.abSlot() == 0 && q.editorWidth == 900, "a saved state restores");
+    check(value(q, "feedback") == 40 && value(q, "fuel") == 30.5f && value(q, "mix") == 60, "feedback, fuel and mix with it");
     q.selectAb(1);
-    check(value(q, "drive") == 48 && value(q, "tone") == 52 && q.getCurrentProgram() == 3, "with its other slot");
+    check(value(q, "drive") == 48 && value(q, "tone") == 52 && q.getCurrentProgram() == 3 && value(q, "feedback") == 0 && value(q, "mix") == 100, "with its other slot");
     juce::MemoryBlock again;
     q.selectAb(0), q.getStateInformation(again);
     check(again == saved, "and saves back to the same bytes");
@@ -428,6 +741,35 @@ static void testProcessor()
     juce::AudioProcessor::copyXmlToBinary(odd, other);
     q.setStateInformation(other.getData(), (int) other.getSize());
     check(value(q, "drive") == 100 && value(q, "tone") == 50 && value(q, "output") == 0 && q.getCurrentProgram() == arsonist::numPresets - 1 && q.abSlot() == 0 && q.editorWidth == 0, "odd values clamp, missing ones are the defaults");
+    check(value(q, "feedback") == 0 && value(q, "fuel") == 0 && value(q, "mix") == 100, "the new three too");
+
+    // a session saved by 0.1.0 (three parameters, three values a slot, stateVersion 1): it opens with the sound it had
+    {
+        ArsonistProcessor now;
+        now.setCurrentProgram(11); // wildfire: feedback, fuel and mix all away from neutral before the old session loads
+        const char* saved010 = "<ARSONIST stateVersion=\"1\" preset=\"3\" ab=\"1\" slotA=\"7;0.899999976,0.379999995,0.666666687\" slotB=\"3;0.479999989,0.519999981,0.666666687\" editorWidth=\"1120\">"
+                               "<PARAM id=\"drive\" value=\"61.5\"/><PARAM id=\"tone\" value=\"52.0\"/><PARAM id=\"output\" value=\"-2.5\"/></ARSONIST>";
+        juce::MemoryBlock old010;
+        juce::AudioProcessor::copyXmlToBinary(*juce::parseXML(saved010), old010);
+        now.setStateInformation(old010.getData(), (int) old010.getSize());
+        check(value(now, "drive") == 61.5f && value(now, "tone") == 52 && value(now, "output") == -2.5f && now.getCurrentProgram() == 3 && now.abSlot() == 1 && now.editorWidth == 1120, "a 0.1.0 session restores its three parameters, preset, slot and size");
+        check(value(now, "feedback") == 0 && value(now, "fuel") == 0 && value(now, "mix") == 100, "with feedback 0, fuel 0, mix 100: the sound it was saved with");
+        set(now, "feedback", 80.0f);
+        now.selectAb(0);
+        check(value(now, "drive") == 90 && value(now, "tone") == 38 && value(now, "output") == 0 && now.getCurrentProgram() == 7, "its other slot comes back");
+        check(value(now, "feedback") == 0 && value(now, "fuel") == 0 && value(now, "mix") == 100, "neutral as well");
+        now.selectAb(1);
+        check(value(now, "drive") == 61.5f && value(now, "feedback") == 80, "and the slot left keeps what was changed since");
+        juce::MemoryBlock resaved;
+        now.getStateInformation(resaved);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary(resaved.getData(), (int) resaved.getSize());
+        check(xml != nullptr && xml->getIntAttribute("stateVersion") == 2 && juce::StringArray::fromTokens(xml->getStringAttribute("slotA"), ";,", "").size() == 7, "saved again, it is a 0.2.0 state (six values a slot)");
+        // what 0.1.0 itself would read from a 0.2.0 state: its three PARAMs are there under the same ids
+        int found = 0;
+        for (auto* c : xml->getChildWithTagNameIterator("PARAM"))
+            found += c->getStringAttribute("id") == "drive" || c->getStringAttribute("id") == "tone" || c->getStringAttribute("id") == "output";
+        check(found == 3 && xml->hasTagName("ARSONIST"), "and still carries drive, tone and output where 0.1.0 looks for them");
+    }
 
     // audio: mono and stereo, odd block sizes, the same as the engine alone
     for (int channels : { 1, 2 })
@@ -436,11 +778,12 @@ static void testProcessor()
         juce::AudioProcessor::BusesLayout l;
         l.inputBuses.add(channels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo()), l.outputBuses.add(l.inputBuses[0]);
         check(a.setBusesLayout(l), "layout with " + juce::String(channels) + " channels");
-        a.setCurrentProgram(4);
+        const int program = channels == 1 ? 4 : 11; // an old preset, and wildfire (feedback, fuel and mix all in play)
+        a.setCurrentProgram(program);
         a.prepareToPlay(48000, 512);
         const auto in = pink(4800, 0.2, 11);
         arsonist::Engine ref(48000);
-        std::copy(arsonist::presets[4].v, arsonist::presets[4].v + 3, ref.p);
+        std::copy(arsonist::presets[program].v, arsonist::presets[program].v + arsonist::numParams, ref.p);
         std::vector<float> want(in.begin(), in.end()), want2 = want;
         float* wp[2] { want.data(), want2.data() };
         ref.process<float>(wp, wp, channels, 4800);
@@ -488,6 +831,21 @@ static void testProcessor()
                 late = late && b.getSample(channels - 1, i) == (float) std::max(0, block * 300 + i + 1 - arsonist::latency);
         }
         check(late, "bypassed, the input comes out " + juce::String(arsonist::latency) + " samples late");
+        check(a.bypassed.load() && a.feed.swell.load() == 0, "and the processor says so, with no swell");
+        // the feedback tone's swell reaches the feed
+        a.setCurrentProgram(10); // flue howl
+        a.prepareToPlay(48000, 512);
+        juce::AudioBuffer<float> note(channels, 512);
+        float most = 0;
+        for (int block = 0; block < 150; ++block)
+        {
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < 512; ++i)
+                    note.setSample(c, i, 0.3f * (float) std::sin(twoPi * 196 * (block * 512 + i) / 48000));
+            a.processBlock(note, midi);
+            most = std::max(most, a.feed.swell.load());
+        }
+        check(!a.bypassed.load() && most > 0.3f && most <= 1.0f, "a held note at flue howl: the feed's swell rises (" + juce::String(most, 2) + ")");
     }
 }
 
@@ -548,7 +906,7 @@ static void testEditor()
     check(lit(shot, { 0, 0, editorWidth, cabinHeight }) > 100000, "the cabin fills the top");
 
     // ---- the layout: every control is there at once, inside the window, under the cabin, none over another
-    const juce::StringArray all { "prev", "preset", "next", "A", "B", "drive", "tone", "output" };
+    const juce::StringArray all { "prev", "preset", "next", "A", "B", "drive", "feedback", "fuel", "tone", "mix", "output" };
     auto* layer = find(*e, "drive")->getParentComponent();
     for (int i = 0; i < all.size(); ++i)
     {
@@ -558,6 +916,15 @@ static void testEditor()
             check(!c->getBounds().intersects(find(*e, all[j])->getBounds()), all[i] + " and " + all[j] + " do not overlap");
     }
     check(layer->getNumChildComponents() == all.size() + 1 && layer->getBounds() == juce::Rectangle<int>(0, 0, editorWidth, editorHeight), "and nothing else is (but the closed list)");
+    // the six dials, left to right as on the site: rings at columns 39, 57, 75, 93, 111, 129 (one pitch of 18 cells), each
+    // hit area a cell wider than its ring either side and six rows high
+    {
+        const char* order[] { "drive", "feedback", "fuel", "tone", "mix", "output" };
+        const int ring[] { 39, 57, 75, 93, 111, 129 };
+        for (int k = 0; k < 6; ++k)
+            check(find(*e, order[k])->getBounds() == juce::Rectangle<int>((ring[k] - 1) * 8, cabinHeight + 8, 80, 96), juce::String(order[k]) + "'s dial stands at column " + juce::String(ring[k]));
+        check(find(*e, "B")->getRight() + 96 == ring[0] * 8 && ring[5] * 8 + 64 == editorWidth - 24 && find(*e, "prev")->getX() + 8 == 24, "12 cells clear after B, and the same 24 px inset left and right");
+    }
     auto* menu = find(*e, "presetMenu");
     check(menu != nullptr && !menu->isVisible(), "the preset list starts closed");
     // the stepper: `<` and `>` a fixed distance apart, the slot between them wider than the longest name and a cell either side
@@ -668,8 +1035,10 @@ static void testEditor()
     open();
     check(menu->isVisible() && menu->getBounds() == layer->getLocalBounds(), "the name opens the list");
     auto rows = items();
-    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all nine presets");
+    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all twelve presets");
     const auto box = dynamic_cast<PresetMenu*>(menu)->boxBounds();
+    check(box == juce::Rectangle<int>(24, 630, 352, 112), "its box is the site's: 352 x 112 at 24, 630 (" + box.toString() + ")");
+    check(box.getBottom() == cabinHeight && !box.intersects(find(*e, "drive")->getBounds()), "wholly on the cabin, its foot on the row's top edge, clear of the drive dial");
     check(layer->getLocalBounds().contains(box) && box.getBottom() <= name.getY() && box.getX() == prev.getX() + 8 && !box.intersects(prev) && !box.intersects(next) && !box.intersects(name),
           "its box stands over the cabin, clear of the arrows and the name");
     for (auto& [id, c] : rows)
@@ -744,7 +1113,13 @@ static void testEditor()
     moved("the input's level", { 0.5, 0.5, 0, 1.0, 0, 2.0 }, 0.05);
     moved("a hit", { 0.5, 0.5, 0, 0.3, 1.0, 2.0 }, 0.05);
     moved("time", { 0.5, 0.5, 0, 0.3, 0, 2.5 }, 0.05);
-    check(difference(a, picture({ 1.0, 0.0, 12, 1.0, 1.0, 7.0 }), row) == 0, "and the row does not");
+    moved("feedback", { 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, -1 }, 0.02);
+    moved("fuel", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 1.0, 1, -1 }, 0.3);
+    moved("mix", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 0.0, -1 }, 1.0);
+    check(difference(picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 0.0 }), picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 1.0 }), cabin) > 0.005, "and the spark column to the engine's swell");
+    check(difference(a, picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0.6 }), cabin) == 0, "which shows nothing at feedback 0");
+    check(difference(picture({ 0.0, 0.5, 0, 0.3, 0, 2.0 }), picture({ 0.9, 0.5, 0, 0.3, 0, 2.0, 0.8, 0.7, 0.0, -1 }), cabin) == 0, "mix 0 is the cabin at drive 0, whatever the rest");
+    check(difference(a, picture({ 1.0, 0.0, 12, 1.0, 1.0, 7.0, 1.0, 1.0, 0.5, 0.5 }), row) == 0, "and the row does not");
     // let go, it runs from the parameters and the feed: full drive reaches the roof, and audio keeps it moving
     arsonist::holdPicture(*e, nullptr);
     p.setCurrentProgram(1); // embers: drive 14
@@ -778,6 +1153,28 @@ static void testEditor()
     }
     check(p.blocks.load() == blocks + 20 && p.feed.energy.load() > 0.5f, "the processor counts its blocks and reports the input");
     check(frames(*e).isValid(), "and the editor draws from them");
+    // free running, feedback lights the column over the flue (columns 95..109, rows 0..10 of the cabin's cells)
+    {
+        const juce::Rectangle<int> flue { 95 * 7, 0, 15 * 7, 11 * 14 };
+        p.setCurrentProgram(3);
+        for (int k = 0; k < 30; ++k)
+            juce::Thread::sleep(12), timer.timerCallback();
+        const auto dark = frames(*e);
+        set(p, "feedback", 100.0f);
+        for (int k = 0; k < 30; ++k)
+            juce::Thread::sleep(12), timer.timerCallback();
+        const auto lit2 = frames(*e);
+        const auto warm = [&](const juce::Image& s) {
+            int n = 0;
+            for (int y = flue.getY(); y < flue.getBottom(); ++y)
+                for (int x = flue.getX(); x < flue.getRight(); ++x)
+                    if (const auto c = s.getPixelAt(x, y); c.getRed() > 120 && c.getRed() > 1.3f * c.getBlue())
+                        ++n;
+            return n;
+        };
+        check(warm(lit2) > warm(dark) + 40, "running free, the feedback parameter stands the spark column on the flue (" + juce::String(warm(dark)) + " -> " + juce::String(warm(lit2)) + " hot pixels)");
+        set(p, "feedback", 0.0f);
+    }
 
     // ---- sizes: half and double, the same picture and layout; the width is remembered
     e->setSize(editorWidth / 2, editorHeight / 2);
@@ -791,11 +1188,13 @@ static void testEditor()
     check(second->getWidth() == editorWidth * 2 && second->getHeight() == editorHeight * 2, "a new editor opens at the remembered size");
 }
 
-// The editor as a PNG with its picture held at one state: ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu]]]
+// The editor as a PNG with its picture held at one state:
+//   ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu|- [feedback fuel mix [swell]]]]]
 static int shotFile(const juce::StringArray& a)
 {
     ArsonistProcessor p;
-    const float values[3] { a[2].getFloatValue(), a[3].getFloatValue(), a[4].getFloatValue() };
+    const bool six = a.size() > 12;
+    const float values[6] { a[2].getFloatValue(), a[3].getFloatValue(), a[4].getFloatValue(), six ? a[10].getFloatValue() : 0.0f, six ? a[11].getFloatValue() : 0.0f, six ? a[12].getFloatValue() : 100.0f };
     for (int i = 0; i < arsonist::numParams; ++i)
     {
         auto* param = p.apvts.getParameter(arsonist::ids[i]);
@@ -805,7 +1204,8 @@ static int shotFile(const juce::StringArray& a)
         p.editorWidth = a[8].getIntValue();
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     e->setVisible(true);
-    arsonist::Picture at { values[0] / 100.0, values[1] / 100.0, values[2], a.size() > 5 ? a[5].getDoubleValue() : 0.0, a.size() > 6 ? a[6].getDoubleValue() : 0.0, a.size() > 7 ? a[7].getDoubleValue() : 0.0 };
+    arsonist::Picture at { values[0] / 100.0, values[1] / 100.0, values[2], a.size() > 5 ? a[5].getDoubleValue() : 0.0, a.size() > 6 ? a[6].getDoubleValue() : 0.0, a.size() > 7 ? a[7].getDoubleValue() : 0.0,
+                           values[3] / 100.0, values[4] / 100.0, values[5] / 100.0, a.size() > 13 ? a[13].getDoubleValue() : -1.0 };
     arsonist::holdPicture(*e, &at);
     if (a.size() > 9 && a[9] == "menu")
         dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick();
@@ -850,12 +1250,15 @@ int main(int argc, char** argv)
     if (args.size() >= 5 && args[0] == "--shot")
         return shotFile(args);
     testVectors();
+    testVectorsV3();
+    testNeutral();
     testBlocks();
     testLoudness();
     testLatencyAndSilence();
     testAliasing();
     testSmoothing();
     testFeed();
+    testFeedbackFuelMix();
     testProcessor();
     testEditor();
     std::cout << (failures == 0 ? "All " : "FAILED: ") << (failures == 0 ? checks : failures) << (failures == 0 ? " checks passed" : " checks failed") << std::endl;

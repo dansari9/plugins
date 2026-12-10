@@ -1,10 +1,12 @@
 // arsonist's editor: Astra's cabin on top (Cabin.h, 160 x 53 cells of 7 x 14), and one slim row under it in the family's
-// 8 x 16 cells: `< preset >`, A B, and the drive, tone and output dials. 1120 x 854 design pixels, scaled with the
+// 8 x 16 cells: `< preset >`, A B, and six dials: drive, feedback, fuel, tone, mix, output (the site's order and
+// columns: rings on one pitch of 18 cells, at 39, 57, 75, 93, 111, 129). 1120 x 854 design pixels, scaled with the
 // window (50-200 %, fixed aspect) as crumb's. The row is crumb's: text is Geist Mono in its cells, the dials are its
 // braille rings, the controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
 // the value to type), the preset's name opens the family's list. Nothing else is on the page.
 // At 30 Hz the editor reads what the audio thread left in the processor's feed, moves the picture's inputs toward
-// the parameters, and asks the cabin for its grid; only cells that changed are composited and repainted.
+// the parameters, and asks the cabin for its grid; only cells that changed are composited and repainted. The spark
+// column (feedback) glows with the engine's own tone (feed.swell) while audio runs, and breathes by itself otherwise.
 #include "ArsonistEditor.h"
 #include "Arsonist.h"
 #include "BinaryData.h"
@@ -24,8 +26,9 @@ constexpr int C = 140, R = 7; // the row's cells: row 0 is the stepper's, rows 1
 constexpr float cw = 8, ch = 16;
 constexpr int stepperY = 48, dialsY = 8; // design pixels under the cabin: the stepper on the row's middle, the dials half a row off it
 constexpr int prevX = 3, slotX = 5, slotW = 14, nextX = 20, abX = 24; // `<` and `>` stand still: the slot holds the longest name and two cells either side
-constexpr int dialX[arsonist::numParams] { 103, 116, 129 };
-constexpr const char* dialNames[arsonist::numParams] { "drive", "tone", "output" };
+// by parameter (drive, tone, output, feedback, fuel, mix); on the page they read drive, feedback, fuel, tone, mix, output
+constexpr int dialX[arsonist::numParams] { 39, 93, 129, 57, 75, 111 };
+constexpr const char* dialNames[arsonist::numParams] { "drive", "tone", "output", "feedback", "fuel", "mix" };
 const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, dim { 0xff454545 }, accent { 0xffff3d1f };
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
@@ -38,7 +41,7 @@ Typeface::Ptr face(bool bold)
 }
 Font mono(float size, bool bold) { return Font(FontOptions(face(bold)).withPointHeight(size)); }
 int rowTop(int row) { return row == 0 ? stepperY : dialsY + (row - 1) * (int) ch; } // a row's top, in design pixels under the cabin
-constexpr int split = 70; // the stepper's row has the cells left of this column, the dials' rows the ones right of it (the two lattices overlap)
+constexpr int split = 28; // the stepper's row has the cells left of this column, the dials' rows the ones right of it (the two lattices overlap)
 bool used(int i, int j) { return (j == 0) == (i < split); }
 
 struct Cell
@@ -155,7 +158,7 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu menu;
 
     // the picture
-    arsonist::cabin::Cabin cabin;
+    arsonist::cabin::FxCabin cabin;
     arsonist::cabin::Painter cabinPainter { face(true) };
     std::unique_ptr<arsonist::cabin::Grid> drawn = std::make_unique<arsonist::cabin::Grid>(); // the cabin as last asked for
     arsonist::Picture picture;
@@ -218,7 +221,8 @@ struct Editor : AudioProcessorEditor, Timer
     ~Editor() override { setLookAndFeel(nullptr); }
 
     float value(int i) const { return proc.apvts.getRawParameterValue(arsonist::ids[i])->load(); }
-    // The preset list opens upward, over the cabin: its foot one row above the name it hangs from.
+    // The preset list opens upward and stands wholly on the cabin, its foot on the row's top edge (so it never covers
+    // the drive dial): a head and four names a group.
     void showPresets()
     {
         if (menu.isVisible()) return menu.close();
@@ -228,8 +232,8 @@ struct Editor : AudioProcessorEditor, Timer
             groups.push_back({ g.name, {} });
             for (int i : g.presets) groups.back().items.push_back({ proc.getProgramName(i), i });
         }
-        constexpr int tall = 6; // three groups of three side by side, and the box
-        const float top = (float) (cabinH + stepperY) / ch - 1 - tall;
+        constexpr int tall = 7; // three groups of four side by side, and the box
+        const float top = (float) cabinH / ch - tall;
         menu.drop = top - std::floor(top);
         menu.open(std::move(groups), proc.preset.load(), { prevX, (int) std::floor(top), C - 2 * prevX, tall });
     }
@@ -250,18 +254,27 @@ struct Editor : AudioProcessorEditor, Timer
     }
     // The picture's inputs: the parameters, eased (80 ms) so a preset's jump is a move; the input's breathing with the
     // design's own smoothing (31 % of the last value per 50 ms) and its onsets with the design's fall (to 62 % per 50 ms).
+    // The spark column's glow follows the engine's feedback tone (feed.swell, eased over 120 ms) while something plays,
+    // and breathes on its own otherwise (the host stopped calling, or bypassed).
     void advance(double seconds, double now)
     {
         if (const auto blocks = proc.blocks.load(std::memory_order_relaxed); blocks != seenBlocks) seenBlocks = blocks, heardAt = now;
-        const bool live = now - heardAt < 150; // the host stopped calling: nothing is heard
+        const bool live = now - heardAt < 150 && !proc.bypassed.load(std::memory_order_relaxed); // the host stopped calling, or bypasses: nothing is heard
         const double energy = live ? (double) proc.feed.energy.load(std::memory_order_relaxed) : 0, onset = live ? (double) proc.feed.hit.load(std::memory_order_relaxed) : 0;
-        const double target[3] { value(arsonist::Drive) / 100.0, value(arsonist::Tone) / 100.0, (double) value(arsonist::Output) };
-        double* at[3] { &picture.drive, &picture.tone, &picture.outputDb };
+        const double target[6] { value(arsonist::Drive) / 100.0, value(arsonist::Tone) / 100.0, (double) value(arsonist::Output),
+                                 value(arsonist::Feedback) / 100.0, value(arsonist::Fuel) / 100.0, value(arsonist::Mix) / 100.0 };
+        double* at[6] { &picture.drive, &picture.tone, &picture.outputDb, &picture.feedback, &picture.fuel, &picture.mix };
         const double ease = started ? 1 - std::exp(-seconds / 0.08) : 1;
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             *at[i] += (target[i] - *at[i]) * ease;
             if (std::abs(target[i] - *at[i]) < (i == 2 ? 0.01 : 0.0005)) *at[i] = target[i];
+        }
+        if (!live) picture.swell = -1;
+        else
+        {
+            const double to = jlimit(0.0, 1.0, (double) proc.feed.swell.load(std::memory_order_relaxed));
+            picture.swell = picture.swell < 0 ? to : picture.swell + (to - picture.swell) * (1 - std::exp(-seconds / 0.12));
         }
         picture.env += (energy - picture.env) * (1 - std::pow(0.31, seconds / 0.05));
         if (picture.env < 1e-4 && energy <= 0) picture.env = 0;
@@ -280,7 +293,9 @@ struct Editor : AudioProcessorEditor, Timer
                 if (const double v = proc.apvts.getParameter(arsonist::ids[i])->getValue(); std::abs(v - k.getValue()) > 1e-6) k.setValue(v, dontSendNotification);
         if (!held) advance(seconds, now);
         // the cabin: the rows whose cells changed are repainted (the painter composites only those cells)
-        const auto& g = cabin.frame(picture.drive, picture.tone, picture.outputDb, picture.env, picture.hit, picture.seconds);
+        arsonist::cabin::Fx fx;
+        fx.feedback = picture.feedback, fx.fuel = picture.fuel, fx.mix = picture.mix, fx.swell = picture.swell;
+        const auto& g = cabin.frame(picture.drive, picture.tone, picture.outputDb, picture.env, picture.hit, picture.seconds, fx);
         int top = arsonist::cabin::rows, bottom = -1;
         const int cols = arsonist::cabin::cols;
         for (int r = 0; r < arsonist::cabin::rows; ++r)

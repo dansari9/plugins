@@ -9,18 +9,21 @@ namespace
 AudioProcessorValueTreeState::ParameterLayout layout()
 {
     // Every value snaps to its step of 0.1: save -> reload is then bit-exact (the snapped value converts back to itself).
-    auto num = [](int i, const char* name, float lo, float hi, float def, const char* unit, std::function<String(float)> text) {
+    // version: 1 for 0.1.0's parameters, 2 for those 0.2.0 added (an AU host orders parameters by it, so the old ones keep their places)
+    auto num = [](int i, int version, const char* name, float lo, float hi, float def, const char* unit, std::function<String(float)> text) {
         const auto snap = [](float s, float e, float v) { return jlimit(s, e, std::round(v * 10) / 10 + 0.0f); };
         NormalisableRange<float> r(lo, hi, [=](float s, float e, float v) { return snap(s, e, s + (e - s) * v); }, [](float s, float e, float v) { return (v - s) / (e - s); }, snap);
         r.interval = 0.1f;
         const auto parse = [](const String& t) { return (float) t.replace(CharPointer_UTF8("\xe2\x88\x92"), "-").retainCharacters("+-.0123456789").getDoubleValue(); };
-        return std::make_unique<AudioParameterFloat>(ParameterID { arsonist::ids[i], 1 }, name, r, def,
+        return std::make_unique<AudioParameterFloat>(ParameterID { arsonist::ids[i], version }, name, r, def,
                                                      AudioParameterFloatAttributes().withLabel(unit).withStringFromValueFunction([text](float v, int) { return text(v); }).withValueFromStringFunction(parse));
     };
     auto percent = [](float v) { return String(roundToInt(v)) + "%"; };
     const auto& first = arsonist::presets[0].v; // the default sound is the first preset
-    return { num(arsonist::Drive, "Drive", 0, 100, first[0], "%", percent), num(arsonist::Tone, "Tone", 0, 100, first[1], "%", percent),
-             num(arsonist::Output, "Output", -24, 12, first[2], "dB", [](float v) { return String(v > 0 ? "+" : "") + String(v, 1) + " dB"; }) };
+    return { num(arsonist::Drive, 1, "Drive", 0, 100, first[0], "%", percent), num(arsonist::Tone, 1, "Tone", 0, 100, first[1], "%", percent),
+             num(arsonist::Output, 1, "Output", -24, 12, first[2], "dB", [](float v) { return String(v > 0 ? "+" : "") + String(v, 1) + " dB"; }),
+             num(arsonist::Feedback, 2, "Feedback", 0, 100, first[3], "%", percent), num(arsonist::Fuel, 2, "Fuel", 0, 100, first[4], "%", percent),
+             num(arsonist::Mix, 2, "Mix", 0, 100, first[5], "%", percent) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -76,7 +79,7 @@ void ArsonistProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
     auto& d = *dsp;
     if (resetPending.exchange(false))
         d.reset();
-    blocks.fetch_add(1, std::memory_order_relaxed);
+    blocks.fetch_add(1, std::memory_order_relaxed), bypassed.store(false, std::memory_order_relaxed);
     const int n = buffer.getNumSamples(), channels = jmin(2, getMainBusNumInputChannels(), getMainBusNumOutputChannels());
     for (int c = channels; c < buffer.getNumChannels(); ++c)
         buffer.clear(c, 0, n);
@@ -96,6 +99,7 @@ void ArsonistProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
     e.process(buffer.getArrayOfReadPointers(), buffer.getArrayOfWritePointers(), channels, n);
     feed.env.store((float) e.feed.env, std::memory_order_relaxed), feed.energy.store((float) e.feed.energy, std::memory_order_relaxed);
     feed.hit.store((float) e.feed.flare, std::memory_order_relaxed); // the block's sharpest onset
+    feed.swell.store((float) e.feed.swell, std::memory_order_relaxed);
     if (const auto peak = (float) e.feed.peak; peak > feed.peak.load(std::memory_order_relaxed))
         feed.peak.store(peak, std::memory_order_relaxed);
 }
@@ -105,7 +109,7 @@ void ArsonistProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuf
     auto& d = *dsp;
     if (resetPending.exchange(false))
         d.reset();
-    blocks.fetch_add(1, std::memory_order_relaxed);
+    blocks.fetch_add(1, std::memory_order_relaxed), bypassed.store(true, std::memory_order_relaxed);
     const int n = buffer.getNumSamples(), channels = jmin(2, getMainBusNumInputChannels(), getMainBusNumOutputChannels());
     for (int c = channels; c < buffer.getNumChannels(); ++c)
         buffer.clear(c, 0, n);
@@ -117,6 +121,7 @@ void ArsonistProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuf
     }
     d.at = (d.at + n) % arsonist::latency;
     feed.env.store(0, std::memory_order_relaxed), feed.energy.store(0, std::memory_order_relaxed), feed.hit.store(0, std::memory_order_relaxed);
+    feed.swell.store(0, std::memory_order_relaxed);
 }
 
 // ================================ State, presets, A/B ================================
@@ -129,7 +134,7 @@ void ArsonistProcessor::getStateInformation(MemoryBlock& dest)
         state.setProperty("preset", preset.load(), nullptr);
         state.setProperty("ab", ab.load(), nullptr);
         for (int k = 0; k < 2; ++k)
-            if (!slots[k].empty()) // "preset;drive,tone,output", normalised, 9 significant digits: every float reads back exactly
+            if (!slots[k].empty()) // "preset;drive,tone,output,feedback,fuel,mix", normalised, 9 significant digits: every float reads back exactly
             {
                 std::ostringstream t;
                 t.imbue(std::locale::classic()), t.precision(9), t << slotPreset[k] << ';';
@@ -157,8 +162,9 @@ void ArsonistProcessor::applyParams(const XmlElement& state)
     }
 }
 
-// A newer stateVersion loads the parameters this version knows; each future bump gets an explicit migration. Malformed
-// documents change nothing; JUCE's parser accepts a truncated one, so the text must also end with the root's closing tag.
+// A newer stateVersion loads the parameters this version knows; each future bump gets an explicit migration. 0.1.0's
+// (stateVersion 1) has neither feedback, fuel nor mix: the parameters take their defaults (0, 0, 100 %: 0.1.0's sound
+// exactly) and so do its A/B slots, which held three values. Malformed documents change nothing; JUCE's parser accepts a truncated one, so the text must also end with the root's closing tag.
 void ArsonistProcessor::setStateInformation(const void* data, int size)
 {
     const auto* bytes = static_cast<const char*>(data);
@@ -170,14 +176,17 @@ void ArsonistProcessor::setStateInformation(const void* data, int size)
         return;
     applyParams(*tree);
     const ScopedLock sl(lock);
-    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all three normalised values
+    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all six normalised values, or 0.1.0's three
     {
         const auto t = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
+        const int have = t.size() - 1;
         slots[k].clear();
         slotPreset[k] = (int) jlimit(0.0, arsonist::numPresets - 1.0, number(t[0]).value_or(0));
-        for (int i = 1; i < t.size() && t.size() == arsonist::numParams + 1; ++i)
+        for (int i = 1; i < t.size() && (have == arsonist::numParams || have == 3); ++i)
             if (const auto v = number(t[i]); v && *v >= 0 && *v <= 1)
                 slots[k].push_back((float) *v);
+        for (int i = have; i < arsonist::numParams && slots[k].size() == (size_t) i; ++i)
+            slots[k].push_back(apvts.getParameter(arsonist::ids[i])->getDefaultValue());
         if (slots[k].size() != (size_t) arsonist::numParams)
             slots[k].clear();
     }
