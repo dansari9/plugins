@@ -7,7 +7,7 @@
 //                                             against the site); swell absent or negative: the column's own swell
 #include "Arsonist.h"
 #include "ArsonistEditor.h"
-#include "legacy/Engine-0.1.0.h" // 0.1.0's engine as released (namespace arsonist010): 0.2.0 at its neutral values must equal it bit for bit
+#include "legacy/Engine-0.1.0.h" // 0.1.0's engine as released (namespace arsonist010): 0.2.0 at its neutral values must equal it (to the last bits)
 #include "PresetMenu.h"
 #include <algorithm>
 #include <cstdint>
@@ -222,10 +222,16 @@ static void testVectorsV3()
     check(swelled, "and a feedback case reports its swell");
 }
 
-// At feedback 0, fuel 0, mix 100 the engine is 0.1.0's, bit for bit: every rate, mono and stereo, the first three moving.
+// At feedback 0, fuel 0, mix 100 the engine is 0.1.0's: every rate, mono and stereo, the first three moving. It is the
+// same arithmetic, so where the compiler rounds every operation on its own (x86_64 without FMA) no sample differs in
+// a single bit. Where it fuses a multiply into the add that follows (arm64, x86-64-v3) the two sources are fused
+// differently - 0.1.0's high-pass corner `20 + 90 * d` is one fused operation, 0.2.0's `20 + 90 * d * (1 - fuelHp * f)`
+// rounds twice - and the outputs part in their last bits: about 1e-13 on a signal that peaks at 1.2, -290 dB under it.
+// So the bits are counted and printed, and the difference is what is held: under 1e-9 everywhere, under -180 dB in all.
 static void testNeutral()
 {
-    long differ = 0, total = 0;
+    long differ = 0, total = 0, over = 0;
+    double worst = 0, e2 = 0, s2 = 0;
     for (double rate : { 44100.0, 48000.0, 96000.0 })
         for (int channels : { 1, 2 })
         {
@@ -250,11 +256,20 @@ static void testNeutral()
             }
             for (int q = 0; q < channels; ++q)
                 for (int i = 0; i < n; ++i)
-                    ++total, differ += std::memcmp(&x[q][(size_t) i], &y[q][(size_t) i], sizeof(double)) != 0;
+                {
+                    const double a = x[q][(size_t) i], b = y[q][(size_t) i], e = std::abs(a - b);
+                    ++total, differ += std::memcmp(&a, &b, sizeof(double)) != 0;
+                    over += ! (e < 1e-9); // a NaN counts too
+                    worst = std::max(worst, e), e2 += e * e, s2 += b * b;
+                }
             check(now.feed.swell == 0 && now.feed.env == then.feed.env && now.feed.hit == then.feed.hit, "and the same feed, no swell (" + juce::String(rate) + ", " + juce::String(channels) + " ch)");
         }
-    std::cout << "neutral: " << differ << " of " << total << " samples differ from 0.1.0's engine" << std::endl;
-    check(differ == 0 && total == 270000, "feedback 0, fuel 0, mix 100: bit for bit 0.1.0's output");
+    const double under = 10 * std::log10(e2 / s2 + 1e-300);
+    std::cout << "neutral: " << differ << " of " << total << " samples differ in their bits from 0.1.0's engine; worst difference " << worst
+              << ", " << under << " dB under the signal" << std::endl;
+    check(total == 270000 && s2 / total > 1e-3, "feedback 0, fuel 0, mix 100: 270 000 samples of signal compared with 0.1.0's");
+    check(over == 0 && worst < 1e-9, "feedback 0, fuel 0, mix 100: every sample within 1e-9 of 0.1.0's output");
+    check(under < -180, "feedback 0, fuel 0, mix 100: the difference from 0.1.0 is 180 dB under the signal");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

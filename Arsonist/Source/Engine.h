@@ -13,7 +13,8 @@
 // -> loudness match (output RMS follows input RMS) -> output gain.
 //
 // 0.2.0 adds three parameters after the first three (their indexes and behaviour are untouched; at feedback 0, fuel 0,
-// mix 100 the output is bit for bit 0.1.0's):
+// mix 100 the output is 0.1.0's: the same arithmetic, the same bits unless the compiler fuses multiply-adds, then
+// equal to about 1e-13):
 //   fuel      fattens, before the loudness match: lows let into the clipper, a second heavier clipper beside the first,
 //             a sustain compressor on what comes out.
 //   feedback  a feedbacker beside the distortion: an octave shaper and a resonator that follows the note's pitch, held

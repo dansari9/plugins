@@ -10,7 +10,8 @@ out follows the level going in whatever the settings, so turning them up changes
 factory presets in three groups (warm, crunch, burn), and A/B.
 
 0.2.0 added feedback, fuel and mix (and three presets, at the end of the list). At feedback 0, fuel 0, mix 100 it is
-0.1.0 bit for bit, and those are the values a 0.1.0 session opens with, so old sessions sound as they did.
+0.1.0 (the same arithmetic: equal to the last bits, 290 dB under the signal or exactly, by compiler), and those are the
+values a 0.1.0 session opens with, so old sessions sound as they did.
 
 The editor (`Source/ArsonistEditor.cpp`, 1120 x 854, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from
 the six parameters and what the input is doing: feedback stands a column of sparks on the flue, fuel makes the
