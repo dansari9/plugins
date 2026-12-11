@@ -6,9 +6,14 @@ cases, written by the plug-in) and to `Tests/vectors-v3/vectors-v3.json` (0.2.0'
 mix, written by the site's `tools/arsonist/vectors-v3.mjs`), by `ArsonistTests` and the site's
 `tools/arsonist/engine-test.mjs`: they agree to 5e-9 on both.
 
-0.2.0 added feedback, fuel and mix. At feedback 0, fuel 0, mix 100 every output sample is **bit for bit 0.1.0's**:
-`ArsonistTests` runs 0.1.0's engine as released (`Tests/legacy/Engine-0.1.0.h`) beside this one over three sample
-rates, mono and stereo, with drive, tone and output moving, and compares the bits (270 000 samples, none differ).
+0.2.0 added feedback, fuel and mix. At feedback 0, fuel 0, mix 100 the output is **0.1.0's**: the neutral stages are
+skipped, and what is left is the same arithmetic. `ArsonistTests` runs 0.1.0's engine as released
+(`Tests/legacy/Engine-0.1.0.h`) beside this one over three sample rates, mono and stereo, with drive, tone and output
+moving (270 000 samples). Built without fused multiply-adds (x86_64 baseline) no sample differs in a single bit. Where
+the compiler fuses them (arm64, x86-64-v3) the two sources are fused differently, for one the high-pass corner
+(`20 + 90 d` is one fused operation in 0.1.0; `20 + 90 d (1 - 0.7 f)` rounds twice here), and the outputs part in
+their last bits: about 1e-13 on a signal that peaks at 1.2, 290 dB under it. The test prints the count and the size and
+holds the difference under 1e-9 per sample and 180 dB under the signal.
 
 ## Parameters (frozen IDs)
 
@@ -72,7 +77,7 @@ output is bit-identical however the host cuts its blocks. Filter states under 1e
 Notation: `pole(hz) = g / (1 + g)`, `g = tan(pi min(hz, 0.45 fs) / fs)`; `db(v) = 10^(v/20)`; `b`, `f`, `m` are
 feedback, fuel and mix / 100, smoothed like the others (30 ms), and then **snapped** to their target once within
 1e-5 of it, so the neutral values are reached exactly and their stages switch off (each one is skipped by a branch,
-never multiplied by zero: that is what keeps the neutral case bit-exact).
+never multiplied by zero: that is what keeps the neutral case 0.1.0's arithmetic).
 
 **fuel** works before the loudness match, so the match holds the level whatever it does:
 
