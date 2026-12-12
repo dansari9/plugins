@@ -1515,7 +1515,13 @@ static void testEditor()
     }
     check(p.blocks.load() == blocks + 20 && p.feed.energy.load() > 0.5f, "the processor counts its blocks and reports the input");
     for (int k = 0; k < 10; ++k)
+    {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 512; ++i)
+                buffer.setSample(c, i, 0.25f * ((float) ((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f));
+        p.processBlock(buffer, midi);
         juce::Thread::sleep(12), timer.timerCallback();
+    }
     const auto liveShot = frames(*e);
     check(liveShot.isValid() && meterReds(liveShot) > 10, "and live audio lights the header peak meter (" + juce::String(meterReds(liveShot)) + " red px)");
     // free running, feedback lights the column over the flue (columns 95..109, rows 0..10 of the cabin's cells)
