@@ -22,7 +22,7 @@ AudioProcessorValueTreeState::ParameterLayout layout()
     const auto& first = arsonist::presets[0].v; // the default sound is the first preset
     return { num(arsonist::Drive, 1, "Drive", 0, 100, first[0], "%", percent), num(arsonist::Tone, 1, "Tone", 0, 100, first[1], "%", percent),
              num(arsonist::Output, 1, "Output", -24, 12, first[2], "dB", [](float v) { return String(v > 0 ? "+" : "") + String(v, 1) + " dB"; }),
-             num(arsonist::Feedback, 2, "Feedback", 0, 100, first[3], "%", percent), num(arsonist::Fuel, 2, "Fuel", 0, 100, first[4], "%", percent),
+             num(arsonist::Feedback, 2, "Feedback", 0, 100, first[3], "%", percent), num(arsonist::Fuel, 2, "Fat", 0, 100, first[4], "%", percent),
              num(arsonist::Mix, 2, "Mix", 0, 100, first[5], "%", percent) };
 }
 

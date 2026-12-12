@@ -1,5 +1,5 @@
 // arsonist's editor: Astra's cabin on top (Cabin.h, 160 x 53 cells of 7 x 14), and one slim row under it in the family's
-// 8 x 16 cells: `< preset >`, A B, and six dials: drive, feedback, fuel, tone, mix, output (the site's order and
+// 8 x 16 cells: `< preset >`, A B, and six dials: drive, feedback, fat, tone, mix, output (the site's order and
 // columns: rings on one pitch of 18 cells, at 39, 57, 75, 93, 111, 129). 1120 x 854 design pixels, scaled with the
 // window (50-200 %, fixed aspect) as crumb's. The row is crumb's: text is Geist Mono in its cells, the dials are its
 // braille rings, the controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
@@ -26,9 +26,10 @@ constexpr int C = 140, R = 7; // the row's cells: row 0 is the stepper's, rows 1
 constexpr float cw = 8, ch = 16;
 constexpr int stepperY = 48, dialsY = 8; // design pixels under the cabin: the stepper on the row's middle, the dials half a row off it
 constexpr int prevX = 3, slotX = 5, slotW = 14, nextX = 20, abX = 24; // `<` and `>` stand still: the slot holds the longest name and two cells either side
-// by parameter (drive, tone, output, feedback, fuel, mix); on the page they read drive, feedback, fuel, tone, mix, output
+// by parameter (drive, tone, output, feedback, fuel, mix); on the page they read drive, feedback, fat, tone, mix, output
+// (0.2.1: the fuel parameter's dial is labelled "fat"; its id is still `fuel`)
 constexpr int dialX[arsonist::numParams] { 39, 93, 129, 57, 75, 111 };
-constexpr const char* dialNames[arsonist::numParams] { "drive", "tone", "output", "feedback", "fuel", "mix" };
+constexpr const char* dialNames[arsonist::numParams] { "drive", "tone", "output", "feedback", "fat", "mix" };
 const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, dim { 0xff454545 }, accent { 0xffff3d1f };
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }

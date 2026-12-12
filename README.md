@@ -1,17 +1,18 @@
 # arsonist
 
-Distortion, by daveydidit. Version 0.2.0. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
+Distortion, by daveydidit. Version 0.2.1. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
 Linux, AU and VST3 on macOS.
 
 Six controls: **drive** (warm saturation at the bottom, heavy distortion at the top), **feedback** (a feedbacker's
-tone an octave over the note, swelling in while it sounds), **fuel** (fatter: more low end into the clipper, a second
+tone an octave over the note, swelling in while it sounds), **fat** (fatter: more low end into the clipper, a second
 clipper, sustain), **tone** (dark to bright), **mix** (the input against the rest) and **output**. The level coming
 out follows the level going in whatever the settings, so turning them up changes the sound and not the volume. Twelve
 factory presets in three groups (warm, crunch, burn), and A/B.
 
 0.2.0 added feedback, fuel and mix (and three presets, at the end of the list). At feedback 0, fuel 0, mix 100 it is
 0.1.0 (the same arithmetic: equal to the last bits, 290 dB under the signal or exactly, by compiler), and those are the
-values a 0.1.0 session opens with, so old sessions sound as they did.
+values a 0.1.0 session opens with, so old sessions sound as they did. 0.2.1 calls the fuel dial **fat** (on the page
+and in the host's parameter list); its id is still `fuel`, and nothing else changed.
 
 The editor (`Source/ArsonistEditor.cpp`, 1120 x 854, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from
 the six parameters and what the input is doing: feedback stands a column of sparks on the flue, fuel makes the
