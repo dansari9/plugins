@@ -2,9 +2,9 @@
 
 One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, doubles) and the site's
 `public/dsp/arsonist-core.js`, the same lines in the same order. Both are held to `Tests/vectors.json` (0.1.0's six
-cases, written by the plug-in) and to `Tests/vectors-v3/vectors-v3.json` (0.2.0's ten cases with feedback, fuel and
-mix, written by the site's `tools/arsonist/vectors-v3.mjs`), by `ArsonistTests` and the site's
-`tools/arsonist/engine-test.mjs`: they agree to 5e-9 on both.
+cases, written by the plug-in), `Tests/vectors-v3/vectors-v3.json` (0.2.0's ten cases with feedback, fuel and mix) and
+`Tests/vectors-type/vectors-type.json` (0.3.0's cases across all seven curves and type changes), by `ArsonistTests` and
+the site's `tools/arsonist/engine-test.mjs`: they agree to 5e-9 on all three.
 
 0.2.0 added feedback, fuel and mix. At feedback 0, fuel 0, mix 100 the output is **0.1.0's**: the neutral stages are
 skipped, and what is left is the same arithmetic. `ArsonistTests` runs 0.1.0's engine as released
@@ -25,10 +25,12 @@ holds the difference under 1e-9 per sample and 180 dB under the signal.
 | `feedback` | 0 .. 100 % | 0 | 0.2.0. A feedbacker's tone: an octave over the note being played, swelling in while it sounds |
 | `fuel` | 0 .. 100 % | 0 | 0.2.0. Fattens: lows into the clipper, a second heavier clipper, sustain |
 | `mix` | 0 .. 100 % | 100 | 0.2.0. The input (as late as the output) against everything else |
+| `type` | 0 .. 6 (choice) | 0 (`soft`) | 0.3.0. Curve shape: `soft`, `tube`, `hard`, `fuzz`, `fold`, `rectify`, `crush` |
 
-All six snap to 0.1. The first three are ParameterID version 1, the 0.2.0 ones version 2 (an AU host orders by it, so
-the first three keep their places); in every list they come in this order. On the page the dials read drive,
-feedback, fat, tone, mix, output (since 0.2.1 the `fuel` parameter is shown as "fat", on the page and to the host).
+The first six snap to 0.1; `type` is an integer choice 0..6. The first three are ParameterID version 1, the 0.2.0 ones
+version 2, and `type` version 3 (an AU host orders by it, so old parameters keep their places); in every list they come
+in this order. On the page the controls read type, drive, feedback, fat, tone, mix, output (since 0.2.1 the `fuel`
+parameter is shown as "fat", on the page and to the host).
 
 ## Signal path
 
@@ -138,6 +140,30 @@ dies). Fuel 0 -> 100 at drive 40 on pink noise: 20-80 Hz +7 dB,
 Port note: the pitch tracker takes decisions (threshold crossings), so a last-bit difference in a libm could in
 principle move a crossing by a sample. x86_64 gcc and node agree to 5e-9 on every case; if a feedback case alone
 misses its vector on another machine, compare the pitch estimate over time first.
+
+## 0.3.0: type
+
+`type` (index 6, choice 0..6) replaces step 6's curve at 8x oversampling while leaving the rest of the chain untouched.
+At type 0 (`soft`) the engine runs 0.2.1's own code path (`plain`): every sample is bit for bit 0.2.1's (`testType0`
+checks `Tests/legacy/Engine-0.2.1.h` across three rates, mono and stereo, with all six continuous parameters moving).
+
+| k | id | name | group | curve |
+| --- | --- | --- | --- | --- |
+| 0 | `soft` | soft | smooth | 0.2.1: asymmetric tanh / hard-clip blend |
+| 1 | `tube` | tube | smooth | soft both ways, 1.67x headroom below, resting off centre (`0.25 sqrt(tg)`) |
+| 2 | `hard` | hard | sharp | centred hard clip, +6 dB drive gain |
+| 3 | `fuzz` | fuzz | sharp | soft rail above, hard floor at -0.5 below, bias climbing the rail (`0.04 tg`) |
+| 4 | `fold` | fold | strange | sine wavefolder (`1.25 sqrt(g)`) |
+| 5 | `rect` | rectify | strange | lower half folded up at 0.6x (`2.5 g^0.45`) |
+| 6 | `crush` | crush | strange | mid-tread quantiser with ceiling; steps coarsen as drive rises |
+
+Each curve has a closed-form continuous antiderivative for first-order ADAA and its own drive-gain law (`lawGain`), rest
+bias (`lawBias`), output scale (`lawOut`), auxiliary setting (`lawAux`) and nominal small-signal gain (`lawSmall`).
+`fat`'s second clipper (`tanh(4 (u - 0.2))` at `0.5 f`) stays the same for every type. Off the plain path the loudness
+match's target is guarded (`min(want, max(2 / small, sqrt(pIn) / 0.05))`) so curves that gate or hit nulls in quiet
+passages cannot boost silence. A type change runs a 30 ms move at 8x: 4.5 ms measuring the new curve's 4 kHz low-passed
+variance against the old curve's, then a raised-cosine crossfade scaled to match levels, followed by handing that makeup
+scale back to the loudness match over 40 ms without moving the output. Latency stays 32 samples for every type.
 
 ## The picture's feed
 
