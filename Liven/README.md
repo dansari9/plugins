@@ -1,4 +1,4 @@
-# Liven 0.3.0
+# Liven 0.4.0
 
 Stereo movement for background parts. Five lanes add the same signal to the left and subtract it from the right, leaving the mono sum dry. Accepts mono or stereo input with stereo output. Reports zero latency.
 
@@ -29,7 +29,7 @@ Set `FETCHCONTENT_SOURCE_DIR_JUCE` to use a local JUCE 8.0.15 checkout. On macOS
 
 `LivenTests --render in.f32 out.f32 preset=0 rate_hz=48000` renders interleaved stereo float32 in 128-frame blocks. `--screenshot out.png 1056 1 in.f32 1920 mix=50` captures the real editor after 1920 blocks, with optional parameter values; use `-` instead of the input file for a silent feed. `--shot out.png 100 4 2` captures it with the master at 100 after 4 seconds of wind, at 2x.
 
-The editor is the site panel: a 132 x 47 character grid of 8 x 16 px cells (1056 x 752, resizable from half to double) with the reed bed round the master dial. `Source/Reeds.h` is a line-by-line port of the site's reed option; `Tests/ReedsGolden.h` holds the site's reed tips and dot counts, regenerated with `node Tests/tools/reeds-golden.mjs <site js dir> > Tests/ReedsGolden.h`, and `LivenTests --dots` against the script's `--dots` diffs every dot.
+The editor is the site panel: a 132 x 47 character grid of 8 x 16 px cells (1056 x 752, resizable from half to double) with the reed bed round the master dial. Its header (0.4.0) is the one all the plug-ins share: the title `Liven` in Inter Medium on the left of row 1 (`Assets/Fonts/Inter-Medium.ttf`, weight 500 instanced from `Inter-Variable.ttf`), then `0.0 dB`, the output meter and `daveydidit` on the right; Liven has no presets, so the middle stays empty. `Source/Reeds.h` is a line-by-line port of the site's reed option; `Tests/ReedsGolden.h` holds the site's reed tips and dot counts, regenerated with `node Tests/tools/reeds-golden.mjs <site js dir> > Tests/ReedsGolden.h`, and `LivenTests --dots` against the script's `--dots` diffs every dot.
 
 ## State
 

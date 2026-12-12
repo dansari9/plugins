@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Liven VERSION 0.3.0 LANGUAGES C CXX)
+project(Liven VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,7 @@ juce_add_plugin(Liven
     PLUGIN_CODE Vbrt
     PLUGIN_NAME "Liven"
     PRODUCT_NAME "Liven"
-    DESCRIPTION "Stereo movement"
+    DESCRIPTION "Stereo widener that drifts pitch, pan and delay."
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
