@@ -1669,7 +1669,7 @@ static void testEditorEdges()
     p.stepPreset(1);
     const auto longName = frames(*e);
     CHECK(p.presetName().length() == 62);
-    for (juce::Rectangle<int> r : { juce::Rectangle<int> { 24, 16, 88, 16 }, { 304, 16, 160, 16 } }) // crumb <, and > A B randomize
+    for (juce::Rectangle<int> r : { juce::Rectangle<int> { 24, 16, 408, 16 }, { 624, 16, 408, 16 } }) // Crumb .. <, and > .. output + meter + daveydidit
         CHECK(pixels(shortName.getClippedImage(r)) == pixels(longName.getClippedImage(r)));
     dir.deleteRecursively();
 }
@@ -1706,10 +1706,10 @@ static void testInteraction()
         const auto centre = [&](juce::Component& c, juce::Rectangle<int> area) { return e->getLocalArea(&c, area).toFloat().getCentre(); };
         const auto at = [&](const juce::String& id) { auto* c = find(*e, id); CHECK(c != nullptr); return centre(*c, c->getLocalBounds()); };
         const auto cellsOf = [&](const juce::String& id) { const auto r = find(*e, id)->getBoundsInParent(); return juce::Rectangle<int>(r.getX() / 8, r.getY() / 16, r.getWidth() / 8, r.getHeight() / 16); };
-        // Hit regions: the columns of 0.3.0 for crush, loss and low / high cut, two rows of dials.
-        CHECK(cellsOf("A") == juce::Rectangle<int>(43, 1, 1, 1) && cellsOf("B") == juce::Rectangle<int>(45, 1, 1, 1) && cellsOf("randomize") == juce::Rectangle<int>(49, 1, 9, 1));
-        // no page to open, no auto knob, no bypass button, no other slots, no reverb
-        for (auto* gone : { "C", "D", "verb", "more", "on", "auto", "autoGain", "bypass", "fType", "cutoff", "gate", "dcShift-", "dcShift+", "fOrder-", "fOrder+", "invert-", "invert+" }) CHECK(find(*e, gone) == nullptr);
+        // Hit regions: standard centred header presets, and the columns of 0.3.0 for crush, loss and low / high cut, two rows of dials.
+        CHECK(cellsOf("prev") == juce::Rectangle<int>(51, 1, 3, 1) && cellsOf("preset") == juce::Rectangle<int>(54, 1, 24, 1) && cellsOf("next") == juce::Rectangle<int>(78, 1, 3, 1));
+        // no A/B or randomize on the panel, no page to open, no auto knob, no bypass button, no other slots, no reverb
+        for (auto* gone : { "A", "B", "randomize", "C", "D", "verb", "more", "on", "auto", "autoGain", "bypass", "fType", "cutoff", "gate", "dcShift-", "dcShift+", "fOrder-", "fOrder+", "invert-", "invert+" }) CHECK(find(*e, gone) == nullptr);
         const std::tuple<const char*, const char*, int, int> dials[] = { { "preamp", "drive", 3, 24 }, { "bits", "bits", 15, 24 }, { "rate", "rate", 26, 24 }, { "jitter", "jitter", 37, 24 }, { "dither", "dither", 15, 31 },
             { "approxDev", "anti-alias", 26, 31 }, { "imagesShift", "anti-image", 37, 31 }, { "loss", "loss", 50, 24 }, { "speed", "speed", 59, 24 }, { "drop", "packet loss", 68, 24 }, { "lowCut", "low cut", 79, 24 }, { "highCut", "high cut", 89, 24 },
             { "reso", "resonance", 99, 24 }, { "mix", "mix", 112, 24 }, { "output", "output", 121, 24 } };
@@ -1717,7 +1717,7 @@ static void testInteraction()
         const std::tuple<const char*, const char*, juce::StringArray, int, int> selectors[] = { { "stereo", "stereo", { "stereo", "joint", "mono" }, 3, 34 },
             { "ear", "weighting", { "perceptual", "flat" }, 61, 32 }, { "fill", "packets", { "drop", "repeat" }, 61, 34 }, { "keep", "delta", { "off", "on" }, 61, 36 },
             { "slope", "slope", { "6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB", "72 dB", "96 dB" }, 93, 34 } };
-        juce::StringArray all { "prev", "preset", "next", "A", "B", "randomize", "viz-", "viz", "viz+" };
+        juce::StringArray all { "prev", "preset", "next", "viz-", "viz", "viz+" };
         for (auto& [id, label, x, y] : dials)
         {
             all.add(id);
@@ -1739,7 +1739,7 @@ static void testInteraction()
             CHECK(c != nullptr && c->isVisible() && c->getParentComponent()->getLocalBounds().contains(c->getBoundsInParent()));
             for (int j = i + 1; j < all.size(); ++j) CHECK(!c->getBoundsInParent().intersects(find(*e, all[j])->getBoundsInParent()));
         }
-        CHECK(find(*e, "bits")->getParentComponent()->getNumChildComponents() == all.size() + 2 && all.size() == 9 + 15 + 10);
+        CHECK(find(*e, "bits")->getParentComponent()->getNumChildComponents() == all.size() + 2 && all.size() == 6 + 15 + 10);
         CHECK(!find(*e, "presetMenu")->isVisible() && !find(*e, "vizMenu")->isVisible());
         CHECK(cellsOf("viz-") == juce::Rectangle<int>(3, 4, 2, 1) && cellsOf("viz") == juce::Rectangle<int>(5, 4, 8, 1) && cellsOf("viz+") == juce::Rectangle<int>(13, 4, 2, 1));
         for (auto& [idc, label, x, y] : dials)
@@ -1800,9 +1800,6 @@ static void testInteraction()
         p.setCurrentProgram(3);
         click(at("next")), CHECK(p.getCurrentProgram() == 4);
         click(at("prev")), click(at("prev")), CHECK(p.getCurrentProgram() == 2);
-        click(at("B")), CHECK(p.abSlot() == 1);
-        click(at("A")), CHECK(p.abSlot() == 0);
-        click(at("randomize")), CHECK(p.presetName() == "random");
     }
     folder.deleteRecursively();
 }
@@ -2296,7 +2293,7 @@ static void testLegacyEditor()
 static void testMeter()
 {
     const juce::Colour hot(0xffff2424);
-    const juce::Rectangle<int> picture(24, 80, 1008, 256), light(896, 512, 136, 16), drive(896, 528, 136, 16), output(896, 544, 136, 16), peak(896, 576, 136, 16);
+    const juce::Rectangle<int> picture(24, 80, 1008, 256), light(896, 512, 136, 16), drive(896, 528, 136, 16), output(896, 544, 136, 16), peak(896, 576, 136, 16), headerDb(792, 16, 72, 16), headerMeter(872, 16, 56, 16);
     Proc p;
     p.scope.clock = testClock, testMs = 0;
     set(p, cleanCrush), prepare(p, 48000, 512, 2);
@@ -2322,23 +2319,23 @@ static void testMeter()
     };
     const auto stop = [&] { for (int k = 0; k < 10; ++k) testMs += 1000.0 / 30, timer.timerCallback(); };
     timer.timerCallback();
-    const auto flat = shot(picture);
+    const auto flat = shot(picture), idleHeader = shot(headerMeter), zeroDb = shot(headerDb);
     CHECK(lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
-    play({}, 0.8f); // under full scale: nothing clips
-    CHECK(shot(picture) != flat && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
+    play({}, 0.8f); // under full scale: nothing clips, header meter lights
+    CHECK(shot(picture) != flat && shot(headerMeter) != idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
     play({ { "preamp", 6 } }, 0.8f); // 1.6 x full scale: 4.2 dB off: the drive's meter and the crests
     CHECK(lit(picture) > 4 && lit(light) == 1 && lit(drive) == 4 && lit(output) == 0);
     play({ { "preamp", 48 } }, 0.8f);
     CHECK(lit(drive) == 10); // the meter's end
     play({ { "preamp", 0 }, { "output", 3 } }, 0.95f, 40); // the output past 0 dBFS by 2.5 dB: its meter and the rails
-    CHECK(lit(drive) == 0 && lit(output) >= 2 && lit(output) <= 3 && lit(light) == 1 && lit(picture.withHeight(16)) > 4);
+    CHECK(shot(headerDb) != zeroDb && lit(drive) == 0 && lit(output) >= 2 && lit(output) <= 3 && lit(light) == 1 && lit(picture.withHeight(16)) > 4);
     set(p, "output", 0); // held 0.6 s, then dark, while it plays on
-    play({}, 0.5f, 6), CHECK(lit(output) >= 2 && lit(light) == 1);
+    play({}, 0.5f, 6), CHECK(shot(headerDb) == zeroDb && lit(output) >= 2 && lit(light) == 1);
     play({}, 0.5f, 20), CHECK(lit(output) == 0 && lit(light) == 0);
     play({ { "output", 12 }, { "preamp", 12 } }, 0.8f);
     CHECK(lit(drive) > 0 && lit(output) > 0);
     stop();
-    CHECK(shot(picture) == flat && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0); // stopped: the flat line, nothing lit
+    CHECK(shot(picture) == flat && shot(headerMeter) == idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0); // stopped: the flat line, nothing lit
     const auto inf = shot(peak);
     testMs += 1000, timer.timerCallback();
     CHECK(shot(picture) == flat && shot(peak) == inf); // nothing plays, nothing moves
@@ -2663,18 +2660,18 @@ struct Golden { int program, channels; const char* hash; };
     { 23, 2, "3dd38314799190f0b3a37c7cdacbc1465a9fc03864e2b7a1ba2d85def5c6e6e6" },
     { 24, 2, "4a59ca93339bccf65af8b3c5d2fead29d818041909037212529c3291d908666e" },
 };
-// Editor snapshots of the 0.5.0 UI, same environment gate as the audio.
+// Editor snapshots of the 0.7.0 UI, same environment gate as the audio.
 struct Shot { Variant variant; int percent; const char* hash; };
 [[maybe_unused]] static const Shot shots[] = {
-    { mainPage, 100, "78ba892f4b723df22fc005b8be664ee6f937617aabc910a6280f953fbf48bca5" },
-    { mainPage, 50, "2a08b59a39b5fda4e060498b0166f45726515fe33abae475f06b04e8ac8b6b48" },
-    { mainPage, 200, "bb3e0eb0a3882b9b706085b98fc1bb485fa1ee99a9d37e5c051774b9c5b88877" },
-    { clipping, 100, "edccb663cd51af262ebd9043278c81b83588e00b22dd26b953d5c3160752fac1" },
-    { quiet, 100, "40170b5647d8ee71f30a773338b412528b97ec669f51bd638e006804e91a7675" },
-    { spectrumOf, 100, "4c8bbc1a54792e284ad4553d5ef91593d703d10b1d6349d0fb18486139381594" },
-    { stepsOf, 100, "dd57131559b5f540aeeab319a808ef831aa2119ed7d07b086bf0264c09fb4500" },
-    { packetsOf, 100, "282aa9d3bc2e499152898ed816c1ed0fd09e60320a4fd760c744a97ed2709946" },
-    { crush, 100, "48e5d35ed9c5885930c902f26577ddcbbecbcc2aca90f7c9916af7624b2203d9" },
+    { mainPage, 100, "ebf06534bdcd2f99978cb8ece554c30fd5ea91998fe13147eecba1db2dcd7588" },
+    { mainPage, 50, "877a99cebbdf6785777b01df47817f98ee2e53550fea4df1fbdd09a3f4f31e07" },
+    { mainPage, 200, "80e707c3c92e50372ec2d6e1e55f09531d69dc301b079fe6b09d29368fc2995e" },
+    { clipping, 100, "4648bdc1f9d878d8922cae3619818611ef3bfb7ba9525df2e04a2b8c1fa288e6" },
+    { quiet, 100, "ff3d4049f40a05284d33bd776c08ec8cc70e521fdc5fc92f1093add6c14b87d8" },
+    { spectrumOf, 100, "6fed9afc91721eeefa3847c128f46a3403769d5c7875c49ff30d8cfa652cb50f" },
+    { stepsOf, 100, "3ccc5671e7b327f2e25fd3b8647d0165e76da2f66ee5612e5af555dd2badea1b" },
+    { packetsOf, 100, "4272e9d2cbc8456dd4e8d0bb8171c26275e43ccf017021ba86d15238160c8af4" },
+    { crush, 100, "4f9bf417ddf041cddb16fa10e738f2435258797ad4c63ff7c92d6bc0976c2455" },
 };
 static void testGoldens()
 {
@@ -2734,7 +2731,7 @@ static void testGoldens()
     std::cout << "Environment fingerprints: " << sha(math) << " / " << pixels(probe) << "\nChecked "
               << (matchingMath && !ci ? std::size(sounds) : 0) << " audio hashes and "
               << (matchingMath && matchingRenderer && !ci ? std::size(shots) : 0)
-              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.5.0)"
+              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.7.0)"
               << (ci ? " (skipped on GitHub Actions)\n" : " (matching environments only)\n");
 #endif
 }
