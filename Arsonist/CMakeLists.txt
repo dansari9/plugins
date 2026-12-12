@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Arsonist VERSION 0.2.1 LANGUAGES C CXX)
+project(Arsonist VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,9 +50,10 @@ juce_add_plugin(Arsonist
 
 target_sources(Arsonist PRIVATE Source/Arsonist.cpp Source/ArsonistEditor.cpp)
 
-# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as Rootnote.
+# Geist Mono and Inter Medium (SIL OFL 1.1, Assets/Fonts/OFL.txt & Inter-OFL.txt).
 juce_add_binary_data(ArsonistFonts SOURCES
-    Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf)
+    Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf
+    Assets/Fonts/Inter-Medium.ttf)
 set_target_properties(ArsonistFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_compile_definitions(Arsonist
