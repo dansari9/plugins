@@ -3,6 +3,8 @@
 // every preset once, in short groups that flow into columns, the current one inverted as A / B is. A click (or return)
 // loads and closes; esc, the name again or a click outside closes; the arrow keys walk it; the wheel scrolls it when it is
 // longer than the window. It stands on the editor's cells: `cw` x `ch` design pixels each, Geist Mono at cw / 0.6.
+// gulp 0.5 also uses it for its settings list (js/preset-menu.js's `checked` and `keepOpen`): every row whose `checked` is
+// true is inverted, and a click (or return) chooses and leaves the list open.
 #include <functional>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <vector>
@@ -14,6 +16,9 @@ public:
     struct Group { juce::String name; std::vector<Item> items; };
     std::function<void(int)> onChoose;
     std::function<juce::Font(float size, bool bold)> font;
+    std::function<bool(int)> checked;       // set: the rows it accepts are inverted (instead of the current one)
+    std::function<juce::String(int)> rowId; // set: each row's component ID (else "preset" + id)
+    bool keepOpen = false;                  // a choice leaves the list open
     float cw = 8, ch = 16, drop = 0; // drop: rows the list starts under its cells' top (an editor's rule may stand in the middle of a row)
     juce::Colour page { 0xff0d0d0d }, box { 0xff454545 }, rule { 0xff2c2c2c }, header { 0xff7a7a7a }, text { 0xffbcbcbc }, lit { 0xffefe6d2 };
 
@@ -115,7 +120,7 @@ private:
         int id, index, x, y;
         Row(PresetMenu& m, const Item& item, int k, int cx, int cy) : juce::Button(item.name), menu(m), id(item.id), index(k), x(cx), y(cy)
         {
-            setComponentID("preset" + juce::String(item.id)), setTitle(item.name);
+            setComponentID(m.rowId ? m.rowId(item.id) : "preset" + juce::String(item.id)), setTitle(item.name);
             setWantsKeyboardFocus(false), setMouseClickGrabsKeyboardFocus(false);
             onClick = [this] { menu.choose(id); };
         }
@@ -123,7 +128,7 @@ private:
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { menu.mouseWheelMove(e, w); }
         void paintButton(juce::Graphics& g, bool, bool) override
         {
-            const bool now = id == menu.current;
+            const bool now = menu.checked ? menu.checked(id) : id == menu.current;
             if (now) g.setColour(menu.lit), g.fillRect(getLocalBounds());
             menu.write(g, getName(), menu.cw, 0, now ? menu.page : menu.at == index ? menu.lit : menu.text, now || menu.at == index);
         }
@@ -198,6 +203,11 @@ private:
     }
     void choose(int id)
     {
+        if (keepOpen)
+        {
+            if (onChoose) onChoose(id);
+            return repaint();
+        }
         close();
         if (onChoose) onChoose(id);
     }

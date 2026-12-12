@@ -7,6 +7,9 @@
 // the window: drag, double-click = default and click the value to type, exactly as crumb. The slope's ◆ drags sideways.
 // The cells are drawn in grey, white and red as before; the riso "pump" skin (ascii3/family.py, gulp(ascii=True)) then
 // re-inks every pixel they drew from plates built once per image size, so nothing moves.
+// 0.5 (the plug-ins' standard header, Dec 12): the title "Gulp" in Inter Medium over the grid, "settings v" (a list of
+// trigger and stereo), the output's level and its meter, daveydidit; no presets, A / B or header rule. The dials are
+// murmur's big dial at 0.6 (bigknob.js): a halftone face, a ring of dots in the value's arc, ticks and a needle of dots.
 #include "BinaryData.h"
 #include "Gulp.h"
 #include "PresetMenu.h"
@@ -18,11 +21,13 @@ using namespace juce;
 namespace
 {
 constexpr int C = 120, R = 34, W = 1024, H = 576, L = 22, AX = 25, AW = 70, AT = 5, AH = 14, RX = 98, CY = 22, B = 25;
-constexpr int TY = AT - 2, stepX = AX + AW - 13, syncX = stepX + 3, SX = 44, wordsY = B + 2, secondaryY = B + 4, readoutY = B + 5;
+constexpr int TY = AT - 2, stepX = AX + AW - 13, syncX = stepX + 3, secondaryY = B + 2, readoutY = B + 4;
+constexpr int settingsX = 77, makerX = 116; // the header: settings v, the output's level and meter, daveydidit
 constexpr int invertX = 56, midiX = AX + 5, audioX = AX + 10; // invert centred over the graph; the sc meter from "midi" to "audio"
 constexpr int curveY[] { 5, 7, 9, 12, 14, 16, 19, 21, 23, 26, 28, 30 }; // groups of three fill the column
 constexpr float cw = (float) W / C, ch = (float) H / R;
 const Colour page { 0xff0d0d0d }, white { 0xffececec }, grey { 0xff7a7a7a }, rule { 0xff2c2c2c }, dark { 0xff454545 }, red { 0xffff3d1f }, kick { 0xff5a5a5a }, tag { 0xff1c1c1c };
+const Colour light { 0xffbcbcbc }, dial[] { Colour(0xff2d2c30), Colour(0xff201f23), Colour(0xff2a2a2a) }; // bigknob.js's face and rule
 const Colour cobalt { 0xff5b7cff }, lilac { 0xffa98bff }, sun { 0xffffc83d }, tang { 0xffff6a2f }, pink { 0xffff4f9a }, cream { 0xffefe6d2 }; // riso inks
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
@@ -37,8 +42,12 @@ Font mono(float size, bool bold)
                                          Typeface::createSystemTypefaceFor(BinaryData::GeistMonoSemiBold_ttf, BinaryData::GeistMonoSemiBold_ttfSize) };
     return Font(FontOptions(faces[bold ? 1 : 0]).withPointHeight(size));
 }
+Font inter(float size) // the title: Inter Medium (SIL OFL 1.1), as the mockups' titles
+{
+    static const Typeface::Ptr face = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
+    return Font(FontOptions(face).withPointHeight(size));
+}
 const StringArray triggerWords { "host", "midi", "audio" }, stereoWords { "both", "mid", "side" };
-const int triggerW = triggerWords.joinIntoString(" ").length(), stereoW = stereoWords.joinIntoString(" ").length(); // the cyclers' spans
 const StringArray curveWords(gulp::curveNames, gulp::numCurves), colourWords(gulp::colorNames, gulp::numColors);
 const int modeGap = (AW - colourWords.joinIntoString("").length()) / (gulp::numColors - 1); // first to last: the graph
 
@@ -48,7 +57,8 @@ struct Cell
     Colour fg, bg; // bg transparent: the page
     bool bold = false;
     juce_wchar left = 0; // nonzero: half-cell centring, with the previous glyph's right half clipped to this cell
-    bool operator!=(const Cell& o) const { return c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || left != o.left; }
+    std::array<uint32, 8> dots {}; // free dots (silt's): RGB, radius in % of a cell width in the top byte; 0 = none
+    bool operator!=(const Cell& o) const { return c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || left != o.left || dots != o.dots; }
 };
 enum Mode { merge, under, over }; // braille onto braille: or the dots, keep the old cell, replace it (grid.py)
 using Dots = std::vector<Point<int>>;
@@ -60,6 +70,12 @@ struct Grid
         for (auto p = s.getCharPointer(); !p.isEmpty(); ++x)
             if (const auto c = p.getAndAdvance(); isPositiveAndBelow(x, C) && isPositiveAndBelow(y, R))
                 at[y][x] = { c, fg, bg, bold };
+    }
+    // A dot on its own (grid.js dot, silt's): dx, dy in dots, 2 per cell across and 4 down, at the centres of a 2 x 4 lattice.
+    void dot(int dx, int dy, Colour fg, int radius = 12)
+    {
+        if (!isPositiveAndBelow(dx, 2 * C) || !isPositiveAndBelow(dy, 4 * R)) return;
+        at[dy / 4][dx / 2].dots[(size_t) (dy % 4 * 2 + dx % 2)] = (uint32) radius << 24 | (fg.getARGB() & 0xffffff);
     }
     void centre(int x, int w, int y, String s, Colour fg, bool bold = false)
     {
@@ -94,13 +110,6 @@ struct Grid
             put(x, y, items[k], k == sel ? red : grey, k == sel);
             if (k == sel) put(x, y + 1, String::repeatedString(u("▔"), items[k].length()), red);
         }
-    }
-    // An option cycler, snap's `< name >` in gulp's colours: ‹ and › at the span's edges (white under the pointer), the
-    // chosen name centred between them, red and underlined.
-    void cycler(int x, int w, int y, const String& name, int hover)
-    {
-        put(x, y, u("‹"), hover < 0 ? white : grey), put(x + w - 1, y, u("›"), hover > 0 ? white : grey);
-        centre(x + 1, w - 2, y, name, red, true), centre(x + 1, w - 2, y + 1, String::repeatedString(u("▔"), name.length()), red);
     }
     void toggle(int x, int y, const String& label, bool on, bool dim = false)
     {
@@ -251,18 +260,15 @@ struct Editor : AudioProcessorEditor, Timer
     Slider knobs[6];
     RateValue freeHz;
     Handle slope;
-    Key prev { "prev" }, next { "next" }, name { "preset" }, save { "save" }, slotA { "A" }, slotB { "B" }, invert { "invert" }, loop { "loop" }, ahead { "lookahead" }, free { "free" }, sync { "sync" }, down { "rate-" }, up { "rate+" }, peak { "peak" };
-    Key triggerPrev { "trigger-" }, triggerNext { "trigger+" }, stereoPrev { "stereo-" }, stereoNext { "stereo+" };
+    Key settings { "settings" }, invert { "invert" }, loop { "loop" }, ahead { "lookahead" }, free { "free" }, sync { "sync" }, down { "rate-" }, up { "rate+" }, peak { "peak" };
     OwnedArray<Key> curves, colours;
-    PresetMenu menu;
-    Array<File> listed; // the user's files in it
+    PresetMenu menu; // the settings list: trigger and stereo
     // Attachments after the components they drive, so they are destroyed first.
     std::vector<std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment>> sliderAtt;
     std::vector<std::unique_ptr<ParameterAttachment>> keyAtt;
     double grabbed = 0; // the handle's place in the cycle when the drag began
     Grid shown;
     std::vector<float> drawnFrom; // what the shown grid was built from: the same again means idle
-    String drawnName;
     Image image; // the shown grid in device pixels, re-inked
     std::vector<uint8> plates; // per pixel of the image: see reink()
     Font fonts[2] { mono(1, false), mono(1, true) };
@@ -284,20 +290,14 @@ struct Editor : AudioProcessorEditor, Timer
             layer.addAndMakeVisible(k);
         };
         for (int i = 0; i < 6; ++i)
-            setup(knobs[i], knobSpecs[i].id, cells(knobSpecs[i].x - 1, knobSpecs[i].y - 1, 10, 6));
+            setup(knobs[i], knobSpecs[i].id, cells(knobSpecs[i].x - 1, knobSpecs[i].y - 1, 10, 7)); // name to value
         setup(slope, "slope", {}), setup(freeHz, "freeHz", {}); // placed by refresh(): their value box is all of them
         slope.onDragStart = [this] { grabbed = 0.3 * std::exp2(slope.getValue() / 100); };
         slope.drag = [this](double dx) { slope.setValue(100 * std::log2(jmax(0.01, grabbed + dx / (AW * cw)) / 0.3), sendNotificationSync); };
 
-        prev.onClick = [this] { proc.stepPreset(-1); };
-        next.onClick = [this] { proc.stepPreset(1); };
-        name.onClick = [this] { showPresets(); }, name.setTitle("presets");
-        save.onClick = [this] { proc.saveUserPreset(); };
-        slotA.onClick = [this] { proc.selectAb(0); };
-        slotB.onClick = [this] { proc.selectAb(1); };
         peak.onClick = [this] { proc.feed.held = 0; };
-        for (auto [key, x, w] : { std::tuple { &prev, 30, 2 }, { &name, 33, 29 }, { &next, 62, 2 }, { &save, 67, 4 }, { &slotA, 76, 1 }, { &slotB, 78, 1 } })
-            layer.addAndMakeVisible(*key), key->setBounds(cells(x, 1, w, 1));
+        settings.onClick = [this] { showSettings(); }, settings.setTitle("Settings");
+        layer.addAndMakeVisible(settings), settings.setBounds(cells(settingsX, 1, 10, 1));
         // Keys never toggle themselves: the attachment sets them from the parameter, a click only asks for a value.
         const auto bind = [&](const char* id, std::vector<Key*> keys) {
             auto att = std::make_unique<ParameterAttachment>(*p.apvts.getParameter(id), [keys](float v) {
@@ -322,15 +322,9 @@ struct Editor : AudioProcessorEditor, Timer
         };
         row(curves, "curve", curveWords, 0, 0, 0);
         row(colours, "color", colourWords, AX, CY, modeGap);
-        // trigger and stereo: ‹ name ›, as snap's selectors: the arrows step through the choices and wrap (click, wheel, keys).
-        const auto cycler = [&](const char* id, int n, Key& before, Key& after, int x, int w) {
-            auto* att = bind(id, {});
-            const auto step = [this, att, id, n](int by) { att->setValueAsCompleteGesture((float) ((index(id) + by + n) % n)); };
-            for (auto [key, by, at] : { std::tuple { &before, -1, x }, std::tuple { &after, 1, x + w - 2 } })
-                key->onClick = [step, by = by] { step(by); }, key->onStep = step, key->setBounds(cells(at, wordsY, 2, 2)), layer.addAndMakeVisible(*key);
-        };
-        cycler("trigger", triggerWords.size(), triggerPrev, triggerNext, AX, triggerW);
-        cycler("stereo", stereoWords.size(), stereoPrev, stereoNext, SX, stereoW);
+        // trigger and stereo: chosen in the settings list (ids 0-2 trigger, 3-5 stereo), which stays open.
+        auto* triggerAtt = bind("trigger", {});
+        auto* stereoAtt = bind("stereo", {});
         bind("invert", { &invert }), bind("loop", { &loop }), bind("lookahead", { &ahead });
         bind("tempoSync", { &free, &sync }); // explicit choices: free = 0, sync = 1, including repeated clicks
         // ‹ › step the rate up to 2 bars (an old 4 bars still steps down), or in free a ladder of round frequencies.
@@ -347,9 +341,13 @@ struct Editor : AudioProcessorEditor, Timer
             hz->setValueAsCompleteGesture(to);
         };
         layer.addChildComponent(menu);
-        menu.cw = cw, menu.ch = ch, menu.drop = 0.5f; // under the header's rule
+        menu.cw = cw, menu.ch = ch, menu.drop = 0.5f; // half a row under the header
         menu.font = [](float size, bool bold) { return mono(size, bold); };
-        menu.onChoose = [this](int id) { id < gulp::numPresets ? proc.setCurrentProgram(id) : proc.loadUserPreset(listed[id - gulp::numPresets]); };
+        menu.setComponentID("settingsMenu"), menu.setTitle("settings");
+        menu.keepOpen = true;
+        menu.checked = [this](int id) { return id < 3 ? index("trigger") == id : index("stereo") == id - 3; };
+        menu.rowId = [](int id) { return id < 3 ? "setting:trigger:" + String(id) : "setting:stereo:" + String(id - 3); };
+        menu.onChoose = [triggerAtt, stereoAtt](int id) { (id < 3 ? triggerAtt : stereoAtt)->setValueAsCompleteGesture((float) (id % 3)); };
         down.onClick = [step] { step(-1); };
         up.onClick = [step] { step(1); };
         for (auto [key, r] : { std::pair { &invert, cells(invertX, TY, 8, 1) }, { &loop, cells(AX, secondaryY, 6, 1) }, { &ahead, cells(audioX, secondaryY, 11, 1) }, { &peak, cells(AX, TY, 20, 1) },
@@ -383,27 +381,14 @@ struct Editor : AudioProcessorEditor, Timer
             s.getProperties().set("box", b), s.setBounds(area), s.resized();
     }
 
-    static int hoverOf(const Key& before, const Key& after) { return before.isMouseOver() ? -1 : after.isMouseOver() ? 1 : 0; }
-    // The preset list: the factory's groups, then the user's files.
-    void showPresets()
+    // The settings list under "settings v": trigger (host / midi / audio) and stereo (both / mid / side), the chosen ones inverted.
+    void showSettings()
     {
         if (menu.isVisible()) return menu.close();
-        std::vector<PresetMenu::Group> groups;
-        for (const auto& g : gulp::presetGroups())
-        {
-            groups.push_back({ g.name, {} });
-            for (int i : g.presets) groups.back().items.push_back({ proc.getProgramName(i), i });
-        }
-        listed = proc.userPresets();
-        groups.push_back({ "user", {} });
-        int current = proc.preset;
-        for (int k = 0; k < listed.size(); ++k)
-        {
-            const auto user = listed[k].getFileNameWithoutExtension();
-            groups.back().items.push_back({ user, gulp::numPresets + k });
-            if (proc.preset < 0 && user == proc.presetName()) current = gulp::numPresets + k;
-        }
-        menu.open(std::move(groups), current, { 2, 2, C - 4, R - 5 });
+        std::vector<PresetMenu::Group> groups { { "trigger", {} }, { "stereo", {} } };
+        for (int k = 0; k < 3; ++k)
+            groups[0].items.push_back({ triggerWords[k], k }), groups[1].items.push_back({ stereoWords[k], 3 + k });
+        menu.open(std::move(groups), -1, { settingsX, 2, 18, 14 });
     }
     void timerCallback() override
     {
@@ -412,44 +397,50 @@ struct Editor : AudioProcessorEditor, Timer
             now.push_back(param->getValue());
         const auto& f = proc.feed;
         now.insert(now.end(), { f.phase.load(), f.duck.load(), f.held.load(), (float) f.live.load(), f.scLevel.load(), f.outLevel.load(),
-                                f.bpm.load(), (float) proc.preset.load(), (float) proc.abSlot(), (float) hoverOf(triggerPrev, triggerNext),
-                                (float) hoverOf(stereoPrev, stereoNext) });
+                                f.bpm.load() });
         for (size_t k = 0; k < gulp::Feed::bins; ++k)
             now.insert(now.end(), { f.lo[k].load(), f.hi[k].load() });
-        if (now == drawnFrom && proc.presetName() == drawnName)
+        if (now == drawnFrom)
             return;
-        drawnFrom = std::move(now), drawnName = proc.presetName();
+        drawnFrom = std::move(now);
         refresh();
+        if (menu.isVisible()) menu.repaint(); // a host's change of trigger or stereo
     }
 
-    // A round braille dial, 8 x 4 cells = 16 x 16 dots: a dotted 270 degree track, the value arc (centred: from the top)
-    // and a two-dot needle, layered as common.py's knob: track grey, arc red (merged), needle white (over).
+    // murmur's big dial at 0.6 (bigknob.js, the site's dials): 11 cells across, centred on the cell boundary x + 4 and
+    // 11 dots under row y's top; a halftone face, 91 ring dots lit along the value's arc (centred: from the top), 25
+    // ticks and a needle of dots. The name above it, the value under it.
     static void knob(Grid& g, int x, int y, float norm, const String& name, const String& valueText, bool centred, bool dim)
     {
-        Dots track, arc, needle;
-        const double c = 7.5, r = 7.2, v = 270.0 * norm;
-        for (int t = 0; t <= 270; t += 3)
+        constexpr double k = 0.6;
+        const double cx = 2 * (x + 4) - 0.5, cy = 4 * y + 11, v = jlimit(0.0, 1.0, (double) norm);
+        const Colour unlit = dim ? dial[2] : dark, lit = dim ? dark : red, needle = dim ? grey : white;
+        const auto round = [](double t) { return (int) std::floor(t + 0.5); }; // JavaScript's Math.round
+        const auto P = [&](double px, double py, Colour col, int r) { g.dot(round(cx + (px - 19.5) * k), round(cy + (py - 20) * k), col, r); };
+        const auto mark = [&](double a, double r, Colour col, int size) { P(round(19.5 + r * std::sin(a)), round(20 - r * std::cos(a)), col, size); };
+        const auto angle = [](double t) { return (t - 0.5) * MathConstants<double>::pi * 1.5; };
+        for (int dy = -14; dy <= 14; ++dy)
+            for (int dx = -14; dx <= 14; ++dx)
+                if (dx * dx + dy * dy <= 192 && (dx + dy) % 3 == 0)
+                    P(round(19.5 + dx), round(20.0 + dy), dial[dx - dy > 3 ? 0 : 1], 8);
+        for (int i = 0; i <= 90; ++i)
         {
-            const double a = degreesToRadians(225.0 + t);
-            ((centred ? jmin(135.0, v) <= t && t <= jmax(135.0, v) : t <= v) ? arc : track).push_back({ (int) (c + r * std::sin(a)), (int) (c - r * std::cos(a)) });
+            const double t = i / 90.0;
+            mark(angle(t), 16, (centred ? t >= jmin(0.5, v) && t <= jmax(0.5, v) : t <= v) ? lit : unlit, 13);
         }
-        const double a = degreesToRadians(225 + v), sn = std::sin(a), cs = std::cos(a);
-        for (auto [x0, y0, len] : { std::tuple { c, c, r - 2 }, { c + 0.5, c + 0.5, r - 2.5 } }) // common.py's dotline, Python rounding
-        {
-            const int steps = (int) jmax(std::abs(len * sn), std::abs(len * cs)) + 1;
-            for (int k = 0; k < steps; ++k)
-                needle.push_back({ (int) std::nearbyint(x0 + len * sn * k / jmax(1, steps - 1)), (int) std::nearbyint(y0 - len * cs * k / jmax(1, steps - 1)) });
-        }
-        g.braille(x, y, 8, 4, track, dim ? rule : dark), g.braille(x, y, 8, 4, arc, dim ? dark : red), g.braille(x, y, 8, 4, needle, dim ? grey : white, over);
+        for (int i = 0; i <= 24; ++i)
+            mark(angle(i / 24.0), 18, i % 6 == 0 ? grey : dial[2], 8);
+        for (int r = 1; r <= 12; ++r)
+            mark(angle(v), r, needle, 12);
         g.centre(x - 3, 14, y - 1, name, dim ? dark : grey);
-        g.centre(x - 3, 14, y + 4, valueText, dim ? grey : white, !dim);
+        g.centre(x - 3, 14, y + 5, valueText, dim ? grey : white, !dim);
     }
 
     void refresh()
     {
         Grid g;
         const auto& feed = proc.feed;
-        const int curve = index("curve"), trigger = index("trigger"), colour = index("color"), stereo = index("stereo"), r = index("rate");
+        const int curve = index("curve"), trigger = index("trigger"), colour = index("color"), r = index("rate");
         const bool isFree = value("tempoSync") < 0.5f, inverted = value("invert") > 0.5f, live = feed.live.load();
         const double s = std::exp2(value("slope") / 100.0), depth = value("depth") / 100.0, soothe = value("soothe") / 100.0;
         // The graph is the time since the cycle began (the beat in sync): the nudge slides the curve along it in sync,
@@ -463,15 +454,14 @@ struct Editor : AudioProcessorEditor, Timer
             const int j = jmin(1023, (int) x);
             return 1 - depth * (table[(size_t) j] + (x - j) * (table[(size_t) j + 1] - table[(size_t) j]));
         };
-        // Header: name, preset number and name with prev / next, save, A / B, maker.
-        g.put(2, 1, "gulp", white, true);
-        g.put(30, 1, u("‹"), grey), g.put(63, 1, u("›"), grey), g.put(67, 1, "save", grey); // ‹ ›: also the rate's
-        g.put(33, 1, proc.preset >= 0 ? String(proc.preset.load()).paddedLeft('0', 2) : String("--"), grey);
-        g.centre(36, 26, 1, proc.presetName(), white, true);
-        for (int k = 0; k < 2; ++k)
-            g.put(76 + 2 * k, 1, k == 0 ? "A" : "B", proc.abSlot() == k ? page : grey, proc.abSlot() == k, proc.abSlot() == k ? white : Colour());
-        g.right(C - 3, 1, "daveydidit", dark);
-        g.put(2, 2, String::repeatedString(u("─"), C - 4), rule), g.put(2, R - 2, String::repeatedString(u("─"), C - 4), rule);
+        // Header (the title is drawn over the grid by paint()): settings v, the output's level and a dotted meter of the
+        // output peak (-54..0 dBFS), daveydidit. No rule under it.
+        const float out = feed.outLevel.load();
+        g.put(settingsX, 1, "settings v", grey);
+        g.right(makerX - 21, 1, text("output"), light);
+        g.meter(makerX - 19, 1, 7, 1, 1, 3, (Decibels::gainToDecibels(out, -100.0f) + 54) / 54, red);
+        g.right(makerX, 1, "daveydidit", dark);
+        g.put(2, R - 2, String::repeatedString(u("─"), C - 4), rule);
         for (int j = 3; j < R - 2; ++j)
             g.put(L, j, u("│"), rule), g.put(RX - 1, j, u("│"), rule);
 
@@ -569,20 +559,20 @@ struct Editor : AudioProcessorEditor, Timer
         }
         if (live) g.put(ph, AT + AH, u("▲"), red);
 
-        // The modes across the graph's width; the bottom strip: trigger, loop (dim in host sync, which never reads it),
-        // lookahead under "audio" (dim unless the audio trigger, the only one it acts on), stereo, nudge / thresh / soothe.
+        // The modes across the graph's width; the bottom strip: loop (dim in host sync, which never reads it), lookahead
+        // (dim unless the audio trigger, the only one it acts on), the sidechain meter, nudge / thresh / soothe. Trigger and
+        // stereo are in the settings list.
         g.words(AX, CY, colourWords, colour, modeGap);
         g.put(L + 1, B - 1, String::repeatedString(u("─"), RX - L - 2), rule);
-        g.put(AX, B, "trigger", grey), g.cycler(AX, triggerW, wordsY, triggerWords[jlimit(0, 2, trigger)], hoverOf(triggerPrev, triggerNext)), g.toggle(AX, secondaryY, "loop", value("loop") > 0.5f, trigger == 0);
+        g.toggle(AX, secondaryY, "loop", value("loop") > 0.5f, trigger == 0);
         g.toggle(audioX, secondaryY, "lookahead", value("lookahead") > 0.5f, trigger != 2);
-        g.put(SX, B, "stereo", grey), g.cycler(SX, stereoW, wordsY, stereoWords[jlimit(0, 2, stereo)], hoverOf(stereoPrev, stereoNext));
         for (const auto& k : knobSpecs)
             knob(g, k.x, k.y, proc.apvts.getParameter(k.id)->getValue(), k.name, text(k.id), k.centred,
                  (std::strcmp(k.id, "thresh") == 0 && trigger != 2) || (std::strcmp(k.id, "split") == 0 && colour != 1 && colour != 2));
         // Dotted meters: the sidechain follower against the threshold (a full-height tick, white when the audio trigger
         // listens; the bar red above it) under midi .. audio, -60..0 dB; the output peak under its knob, 2 rows of a
         // 4-dot bar, -54..0 dBFS, red at 0.
-        const float sc = feed.scLevel.load(), thresh = value("thresh"), out = feed.outLevel.load();
+        const float sc = feed.scLevel.load(), thresh = value("thresh");
         const bool listening = trigger == 2;
         g.put(AX, readoutY, "sc", grey);
         g.meter(midiX, readoutY, 10, 1, 1, 3, (Decibels::gainToDecibels(sc, -100.0f) + 60) / 60, Decibels::gainToDecibels(sc) > thresh && listening ? red : grey);
@@ -632,6 +622,11 @@ struct Editor : AudioProcessorEditor, Timer
             reinkArea(image.getBounds());
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
+        // The title, as the site sets it (js/main.js panelTitle): Inter Medium at 1.8 cells, column 3 on row 1's baseline,
+        // unprinted white (#ececec).
+        const float w = (float) getWidth() / C, h = (float) getHeight() / R, size = w / 0.6f;
+        g.setColour(white), g.setFont(inter(1.8f * w));
+        g.drawSingleLineText("Gulp", roundToInt(3.0f * w), roundToInt(h + (h - 1.3f * size) / 2 + 1.005f * size));
     }
     // family.py's gulp() plates for this image size, in its pixels (the editor at 2x, 2048 x 1152): accents pink, the
     // plot's curve heating pink -> tang -> sun across the beat, the band row tang, the bottom row tang -> pink -> sun, the
@@ -710,6 +705,31 @@ struct Editor : AudioProcessorEditor, Timer
         const auto& c = shown.at[j][i];
         const auto r = pixelsOf(i, j);
         g.setColour(c.bg.isTransparent() ? page : c.bg), g.fillRect(r);
+        for (size_t k = 0; k < c.dots.size(); ++k) // hard-edged pixel discs, as SiltEditor::drawCell and grid.js rasterise them
+            if (const auto d = c.dots[k])
+            {
+                const double cell = (double) image.getWidth() / C, radius = jmax(0.6, cell * (double) (d >> 24) / 100);
+                const double x = (2 * i + (double) (k % 2) + 0.5) * cell / 2, y = (4 * j + (double) (k / 2) + 0.5) * (double) image.getHeight() / R / 4;
+                const int x0 = (int) std::floor(x - radius), x1 = (int) std::floor(x + radius), y0 = (int) std::floor(y - radius), y1 = (int) std::floor(y + radius);
+                const double a = (x1 - x0 + 1) / 2.0, b = (y1 - y0 + 1) / 2.0;
+                g.setColour(Colour(0xff000000 | (d & 0xffffff)));
+                for (int row = y0; row <= y1; ++row)
+                {
+                    const int edge = jmin(row - y0, y1 - row);
+                    int inset = 0;
+                    if (x1 - x0 >= 2 && y1 - y0 >= 2)
+                    {
+                        if (x1 - x0 <= 5)
+                            inset = edge == 0 ? (x1 - x0 == 5 && y1 - y0 >= 5 ? 2 : 1) : (edge == 1 && x1 - x0 == 5 && y1 - y0 >= 5 ? 1 : 0);
+                        else
+                        {
+                            const double t = (row + 0.5 - y0 - b) / b;
+                            inset = roundToInt(a * (1 - std::sqrt(jmax(0.0, 1 - t * t))));
+                        }
+                    }
+                    g.fillRect(r.getIntersection({ x0 + inset, row, x1 - x0 + 1 - 2 * inset, 1 }));
+                }
+            }
         if (c.c == ' ' && c.left <= ' ') return;
         Graphics::ScopedSaveState state(g);
         g.reduceClipRegion(r), g.setColour(c.fg); // nothing spills into a neighbour, which may be redrawn alone

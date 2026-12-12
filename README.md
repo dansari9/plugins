@@ -1,8 +1,8 @@
 # gulp
 
-Sidechain pumping and ducking for dance music, by daveydidit. Version 0.4.2. Zero latency unless audio-trigger lookahead
-is on (5 ms), mono or stereo, with an optional mono or stereo sidechain input. One screen, no menus: 12 curves, 10 factory presets, user
-presets and A/B.
+Sidechain pumping and ducking for dance music, by daveydidit. Version 0.5.0. Zero latency unless audio-trigger lookahead
+is on (5 ms), mono or stereo, with an optional mono or stereo sidechain input. One screen and one settings list: 12 curves; the 10 factory
+presets are the host's program list.
 
 Drop it on a bass, pad or bus and it pumps in time with the track straight away. Pick a curve, set how deep and how
 long, and choose what fires it: the host tempo (**host**), MIDI notes (**midi**, each note-on at its sample) or the kick
@@ -12,6 +12,17 @@ does with the mode: **vol** (level), **lows** / **highs** (only below / above th
 channels, the mid or the side. **soothe** rounds the curve's hard corners (the same blur in the graph and the audio), so
 the attack eases in; MIDI/audio envelopes also taper to full level at the cycle boundaries. Changes to a soothed
 shape crossfade over 20 ms to avoid automation steps; soothe at zero preserves the original DSP.
+
+## 0.5.0
+
+- The plug-ins' standard header (Dec 12): the title **Gulp** (Inter Medium), **settings v**, the output's level and a dotted
+  meter of the output peak, daveydidit. No presets, A/B or header rule in the editor; the factory presets stay in the host's
+  program list (and saved sessions keep their preset and A/B state).
+- **settings v** opens a list of trigger (host / midi / audio) and stereo (both / mid / side), the chosen ones inverted; a
+  click or return chooses and the list stays open; esc, **settings v** again or a click outside closes it. The cyclers are gone;
+  loop and lookahead move up two rows and the sidechain meter one.
+- The six dials are murmur's big dial at 0.6 (a halftone face, a ring of dots in the value's arc, ticks and a needle of
+  dots); the value sits a row lower. Same parameters, IDs, codes and saved state; the sound is unchanged (bit-exact).
 
 ## 0.4.2
 
@@ -59,15 +70,15 @@ soothe is off. 0.1.0 and 0.2.0 sessions load with lookahead off.
 
 ## Editor
 
-One 120 × 34 cell grid in Geist Mono (scales 50–200 %, the size is saved with the session), printed in a multicolour riso
+One 120 × 34 cell grid in Geist Mono (scales 50–200 %, the size is saved with the session; the title in Inter Medium over it), printed in a multicolour riso
 "pump" skin: cream text, pink / tangerine / sun accents by region, a cobalt-lilac shadow and a dim braille field in the
-graph. Left: the curve list. Middle: one cycle as a tide — the gain line heating from pink to sun across the cycle, the audio that passes as shaded water under it, the sidechain's kick as
+graph. Header: Gulp, settings v (trigger and stereo), the output's level and meter, daveydidit. Left: the curve list. Middle: one cycle as a tide — the gain line heating from pink to sun across the cycle, the audio that passes as shaded water under it, the sidechain's kick as
 a grey ghost, the playhead and a ruler in fractions of the rate. The nudge slides the curve against the beat; the kick
 and the ruler stay put. Above it: the gain reduction (dotted) and its held peak (click it, or start the transport, to
 reset), invert, the rate (‹ › step from 1/32 to 2 bars; a session saved at 4 bars keeps it; in **free** the Hz value, drag or click to type) and sync / free.
 Drag the ◆ sideways to change the slope (double-click resets, click "slope n%" to type). Below: the modes, then
-trigger, loop (dim with the host trigger, which ignores it), lookahead (under audio, dim unless the audio trigger), the sidechain meter, stereo, nudge (ms), thresh and
-soothe. Right: depth, split (live for lows and highs), output and its meter. With the host's transport stopped the graph holds still; with no transport at all (standalone) it runs.
+loop (dim with the host trigger, which ignores it), lookahead (dim unless the audio trigger), the sidechain meter, nudge (ms), thresh and
+soothe as big dials. Right: depth, split (live for lows and highs), output and its meter. With the host's transport stopped the graph holds still; with no transport at all (standalone) it runs.
 Every dial drags vertically, double-click resets, click its value to type.
 
 ## Build and test
@@ -79,9 +90,10 @@ cmake -S Gulp -B Gulp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build Gulp/build --target Gulp_VST3 Gulp_Standalone GulpTests
 xvfb-run -a Gulp/build/GulpTests                     # Linux; on macOS run it directly
 Gulp/build/GulpTests --screenshot editor.png        # the editor at 100 % (2x pixels), preset 03 with a kick
+Gulp/build/GulpTests --screenshot-menu menu.png     # the same with the settings list open
 ```
 
 On macOS add the `Gulp_AU` target; the AU validates with `auval -v aumf Gulp Dwks` (a MIDI-controlled effect, so Logic
 can route a MIDI track into it from the plug-in header's side-chain menu).
 
-Geist Mono is under the SIL Open Font License (`Assets/Fonts/OFL.txt`).
+Geist Mono is under the SIL Open Font License (`Assets/Fonts/OFL.txt`), as is Inter (`Assets/Fonts/Inter-OFL.txt`).
