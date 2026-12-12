@@ -1,118 +1,321 @@
-// arsonist's editor: Astra's cabin on top (Cabin.h, 160 x 53 cells of 7 x 14), and one slim row under it in the family's
-// 8 x 16 cells: `< preset >`, A B, and six dials: drive, feedback, fat, tone, mix, output (the site's order and
-// columns: rings on one pitch of 18 cells, at 39, 57, 75, 93, 111, 129). 1120 x 854 design pixels, scaled with the
-// window (50-200 %, fixed aspect) as crumb's. The row is crumb's: text is Geist Mono in its cells, the dials are its
-// braille rings, the controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
-// the value to type), the preset's name opens the family's list. Nothing else is on the page.
-// At 30 Hz the editor reads what the audio thread left in the processor's feed, moves the picture's inputs toward
-// the parameters, and asks the cabin for its grid; only cells that changed are composited and repainted. The spark
-// column (feedback) glows with the engine's own tone (feed.swell) while audio runs, and breathes by itself otherwise.
+// arsonist's editor: Astra's cabin on top (Cabin.h, 160 x 53 cells of 7 x 14), and one row under it in the family's
+// 8 x 16 cells (9 rows, 1120 x 886 design pixels, scaled 50-200 % with fixed aspect): the type of distortion (a window
+// on the engine's curve over `< name >`, the name opening a grouped list over the cabin's foot) and six big dials
+// (murmur's dial at 0.68): drive, feedback, fat, tone, mix, output, evenly spaced across the strip. The standard header
+// stands on the cabin's top line (row 1, cols 3..136): the title "Arsonist" in Inter Medium, `< preset >` centred (the
+// name opening the grouped preset list below it), the output reading and a live 7-cell peak meter, and daveydidit. No
+// A/B on the page. Controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
+// the value to type). Matches the site's public/js/arsonist-panel.js.
 #include "ArsonistEditor.h"
 #include "Arsonist.h"
 #include "BinaryData.h"
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wshadow", "-Wconversion", "-Wfloat-conversion", "-Wimplicit-int-conversion", "-Wshorten-64-to-32")
 #include "Cabin.Paint.h"
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+#include "Curve.h"
 #include "PresetMenu.h"
+#include <array>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 using namespace juce;
 
 namespace
 {
-constexpr int W = arsonist::editorWidth, H = arsonist::editorHeight, cabinH = arsonist::cabinHeight, stripH = H - cabinH;
-constexpr int C = 140, R = 7; // the row's cells: row 0 is the stepper's, rows 1..6 a dial's label, ring and value
-constexpr float cw = 8, ch = 16;
-constexpr int stepperY = 48, dialsY = 8; // design pixels under the cabin: the stepper on the row's middle, the dials half a row off it
-constexpr int prevX = 3, slotX = 5, slotW = 14, nextX = 20, abX = 24; // `<` and `>` stand still: the slot holds the longest name and two cells either side
-// by parameter (drive, tone, output, feedback, fuel, mix); on the page they read drive, feedback, fat, tone, mix, output
-// (0.2.1: the fuel parameter's dial is labelled "fat"; its id is still `fuel`)
-constexpr int numDials = 6; // the type has no dial
-constexpr int dialX[numDials] { 39, 93, 129, 57, 75, 111 };
+constexpr int W = arsonist::editorWidth, H = arsonist::editorHeight, cabinH = arsonist::cabinHeight;
+constexpr float cw = 8.0f, ch = 16.0f;
+
+// Header sheet: on the cabin's top line (y = 16..32 design px, cols 3..136).
+constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
+constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
+constexpr int outRightX = 115, meterX = 117, meterW = 7, makerRightX = 136;
+
+// Strip sheet: half a row down into the 9-row strip (y = cabinH + 8 .. cabinH + 136, cols 5..134).
+constexpr int dialsX = 5, dialsY = cabinH + 8, dialsCols = 130, dialsRows = 8;
+constexpr int typeX = 7, typeW = 12, typeH = 7;
+
+// The six dials by parameter index (drive, tone, output, feedback, fuel, mix); on the page they stand left to right as
+// drive (28), feedback (47), fat (66), tone (85), mix (104), output (123).
+constexpr int numDials = 6;
+constexpr int dialX[numDials] { 28, 85, 123, 47, 66, 104 };
 constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix" };
-const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, dim { 0xff454545 }, accent { 0xffff3d1f };
+
+const Colour page { 0xff0d0d0d }, primary { 0xffececec }, light { 0xffbcbcbc }, muted { 0xff7a7a7a };
+const Colour dim { 0xff454545 }, rule { 0xff2c2c2c }, rule2 { 0xff2a2a2a }, accent { 0xffff3d1f };
+const Colour faceHi { 0xff2d2c30 }, faceLo { 0xff201f23 };
+
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
 constexpr uint8 brailleBit(int dx, int dy) { return (uint8) (dy == 3 ? 0x40 << dx : 1 << (dy + 3 * dx)); }
-Typeface::Ptr face(bool bold)
+int jsRound(double x) { return (int) std::floor(x + 0.5); }
+
+Typeface::Ptr monoFace(bool bold)
 {
     static const Typeface::Ptr faces[] { Typeface::createSystemTypefaceFor(BinaryData::GeistMonoRegular_ttf, BinaryData::GeistMonoRegular_ttfSize),
                                          Typeface::createSystemTypefaceFor(BinaryData::GeistMonoSemiBold_ttf, BinaryData::GeistMonoSemiBold_ttfSize) };
     return faces[bold ? 1 : 0];
 }
-Font mono(float size, bool bold) { return Font(FontOptions(face(bold)).withPointHeight(size)); }
-int rowTop(int row) { return row == 0 ? stepperY : dialsY + (row - 1) * (int) ch; } // a row's top, in design pixels under the cabin
-constexpr int split = 28; // the stepper's row has the cells left of this column, the dials' rows the ones right of it (the two lattices overlap)
-bool used(int i, int j) { return (j == 0) == (i < split); }
+Typeface::Ptr titleFace()
+{
+    static const Typeface::Ptr face = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
+    return face;
+}
+Font mono(float size, bool bold) { return Font(FontOptions(monoFace(bold)).withPointHeight(size)); }
 
+struct Dot
+{
+    Colour fg;
+    uint8 radius = 0; // % of cell width; 0 = empty
+    bool operator!=(const Dot& o) const { return radius != o.radius || (radius != 0 && fg != o.fg); }
+};
 struct Cell
 {
     juce_wchar c = ' ';
     Colour fg, bg; // bg transparent: the page
     bool bold = false;
     juce_wchar left = 0; // nonzero: half-cell centring, with the previous glyph's right half clipped to this cell
-    bool operator!=(const Cell& o) const { return c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || left != o.left; }
+    std::array<Dot, 8> dots {}; // per-dot colours and radii (2 across x 4 down, grid.js dot())
+    bool operator!=(const Cell& o) const
+    {
+        if (c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || left != o.left)
+            return true;
+        for (size_t q = 0; q < 8; ++q)
+            if (dots[q] != o.dots[q])
+                return true;
+        return false;
+    }
 };
-enum Mode { merge, under, over }; // braille onto braille: or the dots, keep the old cell, replace it
+enum Mode { merge, under, over };
 using Dots = std::vector<std::pair<int, int>>;
-struct Grid // crumb's
+
+struct Grid
 {
-    Cell at[R][C];
+    int cols, rows;
+    std::vector<Cell> cells;
+
+    Grid(int c, int r) : cols(c), rows(r), cells((size_t) (c * r)) {}
+    Cell& cell(int x, int y) { return cells[(size_t) (y * cols + x)]; }
+    const Cell& cell(int x, int y) const { return cells[(size_t) (y * cols + x)]; }
+
     void put(int x, int y, const String& s, Colour fg, bool bold = false, Colour bg = {})
     {
         for (auto p = s.getCharPointer(); !p.isEmpty(); ++x)
-            if (const auto c = p.getAndAdvance(); isPositiveAndBelow(x, C) && isPositiveAndBelow(y, R))
-                at[y][x].c = c, at[y][x].fg = fg, at[y][x].bg = bg, at[y][x].bold = bold, at[y][x].left = 0;
+            if (const auto chCode = p.getAndAdvance(); isPositiveAndBelow(x, cols) && isPositiveAndBelow(y, rows))
+                cell(x, y) = { chCode, fg, bg, bold, 0, {} };
     }
+    void right(int x, int y, const String& s, Colour fg, bool bold = false) { put(x - s.length() + 1, y, s, fg, bold); }
     void centre(int x, int w, int y, String s, Colour fg, bool bold = false)
     {
         s = s.substring(0, w), x += (w - s.length()) / 2;
         put(x, y, s, fg, bold);
         if ((w - s.length()) % 2 != 0)
             for (int k = 0; k <= s.length(); ++k)
-                if (isPositiveAndBelow(x + k, C) && isPositiveAndBelow(y, R))
-                    at[y][x + k] = { k < s.length() ? s[k] : ' ', fg, {}, bold, k > 0 ? s[k - 1] : ' ' };
+                if (isPositiveAndBelow(x + k, cols) && isPositiveAndBelow(y, rows))
+                    cell(x + k, y) = { k < s.length() ? s[k] : ' ', fg, {}, bold, k > 0 ? s[k - 1] : ' ', {} };
     }
-    void braille(int x, int y, int w, int h, const Dots& dots, Colour fg, Mode mode = merge) // dots in a 2w x 4h space
+    void braille(int x, int y, int w, int h, const Dots& pts, Colour fg, Mode mode = merge)
     {
         std::vector<uint8> bits((size_t) (w * h));
-        for (auto [dx, dy] : dots)
+        for (auto [dx, dy] : pts)
             if (isPositiveAndBelow(dx, 2 * w) && isPositiveAndBelow(dy, 4 * h))
                 bits[(size_t) (dy / 4 * w + dx / 2)] |= brailleBit(dx % 2, dy % 4);
         for (int j = 0; j < h; ++j)
             for (int i = 0; i < w; ++i)
-                if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, C) && isPositiveAndBelow(y + j, R))
+                if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, cols) && isPositiveAndBelow(y + j, rows))
                 {
-                    auto& cell = at[y + j][x + i];
-                    const bool old = cell.c >= 0x2800 && cell.c <= 0x28ff;
-                    if (old && mode == under) continue;
-                    cell = { (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) cell.c - 0x2800 : 0))), fg, {}, false, 0 };
+                    auto& dst = cell(x + i, y + j);
+                    const bool old = dst.c >= 0x2800 && dst.c <= 0x28ff;
+                    if (old && mode == under)
+                        continue;
+                    dst = { (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) dst.c - 0x2800 : 0))), fg, {}, false, 0, {} };
                 }
     }
+    void dot(int dx, int dy, Colour fg, uint8 radius = 12, Mode mode = over)
+    {
+        if (!isPositiveAndBelow(dx, 2 * cols) || !isPositiveAndBelow(dy, 4 * rows))
+            return;
+        auto& dst = cell(dx / 2, dy / 4);
+        if (mode == under && dst.c != ' ')
+            return;
+        auto& d = dst.dots[(size_t) ((dy & 3) * 2 + (dx & 1))];
+        if (d.radius == 0 || mode == over)
+            d = { fg, radius };
+    }
+    void meter(int x, int y, int w, int h, int from, int to, double fraction, Colour on)
+    {
+        const int lit = jsRound(jlimit(0.0, 1.0, fraction) * (double) (2 * w));
+        Dots off, lights;
+        for (int k = 0; k < 2 * w; ++k)
+            for (int t = from; t < to; ++t)
+                (k < lit ? lights : off).push_back({ k, t });
+        braille(x, y, w, h, off, rule);
+        braille(x, y, w, h, lights, on, over);
+    }
 };
-// gulp's dial, as crumb draws it: a round braille ring of 16 x 16 dots, the value's arc and a two-dot needle, its name
-// over it and its value under it.
-void knob(Grid& g, int x, int y, double norm, const String& label, const String& text)
+
+// Murmur's big dial (site public/js/bigknob.js at scale 0.68): halftone face, 91-dot value ring, 25 ticks, white needle.
+void bigKnob(Grid& g, int xc, int cy, double norm, double scale = 0.68)
 {
-    Dots track, arc, needle;
-    norm = jlimit(0.0, 1.0, norm);
-    const double c = 7.5, r = 7.2, v = 270 * norm;
-    for (int t = 0; t <= 270; t += 3)
+    const double cx = 2.0 * xc - 0.5, v = jlimit(0.0, 1.0, norm);
+    const auto putDot = [&](int px, int py, Colour col, uint8 r) {
+        g.dot(jsRound(cx + ((double) px - 19.5) * scale), jsRound((double) cy + ((double) py - 20.0) * scale), col, r);
+    };
+    const auto mark = [&](double a, double r, Colour col, uint8 size) {
+        putDot(jsRound(19.5 + r * std::sin(a)), jsRound(20.0 - r * std::cos(a)), col, size);
+    };
+    const auto angle = [](double t) { return (t - 0.5) * arsonist::pi * 1.5; };
+    for (int dy = -14; dy <= 14; ++dy)
+        for (int dx = -14; dx <= 14; ++dx)
+        {
+            if (dx * dx + dy * dy > 192 || (dx + dy) % 3 != 0)
+                continue;
+            putDot(jsRound(19.5 + dx), jsRound(20.0 + dy), dx - dy > 3 ? faceHi : faceLo, 8);
+        }
+    for (int i = 0; i <= 90; ++i)
     {
-        const double a = degreesToRadians(225.0 + t);
-        (t <= v ? arc : track).push_back({ (int) (c + r * std::sin(a)), (int) (c - r * std::cos(a)) });
+        const double t = (double) i / 90.0;
+        mark(angle(t), 16.0, t <= v ? accent : dim, 13);
     }
-    const double a = degreesToRadians(225 + v), sn = std::sin(a), cs = std::cos(a);
-    for (auto [x0, y0, len] : { std::tuple { c, c, r - 2 }, { c + 0.5, c + 0.5, r - 2.5 } })
-    {
-        const int steps = (int) jmax(std::abs(len * sn), std::abs(len * cs)) + 1;
-        for (int k = 0; k < steps; ++k)
-            needle.push_back({ (int) std::nearbyint(x0 + len * sn * k / jmax(1, steps - 1)), (int) std::nearbyint(y0 - len * cs * k / jmax(1, steps - 1)) });
-    }
-    g.braille(x, y, 8, 4, track, dim), g.braille(x, y, 8, 4, arc, accent), g.braille(x, y, 8, 4, needle, primary, over);
-    g.centre(x - 3, 14, y - 1, label, muted), g.centre(x - 3, 14, y + 4, text, primary, true);
+    for (int i = 0; i <= 24; ++i)
+        mark(angle((double) i / 24.0), 18.0, i % 6 == 0 ? muted : rule2, 8);
+    for (int r = 1; r <= 12; ++r)
+        mark(angle(v), (double) r, primary, 12);
 }
+
+// One rendered cell-grid sheet (head or strip), caching its device-pixel image and redrawing only changed cells.
+struct Sheet
+{
+    int cols, rows;
+    Rectangle<int> design;
+    Grid shown;
+    Image image;
+    Font fonts[2] { mono(1, false), mono(1, true) };
+
+    Sheet(int c, int r, Rectangle<int> d) : cols(c), rows(r), design(d), shown(c, r) {}
+
+    Rectangle<int> pixelsOf(int i, int j) const
+    {
+        const auto px = [this](int k) { return roundToInt((float) k * (float) image.getWidth() / (float) cols); };
+        const auto py = [this](int k) { return roundToInt((float) k * (float) image.getHeight() / (float) rows); };
+        return Rectangle<int>::leftTopRightBottom(px(i), py(j), px(i + 1), py(j + 1));
+    }
+    void drawCell(Graphics& g, int i, int j)
+    {
+        const auto& c = shown.cell(i, j);
+        const auto r = pixelsOf(i, j);
+        Graphics::ScopedSaveState state(g);
+        g.reduceClipRegion(r);
+        g.setColour(c.bg.isTransparent() ? page : c.bg), g.fillRect(r);
+        const float w = (float) image.getWidth() / (float) cols, h = (float) image.getHeight() / (float) rows;
+        const float x = (float) r.getX(), y = (float) r.getY();
+        if (c.c != ' ' || c.left > ' ')
+        {
+            g.setColour(c.fg);
+            if (c.c >= 0x2800 && c.c <= 0x28ff)
+            {
+                const float rad = 0.15f * w;
+                for (int q = 0; q < 8; ++q)
+                    if ((c.c - 0x2800) & brailleBit(q % 2, q / 2))
+                        g.fillEllipse(x + (float) r.getWidth() * (0.3f + 0.4f * (float) (q % 2)) - rad, y + (float) r.getHeight() * (0.125f + 0.25f * (float) (q / 2)) - rad, 2 * rad, 2 * rad);
+            }
+            else
+            {
+                const auto glyph = [&](juce_wchar code, float offset) {
+                    const float gx = (c.left != 0 ? (float) i * w : x + ((float) r.getWidth() - w) / 2.0f) + offset;
+                    if (const auto id = fonts[c.bold ? 1 : 0].getTypefacePtr()->getNominalGlyphForCodepoint(code))
+                    {
+                        const float size = w / 0.6f; // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em
+                        const uint16_t at = (uint16_t) *id;
+                        const Point<float> origin { gx, y + (h - 1.3f * size) / 2.0f + 1.005f * size };
+                        g.setFont(fonts[c.bold ? 1 : 0]);
+                        g.getInternalContext().drawGlyphs({ &at, 1 }, { &origin, 1 }, {});
+                    }
+                };
+                if (c.left != 0)
+                    glyph(c.left, -w / 2.0f), glyph(c.c, w / 2.0f);
+                else
+                    glyph(c.c, 0.0f);
+            }
+        }
+        // Per-dot hard-edged pixel discs (site grid.js lines 225-243)
+        const int x0 = r.getX(), y0 = r.getY(), x1 = r.getRight(), y1 = r.getBottom();
+        for (int q = 0; q < 8; ++q)
+        {
+            const auto& d = c.dots[(size_t) q];
+            if (d.radius == 0)
+                continue;
+            const float rad = jmax(0.6f, w * (float) d.radius / 100.0f);
+            const float dx = ((float) (2 * i + (q & 1)) + 0.5f) * w / 2.0f;
+            const float dy = ((float) (4 * j + (q >> 1)) + 0.5f) * h / 4.0f;
+            const int px0 = (int) std::floor(dx - rad), px1 = (int) std::floor(dx + rad);
+            const int py0 = (int) std::floor(dy - rad), py1 = (int) std::floor(dy + rad);
+            const float a = (float) (px1 - px0 + 1) / 2.0f, b = (float) (py1 - py0 + 1) / 2.0f;
+            g.setColour(d.fg);
+            for (int row = jmax(py0, y0); row <= jmin(py1, y1 - 1); ++row)
+            {
+                const int edge = jmin(row - py0, py1 - row);
+                int inset = 0;
+                if (px1 - px0 >= 2 && py1 - py0 >= 2)
+                {
+                    if (px1 - px0 <= 5)
+                        inset = edge == 0 ? (px1 - px0 == 5 && py1 - py0 >= 5 ? 2 : 1) : edge == 1 && px1 - px0 == 5 && py1 - py0 >= 5 ? 1 : 0;
+                    else
+                    {
+                        const float v = ((float) row + 0.5f - (float) py0 - b) / b;
+                        inset = jsRound((double) a * (1.0 - std::sqrt((double) jmax(0.0f, 1.0f - v * v))));
+                    }
+                }
+                const int left = jmax(x0, px0 + inset), right = jmin(x1, px1 + 1 - inset);
+                if (right > left)
+                    g.fillRect(left, row, right - left, 1);
+            }
+        }
+    }
+    void show(const Grid& g, Component& owner, Rectangle<int> localArea)
+    {
+        std::optional<Graphics> context;
+        if (image.isValid())
+            context.emplace(image);
+        const auto area = localArea.toFloat();
+        const float sx = area.getWidth() / (float) cols, sy = area.getHeight() / (float) rows;
+        const auto cellArea = [&](int i, int j) { return Rectangle<float>(area.getX() + sx * (float) i, area.getY() + sy * (float) j, sx, sy); };
+        for (int j = 0; j < rows; ++j)
+            for (int i = 0, first = -1, last = -1; i <= cols; ++i)
+            {
+                if (i < cols && g.cell(i, j) != shown.cell(i, j))
+                {
+                    shown.cell(i, j) = g.cell(i, j), first = first < 0 ? i : first, last = i;
+                    if (context)
+                        drawCell(*context, i, j);
+                }
+                else if (first >= 0 && (i == cols || i - last > 8))
+                {
+                    owner.repaint(cellArea(first, j).getUnion(cellArea(last, j)).getSmallestIntegerContainer());
+                    first = -1;
+                }
+            }
+    }
+    void paint(Graphics& g, Rectangle<int> localArea)
+    {
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        const int iw = jmax(1, roundToInt((float) localArea.getWidth() * scale));
+        const int ih = jmax(1, roundToInt((float) localArea.getHeight() * scale));
+        if (image.getWidth() != iw || image.getHeight() != ih)
+        {
+            image = Image(Image::RGB, iw, ih, false, SoftwareImageType());
+            const float fontSize = (float) iw / (float) cols / 0.6f;
+            fonts[0] = mono(fontSize, false), fonts[1] = mono(fontSize, true);
+            Graphics ig(image);
+            ig.fillAll(page);
+            for (int j = 0; j < rows; ++j)
+                for (int i = 0; i < cols; ++i)
+                    drawCell(ig, i, j);
+        }
+        g.drawImageTransformed(image, AffineTransform::scale((float) localArea.getWidth() / (float) iw, (float) localArea.getHeight() / (float) ih)
+                                          .translated((float) localArea.getX(), (float) localArea.getY()));
+    }
+};
 
 // Controls draw nothing: the grid shows them. The value box only appears while a value is typed.
 struct Look : LookAndFeel_V4
@@ -131,15 +334,17 @@ struct Look : LookAndFeel_V4
 };
 struct Key : Button
 {
-    std::function<void(int)> onStep; // the stepper's arrows: the wheel and the arrow keys step too
+    std::function<void(int)> onStep; // the stepper's arrows and curve window: wheel and arrow keys step too
     float wheel = 0;
     explicit Key(const String& id) : Button(id) { setComponentID(id), setRepaintsOnMouseActivity(false); }
     void paintButton(Graphics&, bool, bool) override {}
     void mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& w) override
     {
-        if (!onStep) return Button::mouseWheelMove(e, w);
+        if (!onStep)
+            return Button::mouseWheelMove(e, w);
         wheel += (std::abs(w.deltaY) > 0 ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
-        if (std::abs(wheel) >= 0.12f) onStep(wheel > 0 ? 1 : -1), wheel = 0;
+        if (std::abs(wheel) >= 0.12f)
+            onStep(wheel > 0 ? 1 : -1), wheel = 0;
     }
     bool keyPressed(const KeyPress& k) override
     {
@@ -156,22 +361,25 @@ struct Editor : AudioProcessorEditor, Timer
     Look look;
     Component layer; // the controls, in design pixels
     Slider knobs[numDials];
-    Key prev { "prev" }, next { "next" }, name { "preset" }, slotA { "A" }, slotB { "B" };
+    Key prev { "prev" }, next { "next" }, name { "preset" };
+    Key typeWindow { "typeWindow" }, typePrev { "typePrev" }, typeName { "type" }, typeNext { "typeNext" };
     PresetMenu menu;
+    PresetMenu typeMenu { "typeMenu", "types", "type" };
 
     // the picture
     arsonist::cabin::FxCabin cabin;
-    arsonist::cabin::Painter cabinPainter { face(true) };
-    std::unique_ptr<arsonist::cabin::Grid> drawn = std::make_unique<arsonist::cabin::Grid>(); // the cabin as last asked for
+    arsonist::cabin::Painter cabinPainter { monoFace(true) };
+    std::unique_ptr<arsonist::cabin::Grid> drawn = std::make_unique<arsonist::cabin::Grid>();
     arsonist::Picture picture;
     bool held = false, started = false;
     double tickAt = 0, heardAt = -1e9;
     uint32_t seenBlocks = 0;
+    float blockPeak = 0;
+    double riderLevel = 0, meterLevel = 0;
 
-    // the row
-    Grid shown;
-    Image image; // the shown row, in device pixels
-    Font fonts[2] { mono(1, false), mono(1, true) };
+    // the two cell sheets
+    Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
+    Sheet dials { dialsCols, dialsRows, { dialsX * (int) cw, dialsY, dialsCols * (int) cw, dialsRows * (int) ch } };
 
     explicit Editor(ArsonistProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -182,7 +390,7 @@ struct Editor : AudioProcessorEditor, Timer
         {
             auto& k = knobs[i];
             auto* param = proc.apvts.getParameter(arsonist::ids[i]);
-            k.setSliderStyle(Slider::RotaryVerticalDrag), k.setTextBoxStyle(Slider::TextBoxBelow, false, 80, 16);
+            k.setSliderStyle(Slider::RotaryVerticalDrag), k.setTextBoxStyle(Slider::TextBoxBelow, false, 14 * (int) cw, (int) ch);
             k.setTitle(dialNames[i]), k.setComponentID(arsonist::ids[i]), k.setRepaintsOnMouseActivity(false);
             k.setRange(0, 1, 0);
             k.textFromValueFunction = [param](double) { return minus(param->getCurrentValueAsText()); };
@@ -195,21 +403,37 @@ struct Editor : AudioProcessorEditor, Timer
                 if (const float legal = param->convertTo0to1(param->convertFrom0to1(jlimit(0.0f, 1.0f, (float) knobs[i].getValue()))); std::abs(legal - param->getValue()) > 1e-7f)
                     param->setValueNotifyingHost(legal);
             };
-            k.setBounds((dialX[i] - 1) * (int) cw, cabinH + dialsY, 10 * (int) cw, 6 * (int) ch);
+            k.setBounds((dialX[i] - 3) * (int) cw, dialsY, 14 * (int) cw, dialsRows * (int) ch);
             layer.addAndMakeVisible(k);
         }
+        // Header preset stepper
         prev.onClick = [this] { proc.stepPreset(-1); };
         next.onClick = [this] { proc.stepPreset(1); };
         prev.onStep = next.onStep = [this](int by) { proc.stepPreset(by); };
         name.onClick = [this] { showPresets(); };
-        slotA.onClick = [this] { proc.selectAb(0); };
-        slotB.onClick = [this] { proc.selectAb(1); };
-        for (auto [key, x, w] : { std::tuple { &prev, prevX - 1, 3 }, { &name, slotX, slotW }, { &next, nextX - 1, 3 }, { &slotA, abX, 1 }, { &slotB, abX + 2, 1 } })
-            layer.addAndMakeVisible(*key), key->setBounds(x * (int) cw, cabinH + stepperY, w * (int) cw, (int) ch);
-        prev.setTitle("previous preset"), next.setTitle("next preset"), name.setTitle("presets"), slotA.setTitle("slot A"), slotB.setTitle("slot B");
+        prev.setTitle("previous preset"), name.setTitle("presets"), next.setTitle("next preset");
+        for (auto [key, x, w] : { std::tuple { &prev, prevX - 1, 3 }, { &name, slotX, slotW }, { &next, nextX - 1, 3 } })
+            layer.addAndMakeVisible(*key), key->setBounds(x * (int) cw, headY, w * (int) cw, (int) ch);
+
+        // Type curve window and stepper
+        typeWindow.onClick = [this] { proc.stepType(1); };
+        typePrev.onClick = [this] { proc.stepType(-1); };
+        typeNext.onClick = [this] { proc.stepType(1); };
+        typeWindow.onStep = typePrev.onStep = typeNext.onStep = [this](int by) { proc.stepType(by); };
+        typeName.onClick = [this] { showTypes(); };
+        typeWindow.setTitle("next type (the curve)"), typePrev.setTitle("previous type"), typeName.setTitle("types"), typeNext.setTitle("next type");
+        layer.addAndMakeVisible(typeWindow), typeWindow.setBounds(typeX * (int) cw, dialsY, typeW * (int) cw, typeH * (int) ch);
+        const int typeRowY = dialsY + typeH * (int) ch;
+        for (auto [key, x, w] : { std::tuple { &typePrev, typeX - 1, 3 }, { &typeName, typeX + 2, typeW - 4 }, { &typeNext, typeX + typeW - 2, 3 } })
+            layer.addAndMakeVisible(*key), key->setBounds(x * (int) cw, typeRowY, w * (int) cw, (int) ch);
+
         layer.addChildComponent(menu);
         menu.font = [](float size, bool bold) { return mono(size, bold); };
         menu.onChoose = [this](int id) { proc.setCurrentProgram(id); };
+
+        layer.addChildComponent(typeMenu);
+        typeMenu.font = [](float size, bool bold) { return mono(size, bold); };
+        typeMenu.onChoose = [this](int id) { proc.setType(id); };
 
         const int stored = proc.editorWidth; // read first: setting the limits already resizes
         setResizable(true, false);
@@ -223,21 +447,40 @@ struct Editor : AudioProcessorEditor, Timer
     ~Editor() override { setLookAndFeel(nullptr); }
 
     float value(int i) const { return proc.apvts.getRawParameterValue(arsonist::ids[i])->load(); }
-    // The preset list opens upward and stands wholly on the cabin, its foot on the row's top edge (so it never covers
-    // the drive dial): a head and four names a group.
+
+    // The preset list opens downward under the header, half a row clear (row 2.5 = y 40 px).
     void showPresets()
     {
-        if (menu.isVisible()) return menu.close();
+        typeMenu.close();
+        if (menu.isVisible())
+            return menu.close();
         std::vector<PresetMenu::Group> groups;
         for (const auto& g : arsonist::presetGroups())
         {
             groups.push_back({ g.name, {} });
-            for (int i : g.presets) groups.back().items.push_back({ proc.getProgramName(i), i });
+            for (int i : g.presets)
+                groups.back().items.push_back({ proc.getProgramName(i), i });
         }
-        constexpr int tall = 7; // three groups of four side by side, and the box
-        const float top = (float) cabinH / ch - tall;
-        menu.drop = top - std::floor(top);
-        menu.open(std::move(groups), proc.preset.load(), { prevX, (int) std::floor(top), C - 2 * prevX, tall });
+        menu.drop = 0.5f;
+        menu.open(std::move(groups), proc.preset.load(), { headX, 2, headCols, 7 });
+    }
+    // The types list opens upward on the cabin's foot, over the curve window (y = cabinH - 96 = 646 px).
+    void showTypes()
+    {
+        menu.close();
+        if (typeMenu.isVisible())
+            return typeMenu.close();
+        std::vector<PresetMenu::Group> groups;
+        for (const auto& g : arsonist::typeGroups())
+        {
+            groups.push_back({ g.name, {} });
+            for (int i : g.types)
+                groups.back().items.push_back({ arsonist::typeNames[i], i });
+        }
+        constexpr int tall = 6;
+        const float top = (float) cabinH / ch - (float) tall;
+        typeMenu.drop = top - std::floor(top);
+        typeMenu.open(std::move(groups), proc.type(), { typeX, (int) std::floor(top), 38, tall });
     }
     void resized() override
     {
@@ -246,55 +489,81 @@ struct Editor : AudioProcessorEditor, Timer
     }
     Rectangle<int> cabinArea() const { return { 0, 0, getWidth(), roundToInt((float) getHeight() * cabinH / H) }; }
     Rectangle<int> stripArea() const { return getLocalBounds().withTop(cabinArea().getBottom()); }
+    Rectangle<int> designToLocal(Rectangle<int> d) const
+    {
+        const float sx = (float) getWidth() / (float) W, sy = (float) getHeight() / (float) H;
+        return Rectangle<int>::leftTopRightBottom(roundToInt((float) d.getX() * sx), roundToInt((float) d.getY() * sy),
+                                                  roundToInt((float) d.getRight() * sx), roundToInt((float) d.getBottom() * sy));
+    }
 
-    // ---- the picture
+    // ---- the picture, riders and live peak meter
     void hold(const arsonist::Picture* p)
     {
         held = p != nullptr;
-        if (held) picture = *p;
+        if (held)
+            picture = *p, riderLevel = p->level, meterLevel = 0.0, blockPeak = 0.0f;
         timerCallback();
     }
-    // The picture's inputs: the parameters, eased (80 ms) so a preset's jump is a move; the input's breathing with the
-    // design's own smoothing (31 % of the last value per 50 ms) and its onsets with the design's fall (to 62 % per 50 ms).
-    // The spark column's glow follows the engine's feedback tone (feed.swell, eased over 120 ms) while something plays,
-    // and breathes on its own otherwise (the host stopped calling, or bypassed).
     void advance(double seconds, double now)
     {
-        if (const auto blocks = proc.blocks.load(std::memory_order_relaxed); blocks != seenBlocks) seenBlocks = blocks, heardAt = now;
-        const bool live = now - heardAt < 150 && !proc.bypassed.load(std::memory_order_relaxed); // the host stopped calling, or bypasses: nothing is heard
-        const double energy = live ? (double) proc.feed.energy.load(std::memory_order_relaxed) : 0, onset = live ? (double) proc.feed.hit.load(std::memory_order_relaxed) : 0;
+        if (const auto blocks = proc.blocks.load(std::memory_order_relaxed); blocks != seenBlocks)
+        {
+            seenBlocks = blocks, heardAt = now;
+            blockPeak = proc.feed.peak.exchange(0.0f, std::memory_order_relaxed);
+        }
+        const bool live = now - heardAt < 150 && !proc.bypassed.load(std::memory_order_relaxed);
+        const double energy = live ? (double) proc.feed.energy.load(std::memory_order_relaxed) : 0.0;
+        const double onset = live ? (double) proc.feed.hit.load(std::memory_order_relaxed) : 0.0;
         const double target[6] { value(arsonist::Drive) / 100.0, value(arsonist::Tone) / 100.0, (double) value(arsonist::Output),
                                  value(arsonist::Feedback) / 100.0, value(arsonist::Fuel) / 100.0, value(arsonist::Mix) / 100.0 };
         double* at[6] { &picture.drive, &picture.tone, &picture.outputDb, &picture.feedback, &picture.fuel, &picture.mix };
-        const double ease = started ? 1 - std::exp(-seconds / 0.08) : 1;
+        const double ease = started ? 1.0 - std::exp(-seconds / 0.08) : 1.0;
         for (int i = 0; i < 6; ++i)
         {
             *at[i] += (target[i] - *at[i]) * ease;
-            if (std::abs(target[i] - *at[i]) < (i == 2 ? 0.01 : 0.0005)) *at[i] = target[i];
+            if (std::abs(target[i] - *at[i]) < (i == 2 ? 0.01 : 0.0005))
+                *at[i] = target[i];
         }
-        if (!live) picture.swell = -1;
+        if (!live)
+            picture.swell = -1.0;
         else
         {
             const double to = jlimit(0.0, 1.0, (double) proc.feed.swell.load(std::memory_order_relaxed));
-            picture.swell = picture.swell < 0 ? to : picture.swell + (to - picture.swell) * (1 - std::exp(-seconds / 0.12));
+            picture.swell = picture.swell < 0 ? to : picture.swell + (to - picture.swell) * (1.0 - std::exp(-seconds / 0.12));
         }
-        picture.env += (energy - picture.env) * (1 - std::pow(0.31, seconds / 0.05));
-        if (picture.env < 1e-4 && energy <= 0) picture.env = 0;
+        picture.env += (energy - picture.env) * (1.0 - std::pow(0.31, seconds / 0.05));
+        if (picture.env < 1e-4 && energy <= 0.0)
+            picture.env = 0.0;
         picture.hit = jmax(onset, picture.hit * std::pow(0.62, seconds / 0.05));
-        if (picture.hit < 1e-3) picture.hit = 0;
+        if (picture.hit < 1e-3)
+            picture.hit = 0.0;
         picture.seconds += seconds;
+
+        // Curve riders: input's swing (sqrt(2) * feed.env), 20 ms attack, 150 ms release.
+        const double rideTo = live ? std::sqrt(2.0) * (double) proc.feed.env.load(std::memory_order_relaxed) : 0.0;
+        riderLevel += (rideTo - riderLevel) * (1.0 - std::exp(-seconds / (rideTo > riderLevel ? 0.02 : 0.15)));
+        if (riderLevel < 1e-4 && rideTo <= 0.0)
+            riderLevel = 0.0;
+
+        // Output meter: murmur's mapping (sqrt(peak), eased 10/s).
+        const double meterTo = live ? jlimit(0.0, 1.0, std::sqrt((double) jmax(0.0f, blockPeak))) : 0.0;
+        meterLevel += (meterTo - meterLevel) * (1.0 - std::exp(-10.0 * seconds));
+        if (meterLevel < 1e-4 && meterTo <= 0.0)
+            meterLevel = 0.0;
+
         started = true;
     }
     void timerCallback() override
     {
         const double now = Time::getMillisecondCounterHiRes();
-        const double seconds = tickAt > 0 ? jlimit(0.0, 0.1, (now - tickAt) / 1000) : 0;
+        const double seconds = tickAt > 0 ? jlimit(0.0, 0.1, (now - tickAt) / 1000.0) : 0.0;
         tickAt = now;
-        for (int i = 0; i < numDials; ++i) // the parameters move the dials (also while one is typed into: not its text)
+        for (int i = 0; i < numDials; ++i)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
-                if (const double v = proc.apvts.getParameter(arsonist::ids[i])->getValue(); std::abs(v - k.getValue()) > 1e-6) k.setValue(v, dontSendNotification);
-        if (!held) advance(seconds, now);
-        // the cabin: the rows whose cells changed are repainted (the painter composites only those cells)
+                if (const double v = proc.apvts.getParameter(arsonist::ids[i])->getValue(); std::abs(v - k.getValue()) > 1e-6)
+                    k.setValue(v, dontSendNotification);
+        if (!held)
+            advance(seconds, now);
         arsonist::cabin::Fx fx;
         fx.feedback = picture.feedback, fx.fuel = picture.fuel, fx.mix = picture.mix, fx.swell = picture.swell;
         const auto& g = cabin.frame(picture.drive, picture.tone, picture.outputDb, picture.env, picture.hit, picture.seconds, fx);
@@ -308,108 +577,64 @@ struct Editor : AudioProcessorEditor, Timer
         {
             *drawn = g;
             const float rowHigh = (float) cabinArea().getHeight() / (float) arsonist::cabin::rows;
-            repaint(Rectangle<float>(0, rowHigh * (float) top, (float) getWidth(), rowHigh * (float) (bottom + 1 - top)).getSmallestIntegerContainer());
+            repaint(Rectangle<float>(0.0f, rowHigh * (float) top, (float) getWidth(), rowHigh * (float) (bottom + 1 - top)).getSmallestIntegerContainer());
         }
         refresh();
     }
 
-    // ---- the row
+    // ---- header and strip sheets
     void refresh()
     {
-        Grid g;
-        g.put(prevX, 0, "<", prev.isMouseOver() ? primary : muted), g.centre(slotX, slotW, 0, proc.presetName(), primary, true), g.put(nextX, 0, ">", next.isMouseOver() ? primary : muted);
-        for (int k = 0; k < 2; ++k)
-            if (proc.abSlot() == k) g.put(abX + 2 * k, 0, k == 0 ? "A" : "B", page, true, primary);
-            else g.put(abX + 2 * k, 0, k == 0 ? "A" : "B", (k == 0 ? slotA : slotB).isMouseOver() ? primary : dim);
+        // Header row (cols 3..136, row 1 from top of editor)
+        Grid hg(headCols, headRows);
+        hg.put(prevX - headX, 0, "<", prev.isMouseOver() ? primary : muted);
+        hg.centre(slotX - headX, slotW, 0, proc.presetName(), primary, true);
+        hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
+        const auto* outParam = proc.apvts.getParameter(arsonist::ids[arsonist::Output]);
+        hg.right(outRightX - headX, 0, minus(outParam->getCurrentValueAsText()), light);
+        hg.meter(meterX - headX, 0, meterW, 1, 1, 3, meterLevel, accent);
+        hg.right(makerRightX - headX, 0, "daveydidit", dim);
+        head.show(hg, *this, designToLocal(head.design));
+
+        // Strip (cols 5..134, 8 rows centred in the 9-row strip)
+        Grid dg(dialsCols, dialsRows);
+        const int tx = typeX - dialsX;
+        const int t = proc.type();
+        const auto dots = arsonist::curve_view::windowDots(typeW, typeH, t, (double) value(arsonist::Drive) / 100.0, riderLevel);
+        const auto putDots = [&](const Dots& list, Colour ink, uint8 radius) {
+            for (auto [dx, dy] : list)
+                dg.dot(2 * tx + dx, dy, ink, radius);
+        };
+        putDots(dots.frame, typeWindow.isMouseOver() ? muted : dim, 12);
+        putDots(dots.curve, accent, 12);
+        putDots(dots.riders, primary, 20);
+        dg.put(tx, typeH, "<", typePrev.isMouseOver() ? primary : muted);
+        dg.centre(tx + 2, typeW - 4, typeH, arsonist::typeNames[t], primary, true);
+        dg.put(tx + typeW - 1, typeH, ">", typeNext.isMouseOver() ? primary : muted);
+
         for (int i = 0; i < numDials; ++i)
         {
             const auto* param = proc.apvts.getParameter(arsonist::ids[i]);
-            knob(g, dialX[i], 2, param->getValue(), dialNames[i], minus(param->getCurrentValueAsText()));
+            const int xc = dialX[i] + 4 - dialsX;
+            bigKnob(dg, xc, 18, (double) param->getValue());
+            dg.centre(xc - 7, 14, 0, dialNames[i], muted);
+            dg.centre(xc - 7, 14, 7, minus(param->getCurrentValueAsText()), primary, true);
         }
-        show(g);
-    }
-    Rectangle<float> cellArea(int i, int j) const // a cell of the row, in the editor's own pixels
-    {
-        const auto strip = stripArea().toFloat();
-        const float sx = strip.getWidth() / C, sy = strip.getHeight() / stripH;
-        return { sx * (float) i, strip.getY() + sy * (float) rowTop(j), sx, sy * ch };
-    }
-    // Cells that differ from the shown grid are redrawn into the image; runs of them on a row are repainted.
-    void show(const Grid& g)
-    {
-        std::optional<Graphics> context;
-        if (image.isValid()) context.emplace(image);
-        for (int j = 0; j < R; ++j)
-            for (int i = 0, first = -1, last = -1; i <= C; ++i)
-            {
-                if (i < C && used(i, j) && g.at[j][i] != shown.at[j][i])
-                {
-                    shown.at[j][i] = g.at[j][i], first = first < 0 ? i : first, last = i;
-                    if (context) drawCell(*context, i, j);
-                }
-                else if (first >= 0 && (i == C || i - last > 8))
-                {
-                    repaint(cellArea(first, j).getUnion(cellArea(last, j)).getSmallestIntegerContainer());
-                    first = -1;
-                }
-            }
+        dials.show(dg, *this, designToLocal(dials.design));
     }
     void paint(Graphics& g) override
     {
         cabinPainter.paint(g, cabinArea(), *drawn);
-        const auto strip = stripArea();
-        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
-        const int iw = jmax(1, roundToInt((float) strip.getWidth() * scale)), ih = jmax(1, roundToInt((float) strip.getHeight() * scale));
-        if (image.getWidth() != iw || image.getHeight() != ih)
+        g.setColour(page), g.fillRect(stripArea());
+        const auto headLocal = designToLocal(head.design);
+        head.paint(g, headLocal);
         {
-            image = Image(Image::RGB, iw, ih, false, SoftwareImageType());
-            fonts[0] = mono((float) iw / C / 0.6f, false), fonts[1] = mono((float) iw / C / 0.6f, true);
-            Graphics ig(image);
-            ig.fillAll(page);
-            for (int j = 0; j < R; ++j)
-                for (int i = 0; i < C; ++i) drawCell(ig, i, j);
+            const float cellW = (float) headLocal.getWidth() / (float) headCols;
+            g.setColour(primary);
+            g.setFont(Font(FontOptions(titleFace()).withPointHeight(1.8f * cellW)));
+            g.drawText("Arsonist", headLocal, Justification::centredLeft, false);
         }
-        g.drawImageTransformed(image, AffineTransform::scale((float) strip.getWidth() / (float) iw, (float) strip.getHeight() / (float) ih).translated(0.0f, (float) strip.getY()));
-    }
-    Rectangle<int> pixelsOf(int i, int j) const // a cell in the image's pixels, snapped to whole pixels
-    {
-        const auto px = [this](int k) { return roundToInt((float) k * (float) image.getWidth() / C); };
-        const auto py = [this](int y) { return roundToInt((float) y * (float) image.getHeight() / stripH); };
-        return Rectangle<int>::leftTopRightBottom(px(i), py(rowTop(j)), px(i + 1), py(rowTop(j) + (int) ch));
-    }
-    // One cell as the family draws it (the site's grid.js): Geist Mono at a cell's width / 0.6, braille as round dots.
-    void drawCell(Graphics& g, int i, int j)
-    {
-        if (!used(i, j)) return;
-        const auto& c = shown.at[j][i];
-        const auto r = pixelsOf(i, j);
-        Graphics::ScopedSaveState state(g);
-        g.reduceClipRegion(r); // nothing spills into a neighbour, which may be redrawn alone
-        g.setColour(c.bg.isTransparent() ? page : c.bg), g.fillRect(r);
-        if (c.c == ' ' && c.left <= ' ') return;
-        const float w = (float) image.getWidth() / C, h = (float) image.getHeight() * ch / stripH, x = (float) r.getX(), y = (float) r.getY();
-        g.setColour(c.fg);
-        if (c.c >= 0x2800 && c.c <= 0x28ff)
-        {
-            const float rad = 0.15f * w;
-            for (int q = 0; q < 8; ++q)
-                if ((c.c - 0x2800) & brailleBit(q % 2, q / 2))
-                    g.fillEllipse(x + (float) r.getWidth() * (0.3f + 0.4f * (float) (q % 2)) - rad, y + (float) r.getHeight() * (0.125f + 0.25f * (float) (q / 2)) - rad, 2 * rad, 2 * rad);
-            return;
-        }
-        const auto glyph = [&](juce_wchar code, float offset) {
-            const float gx = (c.left != 0 ? (float) i * w : x + ((float) r.getWidth() - w) / 2) + offset;
-            if (const auto id = fonts[c.bold ? 1 : 0].getTypefacePtr()->getNominalGlyphForCodepoint(code))
-            {
-                const float size = w / 0.6f; // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em
-                const uint16_t at = (uint16_t) *id;
-                const Point<float> origin { gx, y + (h - 1.3f * size) / 2 + 1.005f * size };
-                g.setFont(fonts[c.bold ? 1 : 0]);
-                g.getInternalContext().drawGlyphs({ &at, 1 }, { &origin, 1 }, {});
-            }
-        };
-        if (c.left != 0) glyph(c.left, -w / 2), glyph(c.c, w / 2);
-        else glyph(c.c, 0);
+        dials.paint(g, designToLocal(dials.design));
     }
 };
 } // namespace
@@ -420,6 +645,7 @@ namespace arsonist
 {
 void holdPicture(AudioProcessorEditor& e, const Picture* p)
 {
-    if (auto* editor = dynamic_cast<Editor*>(&e)) editor->hold(p);
+    if (auto* editor = dynamic_cast<Editor*>(&e))
+        editor->hold(p);
 }
 } // namespace arsonist
