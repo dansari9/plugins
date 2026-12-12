@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Gulp VERSION 0.4.2 LANGUAGES C CXX)
+project(Gulp VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,8 +49,9 @@ juce_add_plugin(Gulp
 
 target_sources(Gulp PRIVATE Source/Gulp.cpp Source/GulpEditor.cpp)
 
-# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as crumb.
-juce_add_binary_data(GulpFonts SOURCES Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-SemiBold.ttf)
+# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as crumb; the title's Inter Medium (SIL OFL 1.1,
+# Assets/Fonts/Inter-OFL.txt, cut to ASCII).
+juce_add_binary_data(GulpFonts SOURCES Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-SemiBold.ttf Assets/Fonts/Inter-Medium.ttf)
 set_target_properties(GulpFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_compile_definitions(Gulp

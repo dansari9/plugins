@@ -3,6 +3,7 @@
 //   at preset 03, with any parameters changed (the design mock: shift=20 soothe=40)
 #include "Gulp.h"
 #include "BinaryData.h"
+#include "PresetMenu.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <cstdlib>
 #include <cstring>
@@ -183,7 +184,7 @@ static void testIdentity()
     CHECK(JucePlugin_ManufacturerCode == 0x44776b73); // 'Dwks'
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType)) == "'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.gulp");
-    CHECK(juce::String(JucePlugin_Name) == "gulp" && juce::String(JucePlugin_Manufacturer) == "daveydidit" && juce::String(JucePlugin_VersionString) == "0.4.2");
+    CHECK(juce::String(JucePlugin_Name) == "gulp" && juce::String(JucePlugin_Manufacturer) == "daveydidit" && juce::String(JucePlugin_VersionString) == "0.5.0");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     // Golden: id -> range and default (floats), item list and default (choices), default (switches).
@@ -1093,14 +1094,14 @@ static void testTelemetry()
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     auto& timer = dynamic_cast<juce::Timer&>(*e);
     timer.stopTimer();
-    auto* layer = find(*e, "prev")->getParentComponent();
+    auto* layer = find(*e, "settings")->getParentComponent();
     const auto controls = [&] {
         std::vector<juce::Rectangle<int>> v;
         for (auto* c : layer->getChildren()) if (c->isVisible()) v.push_back(c->getBounds());
         return v;
     };
     const auto before = controls();
-    const juce::Rectangle<int> scMeter = cellArea(30, 30, 10, 1), outMeter = cellArea(101, 29, 16, 2);
+    const juce::Rectangle<int> scMeter = cellArea(30, 29, 10, 1), outMeter = cellArea(101, 29, 16, 2), headMeter = cellArea(97, 1, 7, 1);
     int offset = 0;
     const auto frame = [&] {
         r.offset = offset, offset += 24000, run(p, 24000, 512, r);
@@ -1113,7 +1114,7 @@ static void testTelemetry()
     in = 0.1f;
     const auto quiet = frame();
     const float out1 = p.feed.outLevel;
-    CHECK(out0 > 0.3f && out1 < 0.5f * out0 && look(quiet, outMeter) != look(loud, outMeter));
+    CHECK(out0 > 0.3f && out1 < 0.5f * out0 && look(quiet, outMeter) != look(loud, outMeter) && look(quiet, headMeter) != look(loud, headMeter));
     set(p, "output", -12);
     const auto trimmed = frame();
     CHECK(p.feed.outLevel < 0.5f * out1 && look(trimmed, outMeter) != look(quiet, outMeter));
@@ -1124,7 +1125,7 @@ static void testTelemetry()
     CHECK(look(e->createComponentSnapshot(e->getLocalBounds(), true, 1.0f), scMeter) != look(soft, scMeter));
     CHECK(controls() == before);
     for (const auto& c : controls())
-        for (const auto& area : { scMeter, outMeter }) CHECK(!c.intersects(area));
+        for (const auto& area : { scMeter, outMeter, headMeter }) CHECK(!c.intersects(area));
     set(p, { { "tempoSync", 0 }, { "freeHz", 0.1f } });
     CHECK(look(frame(), cellArea(97, 20, 1, 1)) == look(loud, cellArea(97, 20, 1, 1))); // "10.00 s" clears the divider
 }
@@ -1133,13 +1134,11 @@ static void testTelemetry()
 // with the Slider's 250 px sensitivity, reset on Slider::mouseDoubleClick and type on Label::showEditor; the slope's
 // handle (found by getComponentAt) drags sideways and stays under the cursor; words, toggles, curve rows, the rate
 // stepper, the held peak and the header are Button clicks. Visible controls never overlap.
-// The preset list: a click on the name opens it, every factory preset once in its group, the current one inverted; a click
-// loads and closes; esc, the name again or a click outside close it; the keys walk it; the user's files are in it.
-static void testPresetMenu()
+// 0.5: no presets in the editor (the host's program list and the user's files stay in the processor). "settings v" opens
+// the settings list under it: trigger (host / midi / audio) and stereo (both / mid / side), the chosen ones inverted; a
+// click or return chooses and the list stays open; esc, "settings v" again or a click outside close it.
+static void testSettingsMenu()
 {
-    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("gulp-menu", "", false);
-    folder.createDirectory();
-    Proc p(folder);
     std::set<int> grouped;
     int total = 0;
     for (auto& g : gulp::presetGroups())
@@ -1148,60 +1147,50 @@ static void testPresetMenu()
         for (int i : g.presets) grouped.insert(i), ++total;
     }
     CHECK(total == gulp::numPresets && (int) grouped.size() == gulp::numPresets && *grouped.rbegin() == gulp::numPresets - 1);
+    Proc p;
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     e->setVisible(true);
-    auto* menu = find(*e, "presetMenu");
-    const auto open = [&] { dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick(); };
-    const auto items = [&] {
-        std::map<int, juce::Component*> m;
-        for (auto* c : menu->getChildren()) CHECK(m.emplace(c->getComponentID().substring(6).getIntValue(), c).second);
-        return m;
+    for (auto* gone : { "prev", "next", "preset", "save", "A", "B", "presetMenu", "trigger-", "trigger+", "stereo-", "stereo+" })
+        CHECK(find(*e, gone) == nullptr);
+    auto* menu = dynamic_cast<PresetMenu*>(find(*e, "settingsMenu"));
+    auto* key = dynamic_cast<juce::Button*>(find(*e, "settings"));
+    CHECK(menu != nullptr && key != nullptr && !menu->isVisible() && key->getBounds() == cellArea(77, 1, 10, 1) && key->getTitle() == "Settings");
+    const auto open = [&] { key->onClick(); };
+    const juce::StringArray words[] { { "host", "midi", "audio" }, { "both", "mid", "side" } };
+    const char* const names[] { "trigger", "stereo" };
+    const auto row = [&](int group, int k) { return dynamic_cast<juce::Button*>(find(*menu, juce::String("setting:") + names[group] + ":" + juce::String(k))); };
+    const auto inverted = [&](juce::Component* c) { return menu->createComponentSnapshot(c->getBounds()).getPixelAt(1, 1) == juce::Colour(0xffefe6d2); };
+    const auto marked = [&] { // the inverted rows are the parameters' values
+        for (int group = 0; group < 2; ++group)
+            for (int k = 0; k < 3; ++k) CHECK(inverted(row(group, k)) == (k == (int) get(p, names[group])));
     };
-    const auto inverted = [&](int id) { return menu->createComponentSnapshot(items()[id]->getBounds()).getPixelAt(1, 1) == juce::Colour(0xffefe6d2); };
-    CHECK(menu != nullptr && !menu->isVisible());
     open();
-    CHECK(menu->isVisible() && menu->getBounds() == menu->getParentComponent()->getLocalBounds());
-    auto all = items();
-    CHECK((int) all.size() == gulp::numPresets);
-    for (auto& [id, c] : all)
-    {
-        CHECK(c->isVisible() && menu->getLocalBounds().contains(c->getBounds()) && dynamic_cast<juce::Button*>(c)->getName() == p.getProgramName(id));
-        for (auto& [other, d] : all) CHECK(other == id || !c->getBounds().intersects(d->getBounds()));
-    }
-    const int n = gulp::numPresets;
-    for (int i = 0; i < n; ++i)
-    {
-        if (!menu->isVisible()) open();
-        dynamic_cast<juce::Button*>(items()[i])->onClick();
-        CHECK(!menu->isVisible() && p.getCurrentProgram() == i && p.preset == i);
-        open();
-        for (int k = 0; k < n; ++k) CHECK(inverted(k) == (k == i));
-        CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !menu->isVisible() && p.preset == i);
-    }
-    open(), open(), CHECK(!menu->isVisible()); // the name again
+    CHECK(menu->isVisible() && menu->getBounds() == menu->getParentComponent()->getLocalBounds() && menu->getNumChildComponents() == 6);
+    CHECK(menu->boxBounds() == juce::Rectangle<float>(77, 2.5f, 14, 11).transformedBy(juce::AffineTransform::scale(1024.0f / 120, 576.0f / 34)).toNearestInt());
+    for (int group = 0; group < 2; ++group)
+        for (int k = 0; k < 3; ++k)
+        {
+            auto* r = row(group, k);
+            CHECK(r != nullptr && r->isVisible() && r->getName() == words[group][k] && menu->boxBounds().contains(r->getBounds()));
+        }
+    marked();
+    for (int group = 0; group < 2; ++group)
+        for (int k : { 2, 0, 1, 0 })
+            row(group, k)->onClick(), CHECK(menu->isVisible() && get(p, names[group]) == (float) k), marked();
+    CHECK(get(p, "trigger") == 0 && get(p, "stereo") == 0);
+    set(p, "stereo", 2), dynamic_cast<juce::Timer&>(*e).timerCallback(), marked(); // the host's change
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)) && get(p, "trigger") == 1 && menu->isVisible());
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !menu->isVisible());
+    open(), open(), CHECK(!menu->isVisible()); // "settings v" again
     const auto mouse = [&](juce::Point<float> at) {
         const auto now = juce::Time::getCurrentTime();
         menu->mouseDown({ juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, menu, menu, now, at, now, 1, false });
     };
     open();
-    const auto first = items()[gulp::presetGroups()[0].presets[0]]->getPosition().toFloat();
-    mouse({ first.x + 20, first.y - 8 }), CHECK(menu->isVisible()); // a group's name: stays
+    const auto first = row(0, 0)->getPosition().toFloat();
+    mouse({ first.x + 20, first.y - 8 }), CHECK(menu->isVisible()); // the group's name: stays
     mouse({ (float) menu->getWidth() - 4, (float) menu->getHeight() - 4 }), CHECK(!menu->isVisible());
-    p.setCurrentProgram(gulp::presetGroups()[0].presets[0]), open();
-    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)) && p.preset == gulp::presetGroups()[0].presets[1] && !menu->isVisible());
-    // saving as before; the user's files are listed, load and are marked; many of them scroll
-    CHECK(p.saveUserPreset().existsAsFile());
-    p.setCurrentProgram(2), open(), all = items();
-    CHECK((int) all.size() == n + 1 && all.count(n) == 1);
-    dynamic_cast<juce::Button*>(all[n])->onClick();
-    CHECK(p.preset == -1 && p.presetName() == "user 01");
-    open(), CHECK(inverted(n)), menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
-    for (int k = 2; k < 400; ++k) folder.getChildFile("user " + juce::String(k).paddedLeft('0', 2) + ".xml").replaceWithText("<GULP/>");
-    open(), all = items();
-    CHECK((int) all.size() == n + 399 && std::any_of(all.begin(), all.end(), [](auto& x) { return !x.second->isVisible(); }));
-    menu->keyPressed(juce::KeyPress(juce::KeyPress::endKey)), CHECK(items()[n + 398]->isVisible());
-    menu->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)), CHECK(items()[gulp::presetGroups()[0].presets[0]]->isVisible());
-    folder.deleteRecursively();
+    CHECK(get(p, "trigger") == 1 && get(p, "stereo") == 2);
 }
 
 static void testInteraction()
@@ -1214,7 +1203,7 @@ static void testInteraction()
         std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
         auto& timer = dynamic_cast<juce::Timer&>(*e);
         e->setSize(1024 * percent / 100, 576 * percent / 100), e->setVisible(true);
-        auto* layer = find(*e, "prev")->getParentComponent();
+        auto* layer = find(*e, "settings")->getParentComponent();
         const auto centre = [&](juce::Component& c, juce::Rectangle<int> area) { return e->getLocalArea(&c, area).toFloat().getCentre(); };
         const auto at = [&](const juce::String& id) { auto* c = find(*e, id); CHECK(c != nullptr && c->isVisible()); return centre(*c, c->getLocalBounds()); };
         const auto click = [&](juce::Point<float> where) {
@@ -1250,7 +1239,7 @@ static void testInteraction()
         CHECK(!overlaps());
         for (auto [id, x, y] : { std::tuple { "shift", 60, 25 }, { "thresh", 73, 25 }, { "soothe", 86, 25 },
                                 { "depth", 104, 3 }, { "split", 104, 12 }, { "output", 104, 21 } })
-            CHECK(find(*e, id)->getBounds() == cellArea(x, y, 10, 6));
+            CHECK(find(*e, id)->getBounds() == cellArea(x, y, 10, 7));
         const auto time = juce::Time::getCurrentTime();
         const auto mouse = [&](juce::Component* c, juce::Point<float> pos, juce::Point<float> down, int clicks = 1) {
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0,
@@ -1352,8 +1341,7 @@ static void testInteraction()
         press("sync");
         CHECK(dynamic_cast<juce::Button*>(find(*e, "sync"))->getToggleState() && !dynamic_cast<juce::Button*>(find(*e, "free"))->getToggleState());
         CHECK(find(*e, "sync")->getBounds() == cellArea(85, 3, 4, 2) && find(*e, "free")->getBounds() == cellArea(91, 3, 4, 2));
-        CHECK(find(*e, "loop")->getBounds() == cellArea(25, 29, 6, 1) && find(*e, "loop")->getX() == find(*e, "trigger-")->getX());
-        CHECK(find(*e, "lookahead")->getBounds() == cellArea(35, 29, 11, 1));
+        CHECK(find(*e, "loop")->getBounds() == cellArea(25, 27, 6, 1) && find(*e, "lookahead")->getBounds() == cellArea(35, 27, 11, 1)); // 0.5: two rows up
 
         // The held peak: click the number to zero it.
         p.feed.held = 0.6f, timer.timerCallback();
@@ -1371,34 +1359,19 @@ static void testInteraction()
         for (auto& [id, items] : choices)
             for (int k = items.size(); --k >= 0;)
                 press(juce::String(id) + " " + items[k]), CHECK(get(p, id) == (float) k);
-        // 0.4.1 (David's note 9): trigger and stereo are ‹ name › cyclers across their old word rows; the arrows step
-        // through the three choices in order and wrap at both ends, by click, wheel and arrow keys.
-        for (auto [id, x, w] : { std::tuple { "trigger", 25, 15 }, std::tuple { "stereo", 44, 13 } })
+        // trigger and stereo through the settings list (it stays open; a click outside closes it)
+        for (auto [id, k] : { std::pair { "trigger", 2 }, std::pair { "stereo", 1 }, std::pair { "trigger", 0 }, std::pair { "stereo", 0 } })
         {
-            const juce::String before = juce::String(id) + "-", after = juce::String(id) + "+";
-            CHECK(find(*e, before)->getBounds() == cellArea(x, 27, 2, 2) && find(*e, after)->getBounds() == cellArea(x + w - 2, 27, 2, 2));
-            CHECK(find(*e, juce::String(id) + " host") == nullptr && find(*e, juce::String(id) + " both") == nullptr);
-            set(p, id, 0), timer.timerCallback();
-            for (int k = 1; k <= 3; ++k) press(after), CHECK(get(p, id) == (float) (k % 3));
-            press(before), CHECK(get(p, id) == 2);
-            press(before), press(before), CHECK(get(p, id) == 0);
-            auto* key = find(*e, after);
-            key->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)), CHECK(get(p, id) == 1);
-            const auto now = juce::Time::getCurrentTime();
-            key->mouseWheelMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 0, 0, 0, 0, 0, key, key, now, {}, now, 1, false),
-                                { 0, -1, false, false, false });
-            CHECK(get(p, id) == 0);
+            auto* menu = find(*e, "settingsMenu");
+            if (!menu->isVisible()) press("settings");
+            CHECK(menu->isVisible());
+            dynamic_cast<juce::Button*>(find(*menu, juce::String("setting:") + id + ":" + juce::String(k)))->onClick(), timer.timerCallback();
+            CHECK(get(p, id) == (float) k && menu->isVisible());
         }
+        find(*e, "settingsMenu")->setVisible(false);
         CHECK(find(*e, "curve double")->getBottom() == cellArea(0, 0, 1, 31).getBottom() && find(*e, "curve classic")->getY() == cellArea(0, 5, 1, 1).getY());
         for (auto* id : { "invert", "loop", "lookahead" })
             press(id), CHECK(get(p, id) == 1), press(id), CHECK(get(p, id) == 0);
-        p.setCurrentProgram(3);
-        press("next"), CHECK(p.getCurrentProgram() == 4);
-        press("prev"), press("prev"), CHECK(p.getCurrentProgram() == 2);
-        press("B"), CHECK(p.abSlot() == 1);
-        press("A"), CHECK(p.abSlot() == 0);
-        const int files = folder.getNumberOfChildFiles(juce::File::findFiles);
-        press("save"), CHECK(folder.getNumberOfChildFiles(juce::File::findFiles) == files + 1 && p.preset == -1);
         CHECK(!overlaps());
     }
     folder.deleteRecursively();
@@ -1457,7 +1430,9 @@ static void testDisplayNames()
 
     // "host": the trigger row's word and the host's text for index 0; the saved value is the index, unchanged.
     set(p, "trigger", 0), timer.timerCallback();
-    CHECK(find(*e, "trigger-") != nullptr && find(*e, "trigger sync") == nullptr && find(*e, "trigger-")->getBounds() == cellArea(25, 27, 2, 2));
+    dynamic_cast<juce::Button*>(find(*e, "settings"))->onClick();
+    CHECK(find(*e, "settings") != nullptr && find(*e, "trigger sync") == nullptr && find(*e, "setting:trigger:0") != nullptr && find(*e, "setting:trigger:0")->getName() == "host");
+    dynamic_cast<juce::Button*>(find(*e, "settings"))->onClick();
     CHECK(p.apvts.getParameter("trigger")->getCurrentValueAsText() == "host" && get(p, "trigger") == 0);
     const auto xml = juce::AudioProcessor::getXmlFromBinary(save(p).getData(), (int) save(p).getSize());
     CHECK(xml != nullptr && xml->getChildByAttribute("id", "trigger") != nullptr && xml->getChildByAttribute("id", "trigger")->getStringAttribute("value") == "0.0");
@@ -1507,10 +1482,13 @@ static void testInks()
     };
     const auto has = [&](juce::Rectangle<int> area, juce::uint32 argb) { return colours(area).count(argb) > 0; };
     const juce::uint32 pink = 0xffff4f9a, tang = 0xffff6a2f, sun = 0xffffc83d, cream = 0xffefe6d2, page = 0xff0d0d0d, grain = 0xff121212;
-    const auto all = colours({ 0, 0, 1024, 576 });
-    CHECK(all.count(0xffff3d1f) == 0 && all.count(0xffececec) == 0 && all.count(grain) == 1);
-    CHECK(has(cellArea(2, 5, 19, 1), pink) && has(cellArea(2, 1, 4, 1), cream));
-    CHECK(has(cellArea(25, 22, 70, 2), tang) && !has(cellArea(25, 22, 70, 2), pink) && has(cellArea(30, 27, 6, 2), tang)); // the trigger cycler's chosen name
+    const auto all = colours({ 0, 0, 1024, 576 }), grid = colours({ 0, cellArea(0, 2, 1, 1).getY(), 1024, 576 - cellArea(0, 2, 1, 1).getY() });
+    const auto headRight = colours(cellArea(10, 0, 110, 2));
+    CHECK(all.count(0xffff3d1f) == 0 && grid.count(0xffececec) == 0 && headRight.count(0xffececec) == 0 && all.count(grain) == 1);
+    CHECK(has(cellArea(2, 5, 19, 1), pink) && has(cellArea(3, 1, 5, 1), 0xffececec) && !has(cellArea(3, 1, 5, 1), cream)); // the title: unprinted white
+    const auto level = colours(cellArea(88, 1, 8, 1));
+    CHECK(has(cellArea(25, 22, 70, 2), tang) && !has(cellArea(25, 22, 70, 2), pink) && has(cellArea(97, 1, 7, 1), pink)
+          && std::any_of(level.begin(), level.end(), [](juce::uint32 c) { const juce::Colour k(c); return k.getRed() > 160 && k.getRed() > k.getGreen() && k.getGreen() > k.getBlue(); })); // the header's meter and re-inked level
     CHECK(has(cellArea(105, 4, 8, 4), pink) && has(cellArea(105, 13, 8, 4), tang) && has(cellArea(105, 22, 8, 4), sun) && has(cellArea(85, 5, 10, 1), sun));
     const auto field = [](juce::uint32 ink) { return juce::Colour(page).interpolatedWith(juce::Colour(ink), 0.55f).getARGB(); };
     CHECK(has(cellArea(26, 6, 68, 12), field(0xffa98bff)) && has(cellArea(26, 6, 68, 12), field(0xff5b7cff)));
@@ -1564,10 +1542,10 @@ static const Golden sounds[] = {
     { 0, 6, "03605e6dfe815adbeedede492bfc2cfe1c00a676c6571bcc58ebd23c2e0c87a3" },
     { 0, 7, "f3ef30e486df5dfa2c033e2e2bb9cc182a3cf82a373247bb2527928ee56863f7" },
 };
-struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.4.1 (trigger and stereo are cyclers)
-static const Shot shots[] = { { 100, "07fe1a9b2ea32b22f94fd17d8b0f2a806ef5b72741fdc7fa5467d5945ee7947f" },
-                              { 50, "072d4edb7110989fad1fc67853a260129b27c3fbbfe93127b0ecd433eee25d71" },
-                              { 200, "dc92efb59c2007f85ed4afb3fa84f0db65cf3cbbedbd41e45440370e538b4f07" } };
+struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.0 (standard header, settings list, big dials at 0.6)
+static const Shot shots[] = { { 100, "8b52b51365fa1fab7c7606bc1e3bcfbab510d1c29829e6280a0404fe18462e3e" },
+                              { 50, "6e87576c1423ba320fc477647c3689cce4950e10fbe562c0764d8afd67c1c297" },
+                              { 200, "3bbadacaf4a1b0bf1571f40602f8de8f886d9b0c9640d391125be156bd85a7a5" } };
 static void testGoldens()
 {
     CHECK(render(0, 0) == render(0, 0) && pixels(snapshot(100)) == pixels(snapshot(100)));
@@ -1622,12 +1600,12 @@ int main(int argc, char** argv)
     ignoreXErrors();
 #endif
     const juce::ScopedJuceInitialiser_GUI gui;
-    if (argc == 3 && juce::String(argv[1]) == "--screenshot-menu")
+    if (argc == 3 && juce::String(argv[1]) == "--screenshot-menu") // the settings list open
     {
         Proc p;
         p.setCurrentProgram(3), prepare(p, 48000, 512);
         std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
-        dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick();
+        dynamic_cast<juce::Button*>(find(*e, "settings"))->onClick();
         const juce::File file = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
         file.deleteFile();
         juce::FileOutputStream out(file);
@@ -1655,7 +1633,7 @@ int main(int argc, char** argv)
     testEditorSizes();
     testTelemetry();
     testInteraction();
-    testPresetMenu();
+    testSettingsMenu();
     testDisplayNames();
     testInks();
     std::cout << (failures == 0 ? "All Gulp tests passed\n" : "Gulp tests FAILED\n");
