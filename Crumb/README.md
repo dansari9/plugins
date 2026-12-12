@@ -1,8 +1,8 @@
 # crumb
 
-A bit crusher and lossy codec by daveydidit. Version 0.6.0. Mono or stereo. Zero latency while the codec is off; while loss
+A bit crusher and lossy codec by daveydidit. Version 0.7.0. Mono or stereo. Zero latency while the codec is off; while loss
 or drop is up it reports one long frame (2048 samples at 44.1 / 48 kHz, 4096 at 88.2 / 96, 8192 above). One screen, 41 factory
-presets, user presets, A / B.
+presets, user presets.
 
 Signal path: drive (0 … +48 dB) into a soft ADC clip → **crush** (dither, quantizer and DAC with fixed vintage
 ladder errors → anti-alias lowpass → sample & hold on a jittered clock → anti-image lowpass → DC coupling) → **loss** (frame codec →
@@ -66,11 +66,11 @@ preset and randomize; a session, A/B slot or user preset that stored another val
 
 ## Editor
 
-One monospace character grid (132 × 41 cells, 1056 × 656 at 100 %): `crumb < preset > A B randomize`, the picture under its own
-`< name >`, and every control on one page by section (in · crush · loss · filter · out, a rule down between them): two rows of
-dials, the `< name >` selectors beside the lower one, the clip meters and the output's peak under out. A selector's slot is the
-longest of its names and a cell either side; its arrows click, wheel and key-step, and wrap. Dials: drag, double-click = default,
-click the value to type; past the end of bits, anti-alias and anti-image lies off.
+One monospace character grid (132 × 41 cells, 1056 × 656 at 100 %): `Crumb` in Inter Medium, centred `< preset >`, the output level and
+meter, and `daveydidit`; the picture under its own `< name >`, and every control on one page by section (in · crush · loss · filter ·
+out, a rule down between them): two rows of big dials, the `< name >` selectors beside the lower one, the clip meters and the output's
+peak under out. A selector's slot is the longest of its names and a cell either side; its arrows click, wheel and key-step, and wrap.
+Dials: drag, double-click = default, click the value to type; past the end of bits, anti-alias and anti-image lies off.
 
 A click on the preset's name opens the list (`Source/PresetMenu.h`, the same in gulp, silt and snap): every factory preset in short
 groups, the user's files and save; the current one is inverted. A click or return loads; esc, the name or a click outside closes.
