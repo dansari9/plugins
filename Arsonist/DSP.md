@@ -28,7 +28,7 @@ holds the difference under 1e-9 per sample and 180 dB under the signal.
 
 All six snap to 0.1. The first three are ParameterID version 1, the 0.2.0 ones version 2 (an AU host orders by it, so
 the first three keep their places); in every list they come in this order. On the page the dials read drive,
-feedback, fuel, tone, mix, output.
+feedback, fat, tone, mix, output (since 0.2.1 the `fuel` parameter is shown as "fat", on the page and to the host).
 
 ## Signal path
 
