@@ -9,7 +9,7 @@ namespace
 AudioProcessorValueTreeState::ParameterLayout layout()
 {
     // Every value snaps to its step of 0.1: save -> reload is then bit-exact (the snapped value converts back to itself).
-    // version: 1 for 0.1.0's parameters, 2 for those 0.2.0 added (an AU host orders parameters by it, so the old ones keep their places)
+    // version: 1 for 0.1.0's parameters, 2 for those 0.2.0 added, 3 for 0.3.0's type (an AU host orders parameters by it, so the old ones keep their places)
     auto num = [](int i, int version, const char* name, float lo, float hi, float def, const char* unit, std::function<String(float)> text) {
         const auto snap = [](float s, float e, float v) { return jlimit(s, e, std::round(v * 10) / 10 + 0.0f); };
         NormalisableRange<float> r(lo, hi, [=](float s, float e, float v) { return snap(s, e, s + (e - s) * v); }, [](float s, float e, float v) { return (v - s) / (e - s); }, snap);
@@ -23,7 +23,8 @@ AudioProcessorValueTreeState::ParameterLayout layout()
     return { num(arsonist::Drive, 1, "Drive", 0, 100, first[0], "%", percent), num(arsonist::Tone, 1, "Tone", 0, 100, first[1], "%", percent),
              num(arsonist::Output, 1, "Output", -24, 12, first[2], "dB", [](float v) { return String(v > 0 ? "+" : "") + String(v, 1) + " dB"; }),
              num(arsonist::Feedback, 2, "Feedback", 0, 100, first[3], "%", percent), num(arsonist::Fuel, 2, "Fat", 0, 100, first[4], "%", percent),
-             num(arsonist::Mix, 2, "Mix", 0, 100, first[5], "%", percent) };
+             num(arsonist::Mix, 2, "Mix", 0, 100, first[5], "%", percent),
+             std::make_unique<AudioParameterChoice>(ParameterID { arsonist::ids[arsonist::Type], 3 }, "Type", StringArray(arsonist::typeNames, arsonist::numTypes), (int) first[6]) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -134,7 +135,7 @@ void ArsonistProcessor::getStateInformation(MemoryBlock& dest)
         state.setProperty("preset", preset.load(), nullptr);
         state.setProperty("ab", ab.load(), nullptr);
         for (int k = 0; k < 2; ++k)
-            if (!slots[k].empty()) // "preset;drive,tone,output,feedback,fuel,mix", normalised, 9 significant digits: every float reads back exactly
+            if (!slots[k].empty()) // "preset;drive,tone,output,feedback,fuel,mix,type", normalised, 9 significant digits: every float reads back exactly
             {
                 std::ostringstream t;
                 t.imbue(std::locale::classic()), t.precision(9), t << slotPreset[k] << ';';
@@ -164,7 +165,8 @@ void ArsonistProcessor::applyParams(const XmlElement& state)
 
 // A newer stateVersion loads the parameters this version knows; each future bump gets an explicit migration. 0.1.0's
 // (stateVersion 1) has neither feedback, fuel nor mix: the parameters take their defaults (0, 0, 100 %: 0.1.0's sound
-// exactly) and so do its A/B slots, which held three values. Malformed documents change nothing; JUCE's parser accepts a truncated one, so the text must also end with the root's closing tag.
+// exactly) and so do its A/B slots, which held three values. 0.2.x's (stateVersion 2) has no type: it takes its default
+// (soft: 0.2.1's sound exactly), in the parameters and in its slots of six. Malformed documents change nothing; JUCE's parser accepts a truncated one, so the text must also end with the root's closing tag.
 void ArsonistProcessor::setStateInformation(const void* data, int size)
 {
     const auto* bytes = static_cast<const char*>(data);
@@ -176,13 +178,13 @@ void ArsonistProcessor::setStateInformation(const void* data, int size)
         return;
     applyParams(*tree);
     const ScopedLock sl(lock);
-    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all six normalised values, or 0.1.0's three
+    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all seven normalised values, 0.2.x's six or 0.1.0's three
     {
         const auto t = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
         const int have = t.size() - 1;
         slots[k].clear();
         slotPreset[k] = (int) jlimit(0.0, arsonist::numPresets - 1.0, number(t[0]).value_or(0));
-        for (int i = 1; i < t.size() && (have == arsonist::numParams || have == 3); ++i)
+        for (int i = 1; i < t.size() && (have == arsonist::numParams || have == 6 || have == 3); ++i)
             if (const auto v = number(t[i]); v && *v >= 0 && *v <= 1)
                 slots[k].push_back((float) *v);
         for (int i = have; i < arsonist::numParams && slots[k].size() == (size_t) i; ++i)
@@ -218,6 +220,17 @@ const String ArsonistProcessor::getProgramName(int index) { return isPositiveAnd
 String ArsonistProcessor::presetName() const { return String::fromUTF8(arsonist::presets[jlimit(0, arsonist::numPresets - 1, preset.load())].name); }
 
 void ArsonistProcessor::stepPreset(int delta) { setCurrentProgram(((jmax(0, preset.load()) + delta) % arsonist::numPresets + arsonist::numPresets) % arsonist::numPresets); }
+
+int ArsonistProcessor::type() const { return jlimit(0, arsonist::numTypes - 1, roundToInt(raw[arsonist::Type]->load(std::memory_order_relaxed))); }
+
+void ArsonistProcessor::setType(int index)
+{
+    auto* p = apvts.getParameter(arsonist::ids[arsonist::Type]);
+    if (const float v = p->convertTo0to1((float) jlimit(0, arsonist::numTypes - 1, index)); std::abs(p->getValue() - v) > 1e-7f)
+        p->beginChangeGesture(), p->setValueNotifyingHost(v), p->endChangeGesture();
+}
+
+void ArsonistProcessor::stepType(int delta) { setType(((type() + delta) % arsonist::numTypes + arsonist::numTypes) % arsonist::numTypes); }
 
 void ArsonistProcessor::selectAb(int slot)
 {
