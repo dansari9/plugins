@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Vibrate VERSION 0.2.0 LANGUAGES C CXX)
+project(Liven VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,44 +20,44 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-set(VIBRATE_FORMATS VST3 Standalone)
+set(LIVEN_FORMATS VST3 Standalone)
 if(APPLE)
-    list(APPEND VIBRATE_FORMATS AU)
+    list(APPEND LIVEN_FORMATS AU)
 endif()
 
 # FROZEN IDENTIFIERS - never change them, or hosts lose the plug-in and saved sessions:
 # AU aufx / PLUGIN_CODE Vbrt / PLUGIN_MANUFACTURER_CODE Dwks / BUNDLE_ID com.dripworks.vibrate.
-# PLUGIN_NAME / PRODUCT_NAME ("vibrate", also the bundle file names) and COMPANY_NAME (Logic menu group, VST3 vendor) are
+# PLUGIN_NAME / PRODUCT_NAME ("Liven", also the bundle file names) and COMPANY_NAME (Logic menu group, VST3 vendor) are
 # display-only and may change before release; the codes above may not.
-juce_add_plugin(Vibrate
+juce_add_plugin(Liven
     COMPANY_NAME "daveydidit"
     COMPANY_COPYRIGHT "daveydidit"
     BUNDLE_ID com.dripworks.vibrate
     PLUGIN_MANUFACTURER_CODE Dwks
     PLUGIN_CODE Vbrt
-    PLUGIN_NAME "vibrate"
-    PRODUCT_NAME "vibrate"
+    PLUGIN_NAME "Liven"
+    PRODUCT_NAME "Liven"
     DESCRIPTION "Stereo movement"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    FORMATS ${VIBRATE_FORMATS}
+    FORMATS ${LIVEN_FORMATS}
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx Modulation
 )
 
-target_sources(Vibrate PRIVATE Source/Vibrate.cpp Source/VibrateEditor.cpp Source/State.cpp)
+target_sources(Liven PRIVATE Source/Liven.cpp Source/LivenEditor.cpp Source/State.cpp)
 
 # Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as Rootnote.
-juce_add_binary_data(VibrateFonts SOURCES
+juce_add_binary_data(LivenFonts SOURCES
     Assets/Fonts/Inter-Variable.ttf Assets/Fonts/Inter-OFL.txt
     Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf
-    Assets/Riso/vibrate-ink.png Assets/Riso/vibrate-paper.png)
-set_target_properties(VibrateFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+    Assets/Riso/liven-ink.png Assets/Riso/liven-paper.png)
+set_target_properties(LivenFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
-target_compile_definitions(Vibrate
+target_compile_definitions(Liven
     PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
@@ -66,37 +66,37 @@ target_compile_definitions(Vibrate
         JUCE_REPORT_APP_USAGE=0
 )
 
-target_link_libraries(Vibrate
+target_link_libraries(Liven
     PRIVATE
-        VibrateFonts
+        LivenFonts
         juce::juce_audio_utils
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
 
 # One test executable that drives the real processor and editor without a host.
-add_executable(VibrateTests Tests/VibrateTests.cpp)
-target_include_directories(VibrateTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-target_link_libraries(VibrateTests
+add_executable(LivenTests Tests/LivenTests.cpp)
+target_include_directories(LivenTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+target_link_libraries(LivenTests
     PRIVATE
-        VibrateFonts
+        LivenFonts
         juce::juce_cryptography
-        Vibrate
+        Liven
         juce::juce_audio_utils
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
 # The tests compare floats bit-exactly on purpose and replace the global operator new.
 if(NOT MSVC)
-    set_source_files_properties(Tests/VibrateTests.cpp PROPERTIES COMPILE_OPTIONS "-Wno-float-equal;-Wno-mismatched-new-delete")
+    set_source_files_properties(Tests/LivenTests.cpp PROPERTIES COMPILE_OPTIONS "-Wno-float-equal;-Wno-mismatched-new-delete")
 endif()
-set_target_properties(VibrateTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-target_compile_definitions(VibrateTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1) # public message pump for the editor tests
+set_target_properties(LivenTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_compile_definitions(LivenTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1) # public message pump for the editor tests
 
 if(MSVC)
-    target_compile_options(Vibrate PRIVATE /fp:strict)
-    target_compile_options(VibrateTests PRIVATE /fp:strict)
+    target_compile_options(Liven PRIVATE /fp:strict)
+    target_compile_options(LivenTests PRIVATE /fp:strict)
 else()
-    target_compile_options(Vibrate PRIVATE -ffp-contract=off)
-    target_compile_options(VibrateTests PRIVATE -ffp-contract=off)
+    target_compile_options(Liven PRIVATE -ffp-contract=off)
+    target_compile_options(LivenTests PRIVATE -ffp-contract=off)
 endif()

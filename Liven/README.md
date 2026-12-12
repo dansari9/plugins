@@ -1,4 +1,4 @@
-# vibrate 0.2.0
+# Liven 0.3.0
 
 Stereo movement for background parts. Five lanes add the same signal to the left and subtract it from the right, leaving the mono sum dry. Accepts mono or stereo input with stereo output. Reports zero latency.
 
@@ -18,19 +18,21 @@ The display shows measured audio-thread activity. Turning off a lane clears its 
 ## Build and check
 
 ```sh
-cmake -S Vibrate -B Vibrate/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build Vibrate/build --target Vibrate_VST3 Vibrate_Standalone VibrateTests
-xvfb-run -a Vibrate/build/VibrateTests
-Vibrate/build/VibrateTests --bench
-xvfb-run -a Vibrate/build/VibrateTests --bench-editor
+cmake -S Liven -B Liven/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build Liven/build --target Liven_VST3 Liven_Standalone LivenTests
+xvfb-run -a Liven/build/LivenTests
+Liven/build/LivenTests --bench
+xvfb-run -a Liven/build/LivenTests --bench-editor
 ```
 
-Set `FETCHCONTENT_SOURCE_DIR_JUCE` to use a local JUCE 8.0.15 checkout. On macOS, CMake defaults to universal binaries and also builds the AU as `Vibrate_AU`.
+Set `FETCHCONTENT_SOURCE_DIR_JUCE` to use a local JUCE 8.0.15 checkout. On macOS, CMake defaults to universal binaries and also builds the AU as `Liven_AU`.
 
-`VibrateTests --render in.f32 out.f32 preset=0 rate_hz=48000` renders interleaved stereo float32 in 128-frame blocks. `--screenshot out.png 1440 1 in.f32 1920 0 mix=50` captures the real editor after 1920 blocks, with optional parameter values. Use `-` instead of the input file to show the stopped editor and add `menu` to open the preset list.
+`LivenTests --render in.f32 out.f32 preset=0 rate_hz=48000` renders interleaved stereo float32 in 128-frame blocks. `--screenshot out.png 1056 1 in.f32 1920 mix=50` captures the real editor after 1920 blocks, with optional parameter values; use `-` instead of the input file for a silent feed. `--shot out.png 100 4 2` captures it with the master at 100 after 4 seconds of wind, at 2x.
+
+The editor is the site panel: a 132 x 47 character grid of 8 x 16 px cells (1056 x 752, resizable from half to double) with the reed bed round the master dial. `Source/Reeds.h` is a line-by-line port of the site's reed option; `Tests/ReedsGolden.h` holds the site's reed tips and dot counts, regenerated with `node Tests/tools/reeds-golden.mjs <site js dir> > Tests/ReedsGolden.h`, and `LivenTests --dots` against the script's `--dots` diffs every dot.
 
 ## State
 
-APVTS XML `VIBRATE`, state version 1. Factory programs are indexed 0–15. User presets are XML files in `daveydidit/vibrate/Presets` under the JUCE user application data directory.
+APVTS XML `VIBRATE`, state version 1. Factory programs are indexed 0–15.
 
 Plugin identifiers are `com.dripworks.vibrate`, AU `aufx/Vbrt/Dwks`, and VST3 category `Fx Modulation`. Parameter IDs are `pitch`, `pan`, `delay`, `phase`, `side`, `mix` and host `bypass`.

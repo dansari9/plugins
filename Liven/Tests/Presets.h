@@ -2,7 +2,7 @@
 
 #include "Engine.h"
 
-namespace vibrate
+namespace liven
 {
 struct Preset
 {
@@ -30,4 +30,4 @@ inline constexpr Preset presets[] {
 };
 inline constexpr int numPresets = static_cast<int>(std::size(presets));
 
-} // namespace vibrate
+} // namespace liven

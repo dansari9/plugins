@@ -1,4 +1,4 @@
-#include "Vibrate.h"
+#include "Liven.h"
 
 using namespace juce;
 
@@ -21,57 +21,57 @@ AudioProcessorValueTreeState::ParameterLayout parameterLayout()
             return String(value, std::abs(value - std::round(value)) < 0.05f ? 0 : 1) + " %";
         })
         .withValueFromStringFunction([](const String& text) { return text.getFloatValue(); });
-    for (std::size_t i = 0; i < vibrate::numControls; ++i)
+    for (std::size_t i = 0; i < liven::numControls; ++i)
     {
-        const String id(vibrate::ids[i]);
+        const String id(liven::ids[i]);
         layout.add(std::make_unique<AudioParameterFloat>(ParameterID(id, 1), id, percent,
-                   static_cast<float>(100.0 * vibrate::defaults[i]), attributes));
+                   static_cast<float>(100.0 * liven::defaults[i]), attributes));
     }
     layout.add(std::make_unique<AudioParameterBool>(ParameterID("bypass", 1), "bypass", false));
     return layout;
 }
 }
 
-VibrateProcessor::VibrateProcessor()
+LivenProcessor::LivenProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
                                       .withOutput("Output", AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "VIBRATE", parameterLayout())
 {
     for (std::size_t i = 0; i < parameters.size(); ++i)
-        parameters[i] = apvts.getRawParameterValue(vibrate::ids[i]);
+        parameters[i] = apvts.getRawParameterValue(liven::ids[i]);
     setLatencySamples(0);
 }
 
-vibrate::Controls VibrateProcessor::controls() const
+liven::Controls LivenProcessor::controls() const
 {
-    vibrate::Controls values;
+    liven::Controls values;
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = static_cast<double>(parameters[i]->load(std::memory_order_relaxed)) / 100.0;
     return values;
 }
 
-bool VibrateProcessor::bypassed() const { return parameters.back()->load(std::memory_order_relaxed) >= 0.5f; }
+bool LivenProcessor::bypassed() const { return parameters.back()->load(std::memory_order_relaxed) >= 0.5f; }
 
-AudioProcessorParameter* VibrateProcessor::getBypassParameter() const { return apvts.getParameter("bypass"); }
+AudioProcessorParameter* LivenProcessor::getBypassParameter() const { return apvts.getParameter("bypass"); }
 
-bool VibrateProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
+bool LivenProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 {
     const auto input = layout.getMainInputChannelSet();
     return layout.getMainOutputChannelSet() == AudioChannelSet::stereo()
         && (input == AudioChannelSet::mono() || input == AudioChannelSet::stereo());
 }
 
-void VibrateProcessor::prepareToPlay(double rate, int)
+void LivenProcessor::prepareToPlay(double rate, int)
 {
     sampleRate = rate;
     engine.prepare(rate, controls(), bypassed());
     reset();
 }
 
-void VibrateProcessor::processBlock(AudioBuffer<float>& audio, MidiBuffer&) { process(audio, false); }
-void VibrateProcessor::processBlockBypassed(AudioBuffer<float>& audio, MidiBuffer&) { process(audio, true); }
+void LivenProcessor::processBlock(AudioBuffer<float>& audio, MidiBuffer&) { process(audio, false); }
+void LivenProcessor::processBlockBypassed(AudioBuffer<float>& audio, MidiBuffer&) { process(audio, true); }
 
-void VibrateProcessor::process(AudioBuffer<float>& audio, bool hostBypass)
+void LivenProcessor::process(AudioBuffer<float>& audio, bool hostBypass)
 {
     const ScopedNoDenormals noDenormals;
     const bool bypass = hostBypass || bypassed();
@@ -98,14 +98,14 @@ void VibrateProcessor::process(AudioBuffer<float>& audio, bool hostBypass)
         }
     };
     if (feed.hasRoom())
-        render([this](const vibrate::Sample& sample) { meter.add(sample, feed); });
+        render([this](const liven::Sample& sample) { meter.add(sample, feed); });
     else
     {
-        render(vibrate::IgnoreSample {});
+        render(liven::IgnoreSample {});
         meter.skip(count);
     }
     if (count > 0)
         feed.lastBlockMs.store(clockMs(), std::memory_order_release);
 }
 
-AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new VibrateProcessor(); }
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new LivenProcessor(); }

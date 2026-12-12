@@ -3,7 +3,7 @@
 #include "Engine.h"
 #include <atomic>
 
-namespace vibrate
+namespace liven
 {
 struct Frame
 {
@@ -144,4 +144,4 @@ private:
     std::array<double, 2> firstPitch {};
     Frame sums;
 };
-} // namespace vibrate
+} // namespace liven

@@ -2,7 +2,7 @@
 
 #include "Feed.h"
 
-namespace vibrate
+namespace liven
 {
 inline constexpr std::array<uint32_t, numControls> inks { 0xff4f9a, 0xff6a2f, 0xffc83d, 0x4fd6c8, 0x8f86ff, 0xe9cf8f };
 inline constexpr std::array<int, numControls> dialRows { 5, 12, 19, 26, 33, 40 };
@@ -310,4 +310,4 @@ private:
     int frameAt = 0, frameCount = 0, hop = 0, columnAt = 0;
     bool haveSequence = false, hasTrace = false;
 };
-} // namespace vibrate
+} // namespace liven

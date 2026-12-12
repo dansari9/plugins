@@ -1,6 +1,8 @@
-#include "Vibrate.h"
+#include "Liven.h"
 #include "Lanes.h"
 #include "Presets.h"
+#include "Reeds.h"
+#include "ReedsGolden.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <cstdlib>
 #include <chrono>
@@ -12,13 +14,13 @@
 #include <random>
 #include <sstream>
 
-static void applyFixture(VibrateProcessor& processor, int index)
+static void applyFixture(LivenProcessor& processor, int index)
 {
-    if (!juce::isPositiveAndBelow(index, vibrate::numPresets))
+    if (!juce::isPositiveAndBelow(index, liven::numPresets))
         return;
-    const auto& values = vibrate::presets[index].values;
+    const auto& values = liven::presets[index].values;
     for (size_t i = 0; i < values.size(); ++i)
-        processor.apvts.getParameter(vibrate::ids[i])->setValueNotifyingHost(static_cast<float>(values[i]));
+        processor.apvts.getParameter(liven::ids[i])->setValueNotifyingHost(static_cast<float>(values[i]));
 }
 
 // Real processor, interleaved stereo f32, 128 samples per block as on the site.
@@ -29,10 +31,10 @@ static int renderFile(const juce::StringArray& args)
     if (!file.loadFileAsData(input) || input.getSize() == 0 || input.getSize() % (2 * sizeof(float)) != 0)
         return 1;
     const bool frames = args[0] == "--frames", plots = args[0] == "--plots";
-    vibrate::Lanes lanes;
+    liven::Lanes lanes;
     juce::MemoryInputStream in(input, false);
     juce::MemoryOutputStream out;
-    VibrateProcessor processor;
+    LivenProcessor processor;
     double rate = 48000.0;
     juce::RangedAudioParameter* sweep = nullptr;
     for (int i = 3; i < args.size(); ++i)
@@ -81,13 +83,13 @@ static int renderFile(const juce::StringArray& args)
         if (plots)
         {
             // Every 300 blocks, each lane's cells as drawn: dots, ink, back dots, back ink.
-            vibrate::Frame frame;
+            liven::Frame frame;
             while (processor.feed.pop(frame))
                 lanes.add(frame);
             if ((b + 1) % 300 == 0)
             {
                 const char* separator = "[";
-                for (std::size_t lane = 0; lane < vibrate::numControls; ++lane)
+                for (std::size_t lane = 0; lane < liven::numControls; ++lane)
                     for (const auto& cell : lanes.plot(lane))
                     {
                         frameText << separator << int(cell.dots) << ',' << cell.ink << ',' << int(cell.back) << ',' << cell.backInk;
@@ -98,7 +100,7 @@ static int renderFile(const juce::StringArray& args)
         }
         else if (frames)
         {
-            vibrate::Frame frame;
+            liven::Frame frame;
             while (processor.feed.pop(frame))
             {
                 frameText << '[' << frame.sequence << ',' << frame.enabled;
@@ -127,9 +129,9 @@ static int renderFile(const juce::StringArray& args)
 
 namespace
 {
-using vibrate::Controls;
-using vibrate::Engine;
-using vibrate::Stereo;
+using liven::Controls;
+using liven::Engine;
+using liven::Stereo;
 
 constexpr std::array<double, 5> sampleRates { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
 constexpr Controls full { 1, 1, 1, 1, 1, 1 };
@@ -144,9 +146,9 @@ void check(bool pass, const char* name)
 bool same(float a, float b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
 bool same(Stereo a, Stereo b) { return same(a.left, b.left) && same(a.right, b.right); }
 
-void set(VibrateProcessor& processor, std::size_t index, double normal)
+void set(LivenProcessor& processor, std::size_t index, double normal)
 {
-    auto* param = processor.apvts.getParameter(vibrate::ids[index]);
+    auto* param = processor.apvts.getParameter(liven::ids[index]);
     param->setValueNotifyingHost(static_cast<float>(normal));
 }
 
@@ -164,7 +166,7 @@ std::vector<Stereo> noise(int count)
 std::vector<Stereo> runProcessor(const std::vector<Stereo>& input, const Controls& controls,
                                  double rate, int channels, int blockSize, bool reset = false)
 {
-    VibrateProcessor p;
+    LivenProcessor p;
     p.setChannelLayoutOfBus(true, 0, channels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo());
     for (std::size_t i = 0; i < controls.size(); ++i) set(p, i, controls[i]);
     p.prepareToPlay(rate, 4096);
@@ -261,10 +263,10 @@ void testLaneAndMix()
     const auto in = noise(32768);
     Engine alone, reference;
     bool lanes = true;
-    for (std::size_t i = 0; i < vibrate::mix; ++i)
+    for (std::size_t i = 0; i < liven::mix; ++i)
     {
         Controls parameters {};
-        parameters[i] = parameters[vibrate::mix] = 1.0;
+        parameters[i] = parameters[liven::mix] = 1.0;
         alone.prepare(48000, parameters);
         reference.prepare(48000, full);
         double residual = 0, energy = 0;
@@ -272,7 +274,7 @@ void testLaneAndMix()
         {
             const auto output = alone.process(x.left, x.right);
             double term = 0;
-            const auto capture = [&](const vibrate::Sample& sample) { term = sample.terms[i]; };
+            const auto capture = [&](const liven::Sample& sample) { term = sample.terms[i]; };
             switch (i)
             {
                 case 0: reference.process<1u << 0>(x.left, x.right, capture); break;
@@ -295,7 +297,7 @@ void testLaneAndMix()
     for (double m : { .1, .5, .9 })
     {
         auto values = full;
-        values[vibrate::mix] = m;
+        values[liven::mix] = m;
         alone.prepare(48000, values);
         reference.prepare(48000, full);
         double residual = 0, energy = 0;
@@ -313,7 +315,7 @@ void testLaneAndMix()
     alone.prepare(48000, full);
     for (const auto& x : in) alone.process(x.left, x.right);
     auto zeroMix = full;
-    zeroMix[vibrate::mix] = 0;
+    zeroMix[liven::mix] = 0;
     alone.setControls(zeroMix);
     bool landed = true;
     for (std::size_t i = 0; i < in.size(); ++i)
@@ -387,10 +389,10 @@ void testLevel()
         dryPeak = std::max(dryPeak, std::abs(static_cast<double>(x)));
     }
     bool pass = true;
-    for (int preset = 0; preset < vibrate::numPresets; ++preset)
+    for (int preset = 0; preset < liven::numPresets; ++preset)
     {
         Engine engine;
-        engine.prepare(48000, vibrate::presets[preset].values);
+        engine.prepare(48000, liven::presets[preset].values);
         KWeight kLeft, kRight;
         double left = 0, right = 0, cross = 0, peak = 0;
         for (float x : input)
@@ -411,8 +413,8 @@ void testLevel()
         const bool init = preset == 0;
         const bool within = loudness <= (init ? .30 : 1.50) && peakRise <= (init ? 1 : 5)
                          && std::abs(balance) <= .25 && corr >= (init ? .85 : .45);
-        if (init || preset == vibrate::numPresets - 1 || !within)
-            std::cout << vibrate::presets[preset].name << " pink mono: +" << loudness << " dB K, +"
+        if (init || preset == liven::numPresets - 1 || !within)
+            std::cout << liven::presets[preset].name << " pink mono: +" << loudness << " dB K, +"
                       << peakRise << " dB peak, " << balance << " dB L/R, correlation " << corr << '\n';
         pass &= within;
     }
@@ -427,7 +429,7 @@ void testLevel()
         double energy = 0, side = 0;
         for (int i = 0; i < 48000 * 3; ++i)
         {
-            const auto x = static_cast<float>(.75 * std::sin(2.0 * vibrate::pi * hz * i / 48000));
+            const auto x = static_cast<float>(.75 * std::sin(2.0 * liven::pi * hz * i / 48000));
             const auto y = engine.process(x, x);
             if (i < 4800) continue;
             const double wet = (static_cast<double>(y.left) - y.right) * .5;
@@ -449,7 +451,7 @@ void testMonoSettings()
     for (std::size_t i = 0; i < size; ++i)
     {
         input[0][i] = { pink.next(), pink.next() };
-        sweepPhase += 2.0 * vibrate::pi * 20 * std::pow(1000.0, static_cast<double>(i) / static_cast<double>(size - 1)) / 48000;
+        sweepPhase += 2.0 * liven::pi * 20 * std::pow(1000.0, static_cast<double>(i) / static_cast<double>(size - 1)) / 48000;
         const auto sweep = static_cast<float>(.5 * std::sin(sweepPhase));
         input[1][i] = { sweep, sweep * .83f };
         const double t = static_cast<double>(i % 510u) / 48000;
@@ -460,11 +462,11 @@ void testMonoSettings()
     bool pass = true;
     std::mt19937 rng(0x329374u);
     Engine engine;
-    for (int setting = 0; setting < vibrate::numPresets + 200; ++setting)
+    for (int setting = 0; setting < liven::numPresets + 200; ++setting)
     {
         Controls c;
-        if (setting < vibrate::numPresets)
-            c = vibrate::presets[setting].values;
+        if (setting < liven::numPresets)
+            c = liven::presets[setting].values;
         else
             for (auto& value : c) value = static_cast<double>(rng() % 1001u) / 1000;
         for (const auto& source : input)
@@ -499,7 +501,7 @@ void testMonoSettings()
         std::complex<double> dryBin {}, wetBin {};
         for (std::size_t i = 0; i < size; ++i)
         {
-            const auto basis = std::polar(1.0, 2.0 * vibrate::pi * hz * static_cast<double>(i) / 48000);
+            const auto basis = std::polar(1.0, 2.0 * liven::pi * hz * static_cast<double>(i) / 48000);
             const auto x = input[1][i];
             dryBin += basis * (static_cast<double>(x.left) + x.right);
             wetBin += basis * wet[i];
@@ -521,12 +523,12 @@ void testBounds()
             Controls c;
             c.fill(value);
             engine.prepare(fs, c);
-            vibrate::Sample last {};
+            liven::Sample last {};
             for (int i = 0; i < static_cast<int>(fs * 1.5); ++i)
             {
                 if (i == static_cast<int>(fs) && value == 1.0)
                     engine.setControls({ 0, 0, 0, 0, 0, 0 });
-                engine.process(.5f, .5f, [&](const vibrate::Sample& now) {
+                engine.process(.5f, .5f, [&](const liven::Sample& now) {
                     for (double tap : { now.pitch1, now.pitch2, now.delay1, now.delay2 })
                         bounded &= tap == 0.0 || (tap >= 1.0 && tap + 2 < .016 * fs);
                     if (now.pitch1 > 0 && last.pitch1 > 0)
@@ -554,11 +556,11 @@ void testBounds()
 void testSpline()
 {
     constexpr int count = 12000;
-    std::array<std::vector<double>, vibrate::rates.size()> paths;
+    std::array<std::vector<double>, liven::rates.size()> paths;
     bool autocorrelation = true, independent = true, sampleRatesMatch = true;
     for (std::size_t lane = 0; lane < paths.size(); ++lane)
     {
-        vibrate::Spline mod;
+        liven::Spline mod;
         mod.reset(static_cast<int>(lane), 100.0);
         auto& values = paths[lane];
         values.resize(count);
@@ -567,12 +569,12 @@ void testSpline()
         for (auto& value : values) value -= mean;
         const double norm = std::sqrt(std::inner_product(values.begin(), values.end(), values.begin(), 0.0));
         for (auto& value : values) value /= norm;
-        for (int lag = static_cast<int>(400 / vibrate::rates[lane]) + 1; lag < count; ++lag)
+        for (int lag = static_cast<int>(400 / liven::rates[lane]) + 1; lag < count; ++lag)
             autocorrelation &= std::abs(std::inner_product(values.begin() + lag, values.end(), values.begin(), 0.0)) <= .30;
         for (std::size_t j = 0; j < lane; ++j)
             independent &= std::abs(std::inner_product(values.begin(), values.end(), paths[j].begin(), 0.0)) < .15;
 
-        vibrate::Spline a, b, c;
+        liven::Spline a, b, c;
         a.reset(static_cast<int>(lane), 44100.0);
         b.reset(static_cast<int>(lane), 48000.0);
         c.reset(static_cast<int>(lane), 96000.0);
@@ -599,8 +601,8 @@ void testRateStatistics()
         double lastP = 0, lastQ = 0, count = 0;
         for (int i = 0; i < 10 * fs; ++i)
         {
-            const auto x = static_cast<float>(.5 * std::sin(2.0 * vibrate::pi * 731.0 * i / fs));
-            e.process(x, x, [&](const vibrate::Sample& sample) {
+            const auto x = static_cast<float>(.5 * std::sin(2.0 * liven::pi * 731.0 * i / fs));
+            e.process(x, x, [&](const liven::Sample& sample) {
                 if (i > fs / 10)
                 {
                     const double p = 1200 * std::log2(1 - (sample.pitch1 - lastP));
@@ -608,7 +610,7 @@ void testRateStatistics()
                     const double gap = (sample.delay2 - sample.delay1) / fs;
                     result.cents += p * p + q * q;
                     result.gap += gap * gap;
-                    result.side += sample.terms[vibrate::side] * sample.terms[vibrate::side];
+                    result.side += sample.terms[liven::side] * sample.terms[liven::side];
                     ++count;
                 }
                 lastP = sample.pitch1;
@@ -631,7 +633,7 @@ void testRateStatistics()
     e.prepare(48000, full);
     double sum = 0, max = 0;
     for (int i = 0; i < 120 * 48000; ++i)
-        e.process(0, 0, [&](const vibrate::Sample& sample) {
+        e.process(0, 0, [&](const liven::Sample& sample) {
             const double gap = sample.delay2 - sample.delay1;
             sum += gap;
             max = std::max(max, std::abs(gap));
@@ -641,7 +643,7 @@ void testRateStatistics()
 
 void testSmoothnessAndSilence()
 {
-    VibrateProcessor processor;
+    LivenProcessor processor;
     applyFixture(processor, 0);
     processor.prepareToPlay(48000, 64);
     juce::AudioBuffer<float> b(2, 64);
@@ -653,18 +655,18 @@ void testSmoothnessAndSilence()
         if (block >= 150 && block <= 3600 && block % 150 == 0)
         {
             const auto i = static_cast<std::size_t>((block / 150 - 1) / 2);
-            if (i < vibrate::numControls)
+            if (i < liven::numControls)
                 set(processor, i, block % 300 != 0 ? 1.0 : 0.0);
             else if (i < 8)
                 applyFixture(processor, block % 300 != 0 ? 15 : 1);
             else if (i < 10)
                 applyFixture(processor, block % 300 != 0 ? 15 : 1);
             else
-                set(processor, vibrate::numControls, block % 300 != 0 ? 1.0 : 0.0);
+                set(processor, liven::numControls, block % 300 != 0 ? 1.0 : 0.0);
         }
         for (int i = 0; i < 64; ++i)
         {
-            const auto x = static_cast<float>(.5 * std::sin(2.0 * vibrate::pi * 257 * (64 * block + i) / 48000));
+            const auto x = static_cast<float>(.5 * std::sin(2.0 * liven::pi * 257 * (64 * block + i) / 48000));
             b.setSample(0, i, x);
             b.setSample(1, i, x);
         }
@@ -676,7 +678,7 @@ void testSmoothnessAndSilence()
             if (block >= 12 && std::abs(delta - difference) > maximum) // after every tap's onset (16 ms)
             {
                 maximum = std::abs(delta - difference);
-                if (std::getenv("VIBRATE_DEBUG")) std::cout << "  max at block " << block << " sample " << i << ": " << maximum << '\n';
+                if (std::getenv("LIVEN_DEBUG")) std::cout << "  max at block " << block << " sample " << i << ": " << maximum << '\n';
             }
             previous = wet;
             difference = delta;
@@ -701,7 +703,7 @@ void testSmoothnessAndSilence()
     engine.process(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity());
     for (int i = 0; i < 24000; ++i)
     {
-        const auto y = engine.process(.25f, .25f, [&](const vibrate::Sample& sample) {
+        const auto y = engine.process(.25f, .25f, [&](const liven::Sample& sample) {
             finite &= std::all_of(sample.terms.begin(), sample.terms.end(), [](double x) { return std::isfinite(x); });
         });
         finite &= std::isfinite(y.left) && std::isfinite(y.right);
@@ -711,18 +713,18 @@ void testSmoothnessAndSilence()
 
 void testState()
 {
-    VibrateProcessor a, b;
+    LivenProcessor a, b;
     applyFixture(a, 14);
     a.editorWidth = 1180;
-    set(a, vibrate::numControls, 1);
+    set(a, liven::numControls, 1);
     juce::MemoryBlock state;
     a.getStateInformation(state);
-    auto xml = VibrateProcessor::getXmlFromBinary(state.getData(), int(state.getSize()));
+    auto xml = LivenProcessor::getXmlFromBinary(state.getData(), int(state.getSize()));
     bool ok = xml && xml->getNumAttributes() == 2 && xml->getIntAttribute("stateVersion") == 1
-                  && xml->getNumChildElements() == int(vibrate::ids.size());
+                  && xml->getNumChildElements() == int(liven::ids.size());
     b.setStateInformation(state.getData(), int(state.getSize()));
     ok &= b.editorWidth == 1180;
-    for (auto id : vibrate::ids)
+    for (auto id : liven::ids)
         ok &= same(a.apvts.getParameter(id)->getValue(), b.apvts.getParameter(id)->getValue());
     check(ok, "state v1 round trips all six depths, bypass and editor width");
 
@@ -732,7 +734,7 @@ void testState()
   <PARAM id="pan" value="35"/><PARAM id="phase" value="25"/><PARAM id="mix" value="75"/><PARAM id="bypass" value="1"/>
   <PARAM id="unknown" value="45"/><UNKNOWN id="pan" value="0"/>
 </VIBRATE>)xml");
-    VibrateProcessor::copyXmlToBinary(*fixture, state);
+    LivenProcessor::copyXmlToBinary(*fixture, state);
     b.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     ok = b.editorWidth == 1290;
     ok &= same(b.apvts.getParameter("pitch")->getValue(), 1) && same(b.apvts.getParameter("delay")->getValue(), .115f)
@@ -749,7 +751,7 @@ void testState()
 
 double benchmark(bool silent)
 {
-    VibrateProcessor p;
+    LivenProcessor p;
     applyFixture(p, 15);
     p.prepareToPlay(48000, 512);
     juce::AudioBuffer<float> block(2, 512);
@@ -802,14 +804,14 @@ juce::Component* find(juce::Component& parent, const juce::String& id)
 
 void testFeed()
 {
-    VibrateProcessor p;
+    LivenProcessor p;
     applyFixture(p, 15);
     p.prepareToPlay(48000, 240);
     juce::AudioBuffer<float> block(2, 240);
     juce::MidiBuffer midi;
     block.clear();
     p.processBlock(block, midi);
-    vibrate::Frame frame;
+    liven::Frame frame;
     const bool gotSilence = p.feed.pop(frame);
     bool ok = gotSilence && frame.midEnergy == 0 && frame.leftEnergy == 0 && frame.rightEnergy == 0
         && std::all_of(frame.energy.begin(), frame.energy.end(), [](double energy) { return energy == 0; });
@@ -818,14 +820,14 @@ void testFeed()
     p.reset();
     Engine engine;
     engine.prepare(48000, full);
-    vibrate::Sample first {}, last {};
+    liven::Sample first {}, last {};
     double gap = 0;
     for (int i = 0; i < 240; ++i)
     {
-        const float x = static_cast<float>(.5 * std::sin(2.0 * vibrate::pi * 731.0 * i / 48000));
+        const float x = static_cast<float>(.5 * std::sin(2.0 * liven::pi * 731.0 * i / 48000));
         block.setSample(0, i, x);
         block.setSample(1, i, x);
-        engine.process(x, x, [&](const vibrate::Sample& sample) {
+        engine.process(x, x, [&](const liven::Sample& sample) {
             if (i == 0) first = sample;
             last = sample;
             gap += sample.delay2 - sample.delay1;
@@ -838,7 +840,7 @@ void testFeed()
        && std::abs(frame.gapSeconds - gap / (240 * 48000)) < 1e-14;
     check(ok, "feed reports actual pitch read-pointer motion and actual delay gap");
 
-    for (unsigned k = 0; k < vibrate::Feed::capacity + 20; ++k)
+    for (unsigned k = 0; k < liven::Feed::capacity + 20; ++k)
     {
         block.clear();
         p.processBlock(block, midi);
@@ -853,14 +855,14 @@ void testFeed()
     block.clear();
     p.processBlock(block, midi);
     const bool resumed = p.feed.pop(frame);
-    check(count == vibrate::Feed::capacity && resumed && frame.sequence - lastSequence == 21,
+    check(count == liven::Feed::capacity && resumed && frame.sequence - lastSequence == 21,
           "full FIFO drops frames and resumes on the measured frame sequence");
 
-    vibrate::Lanes lanes;
+    liven::Lanes lanes;
     p.reset();
     applyFixture(p, 15);
-    set(p, vibrate::phase, 0);
-    set(p, vibrate::mix, 0);
+    set(p, liven::phase, 0);
+    set(p, liven::mix, 0);
     for (int b = 0; b < 20; ++b)
     {
         for (int i = 0; i < block.getNumSamples(); ++i)
@@ -873,10 +875,10 @@ void testFeed()
         if (p.feed.pop(frame)) lanes.add(frame);
     }
     const unsigned active = lanes.readout().active;
-    const auto mixPlot = lanes.plot(vibrate::mix);
-    const bool grey = std::all_of(mixPlot.begin(), mixPlot.end(), [](const vibrate::Lanes::Cell& c) { return c.dots == 0; })
-                   && std::any_of(mixPlot.begin(), mixPlot.end(), [](const vibrate::Lanes::Cell& c) { return c.backInk != 0 && c.backInk != vibrate::baselineInk; });
-    check(active != 0 && (active & (1u << vibrate::phase)) == 0 && (active & (1u << vibrate::mix)) != 0 && grey,
+    const auto mixPlot = lanes.plot(liven::mix);
+    const bool grey = std::all_of(mixPlot.begin(), mixPlot.end(), [](const liven::Lanes::Cell& c) { return c.dots == 0; })
+                   && std::any_of(mixPlot.begin(), mixPlot.end(), [](const liven::Lanes::Cell& c) { return c.backInk != 0 && c.backInk != liven::baselineInk; });
+    check(active != 0 && (active & (1u << liven::phase)) == 0 && (active & (1u << liven::mix)) != 0 && grey,
           "zero phase is blank; at zero mix the other lanes still move and the mix lane shows the signal all grey");
 }
 
@@ -888,8 +890,8 @@ void testDepths()
     const auto g = Engine::gains(full, false);
     const auto d = Engine::depths(full);
     const double pitchCents = Engine::wanderCents + Engine::flutterCents;
-    const double panDb = 20 * std::log10((1 + g[vibrate::pan]) / (1 - g[vibrate::pan]));
-    const double gapMs = 2 * d[1] * 1000, octaves = d[2], side = g[vibrate::side];
+    const double panDb = 20 * std::log10((1 + g[liven::pan]) / (1 - g[liven::pan]));
+    const double gapMs = 2 * d[1] * 1000, octaves = d[2], side = g[liven::side];
     std::cout << "Depths at 100 %: pitch " << pitchCents << " c, pan " << panDb << " dB, delay gap " << gapMs << " ms, phase "
               << octaves << " oct, side " << side * 100 << " %\n";
     const bool scaled = pitchCents == 1.25 * 10 && Engine::wanderCents == 1.25 * 9 && Engine::flutterCents == 1.25 * 1
@@ -899,12 +901,12 @@ void testDepths()
     check(scaled, "depths at 100 % are 1.25 times 0.1.0's: 12.5 c, 3.75 dB, 3.75 ms, 1.5 oct, 35 %");
 
     // The deepest pitch read stays in the past, and the measured extremes over ten minutes stay inside the new figures.
-    const double nearest = Engine::pitchCentre - (Engine::wanderCents / (3462.0 * vibrate::rates[0]) + Engine::flutterCents / (3462.0 * vibrate::rates[2]));
+    const double nearest = Engine::pitchCentre - (Engine::wanderCents / (3462.0 * liven::rates[0]) + Engine::flutterCents / (3462.0 * liven::rates[2]));
     Engine engine;
     engine.prepare(48000, full);
     double cents = 0, pan = 0, gap = 0, octave = 0, previous1 = 0, previous2 = 0;
     for (int i = 0; i < 48000 * 600; ++i)
-        engine.process(.25f, .25f, [&](const vibrate::Sample& s) {
+        engine.process(.25f, .25f, [&](const liven::Sample& s) {
             if (previous1 > 0)
                 cents = std::max({ cents, std::abs(1200 * std::log2(1 - (s.pitch1 - previous1))), std::abs(1200 * std::log2(1 - (s.pitch2 - previous2))) });
             previous1 = s.pitch1, previous2 = s.pitch2;
@@ -924,14 +926,14 @@ void testMixColours()
     bool exact = true, grey = true, rainbow = true;
     for (float mix : { 0.0f, 50.0f, 100.0f })
     {
-        VibrateProcessor p;
+        LivenProcessor p;
         applyFixture(p, 0);
-        set(p, vibrate::mix, mix / 100);
+        set(p, liven::mix, mix / 100);
         p.prepareToPlay(48000, 240);
         juce::AudioBuffer<float> block(2, 240);
         juce::MidiBuffer midi;
-        vibrate::Lanes lanes;
-        vibrate::Frame frame;
+        liven::Lanes lanes;
+        liven::Frame frame;
         for (int b = 0; b < 1200; ++b)
         {
             for (int i = 0; i < block.getNumSamples(); ++i)
@@ -945,15 +947,15 @@ void testMixColours()
             while (p.feed.pop(frame)) lanes.add(frame);
         }
         exact &= lanes.mixShown() == mix / 100;
-        const auto plot = lanes.plot(vibrate::mix);
+        const auto plot = lanes.plot(liven::mix);
         int columnsLit = 0, rainbowDots = 0, litDots = 0;
-        for (int x = 0; x < vibrate::Lanes::columns; ++x)
+        for (int x = 0; x < liven::Lanes::columns; ++x)
         {
             int top = -1, bottom = -1, lit = 0, coloured = 0, firstRainbow = -1;
-            for (int y = 0; y < vibrate::Lanes::dotsHigh; ++y)
+            for (int y = 0; y < liven::Lanes::dotsHigh; ++y)
             {
-                const auto& c = plot[static_cast<std::size_t>(y / 4 * vibrate::plotWidth + x / 2)];
-                const auto bit = vibrate::brailleBit(x % 2, y % 4);
+                const auto& c = plot[static_cast<std::size_t>(y / 4 * liven::plotWidth + x / 2)];
+                const auto bit = liven::brailleBit(x % 2, y % 4);
                 const bool over = (c.dots & bit) != 0, under = (c.back & bit) != 0;
                 if (!over && !under) continue;
                 if (top < 0) top = y;
@@ -972,7 +974,7 @@ void testMixColours()
                 }
             }
             if (lit <= 1) continue; // an empty column keeps only its centre-line dot
-            exact &= lit == bottom - top + 1 && coloured == vibrate::Lanes::rainbowDots(lit, mix / 100);
+            exact &= lit == bottom - top + 1 && coloured == liven::Lanes::rainbowDots(lit, mix / 100);
             ++columnsLit;
             rainbowDots += coloured;
             litDots += lit;
@@ -1000,7 +1002,7 @@ juce::String pixels(const Image& image)
     return juce::SHA256(bytes.getData(), bytes.getDataSize()).toHexString();
 }
 
-std::unique_ptr<juce::AudioProcessorEditor> makeEditor(VibrateProcessor& p)
+std::unique_ptr<juce::AudioProcessorEditor> makeEditor(LivenProcessor& p)
 {
     p.clockMs = testClock;
     testMs = 0;
@@ -1009,7 +1011,7 @@ std::unique_ptr<juce::AudioProcessorEditor> makeEditor(VibrateProcessor& p)
     return editor;
 }
 
-void feedEditor(VibrateProcessor& p, juce::Component& e, const std::vector<Stereo>& in, int blocks, double fs, bool quiet = false)
+void feedEditor(LivenProcessor& p, juce::Component& e, const std::vector<Stereo>& in, int blocks, double fs, bool quiet = false)
 {
     juce::AudioBuffer<float> block(2, 128);
     juce::MidiBuffer midi;
@@ -1031,31 +1033,103 @@ void feedEditor(VibrateProcessor& p, juce::Component& e, const std::vector<Stere
 
 bool colored(juce::Colour c) { return std::max({ c.getRed(), c.getGreen(), c.getBlue() }) - std::min({ c.getRed(), c.getGreen(), c.getBlue() }) > 15; }
 
+// The native reed bed against the site's (Tests/ReedsGolden.h, dumped from o11.js by Tests/tools/reeds-golden.mjs).
+liven::face::Feel goldenFeel(const golden::Case& c)
+{
+    liven::face::Feel feel;
+    feel.flutter = c.flutter;
+    feel.pan = c.pan;
+    feel.depth = c.depth;
+    feel.twist = c.twist;
+    return feel;
+}
+
+void testReeds()
+{
+    namespace face = liven::face;
+    const face::Reeds reeds;
+    face::Grid grid;
+    bool curve = true, tipsMatch = true, dotsMatch = true;
+    double worst = 0;
+    for (const auto& c : golden::cases)
+    {
+        const auto values = face::bloom(c.amount);
+        for (std::size_t i = 0; i < values.size(); ++i)
+            curve &= std::abs(values[i] - c.values[i]) < 1e-9;
+        grid.clear();
+        std::vector<face::Tip> tips;
+        reeds.draw(grid, values, c.time, goldenFeel(c), &tips);
+        face::drawDial(grid, c.amount / 100);
+        tipsMatch &= int(tips.size()) == c.count;
+        for (int k = 0; k < c.count && k < int(tips.size()); ++k)
+        {
+            const auto& want = golden::tips[c.first + k];
+            const auto& got = tips[std::size_t(k)];
+            worst = std::max({ worst, std::abs(got.dx - want.dx), std::abs(got.dy - want.dy) });
+            tipsMatch &= got.i == want.i;
+        }
+        int dots = 0;
+        long long sum = 0;
+        for (int y = 0; y < 4 * face::rows; ++y)
+            for (int x = 0; x < 2 * face::cols; ++x)
+                if (const auto& d = grid.at(x, y); d.radius != 0)
+                {
+                    ++dots;
+                    sum = (sum + (x * 31 + y * 17 + int(d.ink % 9973) + d.radius) % 65521) % 1000000007;
+                }
+        // A dot may round the other way on another maths library; the count stays within a handful.
+        dotsMatch &= std::abs(dots - c.dots) <= 8;
+        std::cout << "Reeds at " << c.amount << " %, " << c.time << " s: " << dots << " dots (site " << c.dots << "), checksum "
+                  << (sum == c.sum ? "equal" : "differs") << '\n';
+    }
+    std::cout << "Reed tips: worst offset from the site " << worst << " dots\n";
+    check(curve, "the native bloom curve equals the site's");
+    check(tipsMatch && worst < 1e-6, "every reed tip lands where the site's does");
+    check(dotsMatch, "the reed bed and dial light the site's dots");
+
+    face::Feel feel;
+    liven::Frame frame;
+    frame.energy[liven::pitch] = .0009;
+    frame.midEnergy = frame.leftEnergy = frame.rightEnergy = .01;
+    frame.panGain = .05;
+    for (int i = 0; i < 200; ++i) feel.update(&frame, .04);
+    const bool rises = feel.flutter > .59 && feel.flutter < .61 && std::abs(feel.pan - .455) < .01 && feel.activity > .9;
+    for (int i = 0; i < 2000; ++i) feel.update(nullptr, .04);
+    check(rises && feel.flutter < 1e-9 && std::abs(feel.pan) < 1e-9 && feel.activity == 0, "the feel follows the meter and comes to rest");
+}
+
 void testEditor()
 {
-    VibrateProcessor p;
+    const auto open = [](LivenProcessor &p, int amount)
+    {
+        p.prepareToPlay(48000, 128);
+        const auto values = liven::face::bloom(amount);
+        for (size_t i = 0; i < values.size(); ++i)
+            set(p, i, values[i] / 100);
+        return makeEditor(p);
+    };
+    LivenProcessor p;
     p.prepareToPlay(48000, 128);
     auto e = makeEditor(p);
     auto &timer = dynamic_cast<juce::Timer &>(*e);
     auto *macro = dynamic_cast<juce::Slider *>(find(*e, "bloom"));
-    bool layout = e->getWidth() == 680 && e->getHeight() == 920 && macro
+    bool layout = e->getWidth() == 1056 && e->getHeight() == 752 && macro
                && macro->getParentComponent()->getNumChildComponents() == 1;
     for (auto id : {"prev", "next", "gear", "preset", "A", "B", "pitch", "pan", "delay", "phase", "side", "mix"})
         layout &= find(*e, id) == nullptr;
-    check(layout, "portrait editor layer contains only bloom");
+    check(layout, "the 132 x 47 cell editor holds only the master dial");
     if (!macro)
         return;
-    check(macro->isVisible() && macro->getBounds() == juce::Rectangle<int>(32, 746, 616, 142)
-          && macro->getSliderStyle() == juce::Slider::RotaryHorizontalDrag, "bloom arc geometry and drag style");
+    check(macro->isVisible() && macro->getBounds() == juce::Rectangle<int>(448, 528, 160, 192), "the dial's hit box is the site's knob cells");
 
     const auto values = [&]
     {
-        vibrate::Controls out;
+        liven::Controls out;
         for (size_t i = 0; i < out.size(); ++i)
-            out[i] = p.apvts.getRawParameterValue(vibrate::ids[i])->load();
+            out[i] = p.apvts.getRawParameterValue(liven::ids[i])->load();
         return out;
     };
-    const auto expectValues = [&](const vibrate::Controls &want)
+    const auto expectValues = [&](const liven::Controls &want)
     {
         auto got = values();
         for (size_t i = 0; i < got.size(); ++i)
@@ -1065,27 +1139,42 @@ void testEditor()
     };
     macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
     check(expectValues({}), "Home sets all six values to zero");
-    set(p, vibrate::pitch, .01);
+    set(p, liven::pitch, .01);
     timer.timerCallback();
     macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
     check(expectValues({}), "Home restores dry after off-curve automation at zero");
     macro->keyPressed(juce::KeyPress(juce::KeyPress::endKey));
     check(expectValues({70, 60, 75, 60, 85, 100}), "End writes the top of the bloom curve");
     macro->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
-    const juce::Point<float> start{50, 65};
-    const auto event = [&](float dx)
+    const juce::Point<float> start{50, 150};
+    const auto event = [&](float up, bool shift = false)
     {
         auto now = juce::Time::getCurrentTime();
-        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), start.translated(dx, 0),
-                                juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, macro, macro, now, start, now,
-                                1, dx > 0);
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), start.translated(0, -up),
+                                shift ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier)
+                                      : juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                                1, 0, 0, 0, 0, macro, macro, now, start, now, 1, up != 0);
     };
     macro->mouseDown(event(0));
+    macro->mouseDrag(event(100));
+    check(expectValues({20, 55.9, 37.5, 1.9, 70.9, 100}), "100 px up is half the travel, along the bloom gates");
     macro->mouseDrag(event(200));
-    check(expectValues({20, 55.9, 37.5, 1.9, 70.9, 100}), "half travel follows bloom gates");
-    macro->mouseDrag(event(400));
-    macro->mouseUp(event(400));
-    check(expectValues({70, 60, 75, 60, 85, 100}), "full bloom drag writes six peak values");
+    macro->mouseUp(event(200));
+    check(expectValues({70, 60, 75, 60, 85, 100}), "200 px up writes the six peak values");
+    macro->mouseDown(event(0, true));
+    macro->mouseDrag(event(-100, true));
+    macro->mouseUp(event(-100, true));
+    check(juce::roundToInt(macro->getValue()) == 95, "shift drags a tenth as far");
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0;
+    wheel.deltaY = .1f;
+    wheel.isReversed = wheel.isSmooth = wheel.isInertial = false;
+    macro->mouseWheelMove(event(0), wheel);
+    wheel.deltaY = -.1f;
+    macro->mouseWheelMove(event(0), wheel);
+    macro->mouseWheelMove(event(0), wheel);
+    check(juce::roundToInt(macro->getValue()) == 94, "the wheel steps by one");
+    macro->keyPressed(juce::KeyPress(juce::KeyPress::endKey));
     const auto before = values();
     for (int index : {0, 5})
     {
@@ -1093,59 +1182,81 @@ void testEditor()
         check(p.getNumPrograms() == 1 && p.getCurrentProgram() == 0 && before == values(),
               "host program selection preserves parameters");
     }
-    const auto idle = picture(*e);
-    const auto signal = noise(8192);
-    feedEditor(p, *e, signal, 150, 48000);
-    const auto playing = picture(*e);
-    feedEditor(p, *e, signal, 30, 48000);
-    check(pixels(playing) != pixels(idle) && pixels(picture(*e)) != pixels(playing), "audible feed animates the orb");
-    testMs += 151;
-    timer.timerCallback();
-    check(pixels(picture(*e)) == pixels(idle), "stopped transport returns to rest");
-    feedEditor(p, *e, signal, 30, 48000);
-    feedEditor(p, *e, signal, 240, 48000, true);
-    check(pixels(picture(*e)) == pixels(idle), "silent feed returns to rest");
-    p.getBypassParameter()->setValueNotifyingHost(1);
-    feedEditor(p, *e, signal, 150, 48000);
-    check(pixels(picture(*e)) == pixels(idle), "bypassed audio rests");
-    p.getBypassParameter()->setValueNotifyingHost(0);
-    feedEditor(p, *e, signal, 30, 48000);
-    juce::AudioBuffer<float> block(2, 128);
-    block.clear();
-    juce::MidiBuffer midi;
-    p.processBlockBypassed(block, midi);
-    timer.timerCallback();
-    check(pixels(picture(*e)) == pixels(idle), "host bypass rests");
 
-    const int width = 527, height = juce::roundToInt(width * 920 / 680.);
+    const auto still = picture(*e);
+    timer.timerCallback();
+    testMs += 400;
+    timer.timerCallback();
+    testMs += 400;
+    timer.timerCallback();
+    check(pixels(picture(*e)) != pixels(still), "the reeds sway with the clock");
+
+    // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
+    const auto signal = noise(8192);
+    juce::String fed, silent, bypassed, again;
+    {
+        LivenProcessor a;
+        auto ea = open(a, 100);
+        feedEditor(a, *ea, signal, 300, 48000);
+        fed = pixels(picture(*ea));
+    }
+    {
+        LivenProcessor a;
+        auto ea = open(a, 100);
+        feedEditor(a, *ea, signal, 300, 48000);
+        again = pixels(picture(*ea));
+    }
+    {
+        LivenProcessor a;
+        auto ea = open(a, 100);
+        feedEditor(a, *ea, signal, 300, 48000, true);
+        silent = pixels(picture(*ea));
+    }
+    {
+        LivenProcessor a;
+        auto ea = open(a, 100);
+        a.getBypassParameter()->setValueNotifyingHost(1);
+        feedEditor(a, *ea, signal, 300, 48000);
+        bypassed = pixels(picture(*ea));
+    }
+    check(fed == again, "the face is deterministic");
+    check(fed != silent, "the meter feed moves the reeds");
+    check(bypassed == silent, "bypassed audio leaves only the wind");
+
+    const int width = 792, height = juce::roundToInt(width * 752 / 1056.);
     e->setSize(width, height);
     check(p.editorWidth == width && std::abs(e->getLocalArea(macro, macro->getLocalBounds().toFloat()).getWidth() -
-                                             616. * width / 680) < .01,
-          "resize scales the macro and persists editorWidth");
+                                             160. * width / 1056) < .01,
+          "resize scales the dial and persists editorWidth");
     juce::MemoryBlock state;
     p.getStateInformation(state);
-    VibrateProcessor restored;
+    LivenProcessor restored;
     restored.setStateInformation(state.getData(), int(state.getSize()));
     auto reopened = makeEditor(restored);
-    check(reopened->getWidth() == width && reopened->getHeight() == height && restored.getCurrentProgram() == 0 &&
-              pixels(picture(*reopened)) == pixels(picture(*e)),
-          "reload reproduces the resized idle face");
-
-    const auto idleHash = pixels(idle), playingHash = pixels(playing);
-    std::cout << "Pixel goldens (idle / playing): " << idleHash << " " << playingHash << '\n';
-#if JUCE_LINUX && JUCE_INTEL && JUCE_64BIT
-    if (std::getenv("GITHUB_ACTIONS") == nullptr)
-        check(idleHash == "bc3735b9c54fe0666a837f73bbb1859471821d6b15efaa5cc0a34faded528f44" && playingHash == "28419c66f440ba65279e67cf48a19b4ee5fa9768906c738d781c40b01b600bb7", "local pixel goldens");
-#endif
+    check(reopened->getWidth() == width && reopened->getHeight() == height && restored.getCurrentProgram() == 0,
+          "reload reopens at the saved size");
+    const auto idle = picture(*reopened);
+    const auto page = juce::Colour(0xff0d0d0d);
+    int lit = 0, red = 0;
+    for (int y = 0; y < idle.getHeight(); ++y)
+        for (int x = 0; x < idle.getWidth(); ++x)
+        {
+            const auto c = idle.getPixelAt(x, y);
+            lit += c != page;
+            red += c == juce::Colour(0xffff3d1f);
+        }
+    check(idle.getPixelAt(2, height - 2) == page && lit > 20000 && red > 2000, "the page is dark and the reed heads are red");
+    std::cout << "Editor pixels (idle at full bloom): " << pixels(idle) << '\n';
 }
 
+// LivenTests --screenshot out.png [width [scale [input.f32|- [blocks]]]] [id=value ...]
 int screenshot(const juce::StringArray &args)
 {
-    const int width = args.size() > 2 ? args[2].getIntValue() : 680;
+    const int width = args.size() > 2 ? args[2].getIntValue() : 1056;
     const float scale = args.size() > 3 ? args[3].getFloatValue() : 1.0f;
-    if (width < 340 || width > 1360 || scale < .5f || scale > 3.0f)
+    if (width < 528 || width > 2112 || scale < .5f || scale > 3.0f)
         return 1;
-    VibrateProcessor p;
+    LivenProcessor p;
     for (const auto &arg : args)
         if (auto *param =
                 arg.contains("=") ? p.apvts.getParameter(arg.upToFirstOccurrenceOf("=", false, false)) : nullptr)
@@ -1153,7 +1264,7 @@ int screenshot(const juce::StringArray &args)
                 param->convertTo0to1(arg.fromFirstOccurrenceOf("=", false, false).getFloatValue()));
     p.prepareToPlay(48000, 128);
     auto e = makeEditor(p);
-    e->setSize(width, juce::roundToInt(width * 920 / 680.0));
+    e->setSize(width, juce::roundToInt(width * 752 / 1056.0));
     if (args.size() > 4 && args[4] != "-")
     {
         juce::MemoryBlock bytes;
@@ -1173,15 +1284,67 @@ int screenshot(const juce::StringArray &args)
     return juce::PNGImageFormat().writeImageToStream(picture(*e, scale), out) ? 0 : 1;
 }
 
+// LivenTests --shot out.png [amount [seconds [scale]]]: the editor as a PNG with the master at amount (0..100),
+// after that many seconds of wind on a silent feed.
+int shot(const juce::StringArray &args)
+{
+    const int amount = args.size() > 2 ? juce::jlimit(0, 100, args[2].getIntValue()) : 100;
+    const double seconds = args.size() > 3 ? args[3].getDoubleValue() : 0;
+    const float scale = args.size() > 4 ? juce::jlimit(.5f, 3.0f, args[4].getFloatValue()) : 1.0f;
+    LivenProcessor p;
+    p.prepareToPlay(48000, 128);
+    const auto values = liven::face::bloom(amount);
+    for (size_t i = 0; i < values.size(); ++i)
+        set(p, i, values[i] / 100);
+    auto e = makeEditor(p);
+    auto &timer = dynamic_cast<juce::Timer &>(*e);
+    timer.timerCallback();
+    for (int tick = 0; tick < juce::roundToInt(seconds * 25); ++tick)
+    {
+        testMs += 40;
+        timer.timerCallback();
+    }
+    auto file = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+    juce::FileOutputStream out(file);
+    if (!out.openedOk() || !out.setPosition(0) || out.truncate().failed())
+        return 1;
+    return juce::PNGImageFormat().writeImageToStream(picture(*e, scale), out) ? 0 : 1;
+}
+
+// LivenTests --dots: every dot of the golden cases as "case x y ink radius", to diff against
+// node Tests/tools/reeds-golden.mjs <harness> --dots.
+int dumpDots()
+{
+    namespace face = liven::face;
+    const face::Reeds reeds;
+    face::Grid grid;
+    int n = 0;
+    for (const auto& c : golden::cases)
+    {
+        grid.clear();
+        reeds.draw(grid, face::bloom(c.amount), c.time, goldenFeel(c));
+        face::drawDial(grid, c.amount / 100);
+        for (int cell = 0; cell < face::cols * face::rows; ++cell)
+            for (int q = 0; q < 8; ++q)
+            {
+                const int x = 2 * (cell % face::cols) + (q & 1), y = 4 * (cell / face::cols) + (q >> 1);
+                if (const auto& d = grid.at(x, y); d.radius != 0)
+                    std::cout << n << ' ' << x << ' ' << y << ' ' << d.ink << ' ' << int(d.radius) << '\n';
+            }
+        ++n;
+    }
+    return 0;
+}
+
 int benchEditor()
 {
-    for (const int width : { 680, 1360 })
+    for (const int width : { 1056, 2112 })
     {
-        VibrateProcessor p;
+        LivenProcessor p;
         applyFixture(p, 15);
         p.prepareToPlay(48000, 128);
         auto e = makeEditor(p);
-        e->setSize(width, juce::roundToInt(width * 920 / 680.0));
+        e->setSize(width, juce::roundToInt(width * 752 / 1056.0));
         auto& timer = dynamic_cast<juce::Timer&>(*e);
         auto surface = picture(*e);
         const auto input = noise(128);
@@ -1228,10 +1391,14 @@ int main(int argc, char** argv)
         return benchEditor();
     if (args.size() >= 2 && args[0] == "--screenshot")
         return screenshot(args);
+    if (args.size() >= 2 && args[0] == "--shot")
+        return shot(args);
+    if (args.size() == 1 && args[0] == "--dots")
+        return dumpDots();
     testNull();
     const auto input = noise(1536);
-    check(testMask<vibrate::pitch>(input) && testMask<vibrate::pan>(input) && testMask<vibrate::delay>(input)
-          && testMask<vibrate::phase>(input) && testMask<vibrate::side>(input),
+    check(testMask<liven::pitch>(input) && testMask<liven::pan>(input) && testMask<liven::delay>(input)
+          && testMask<liven::phase>(input) && testMask<liven::side>(input),
           "all five knobs null identically to the compile-time lane mask");
     testMonoAndDeterminism();
     testLaneAndMix();
@@ -1245,6 +1412,7 @@ int main(int argc, char** argv)
     testFeed();
     testDepths();
     testMixColours();
+    testReeds();
     testEditor();
     return failures == 0 ? 0 : 1;
 }

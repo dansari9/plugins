@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace vibrate
+namespace liven
 {
 enum Lane { pitch, pan, delay, phase, side, mix, numControls };
 using Controls = std::array<double, numControls>;
@@ -448,4 +448,4 @@ private:
     enum Depth { pitchDepth, delayDepth, phaseDepth, numDepths };
     Ramp<numDepths> depth;
 };
-} // namespace vibrate
+} // namespace liven

@@ -1,4 +1,4 @@
-#include "Vibrate.h"
+#include "Liven.h"
 #include <optional>
 #include <sstream>
 
@@ -7,7 +7,7 @@ using namespace juce;
 namespace
 {
 // The family's flat state grammar from Crumb. Validate the entire document before invoking JUCE's XML reader.
-bool isFlatVibrateXml(std::string_view xml)
+bool isFlatLivenXml(std::string_view xml)
 {
     if (xml.size() > 1 << 20 || !CharPointer_UTF8::isValidString(xml.data(), (int) xml.size()))
         return false;
@@ -95,7 +95,7 @@ bool isFlatVibrateXml(std::string_view xml)
     return complete && pos == xml.size();
 }
 
-std::unique_ptr<XmlElement> decode(std::string_view x) { return isFlatVibrateXml(x) ? XmlDocument::parse(String::fromUTF8(x.data(), (int) x.size())) : nullptr; }
+std::unique_ptr<XmlElement> decode(std::string_view x) { return isFlatLivenXml(x) ? XmlDocument::parse(String::fromUTF8(x.data(), (int) x.size())) : nullptr; }
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
 {
     std::istringstream in(t.toStdString());
@@ -105,12 +105,12 @@ std::optional<double> number(const String& t) // the whole text is one finite nu
 }
 } // namespace
 
-struct VibrateProcessor::Transaction
+struct LivenProcessor::Transaction
 {
-    VibrateProcessor& p;
+    LivenProcessor& p;
     const ScopedLock writer;
     const bool outer;
-    explicit Transaction(VibrateProcessor& processor) : p(processor), writer(p.txLock), outer(!p.busy)
+    explicit Transaction(LivenProcessor& processor) : p(processor), writer(p.txLock), outer(!p.busy)
     {
         const ScopedLock lock(p.stateLock);
         if (outer)
@@ -127,7 +127,7 @@ struct VibrateProcessor::Transaction
     }
 };
 
-void VibrateProcessor::getStateInformation(MemoryBlock& dest)
+void LivenProcessor::getStateInformation(MemoryBlock& dest)
 {
     const ScopedLock lock(stateLock);
     if (busy)
@@ -136,7 +136,7 @@ void VibrateProcessor::getStateInformation(MemoryBlock& dest)
         serialize(dest);
 }
 
-void VibrateProcessor::serialize(MemoryBlock& dest)
+void LivenProcessor::serialize(MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty("stateVersion", stateVersion, nullptr);
@@ -145,14 +145,14 @@ void VibrateProcessor::serialize(MemoryBlock& dest)
         copyXmlToBinary(*xml, dest);
 }
 
-void VibrateProcessor::applyParams(const XmlElement& state)
+void LivenProcessor::applyParams(const XmlElement& state)
 {
-    for (std::size_t i = 0; i < vibrate::ids.size(); ++i)
+    for (std::size_t i = 0; i < liven::ids.size(); ++i)
     {
-        auto* parameter = apvts.getParameter(vibrate::ids[i]);
+        auto* parameter = apvts.getParameter(liven::ids[i]);
         std::optional<double> value;
         for (const auto* entry : state.getChildWithTagNameIterator("PARAM"))
-            if (entry->getStringAttribute("id") == vibrate::ids[i])
+            if (entry->getStringAttribute("id") == liven::ids[i])
             {
                 value = number(entry->getStringAttribute("value"));
                 break;
@@ -163,7 +163,7 @@ void VibrateProcessor::applyParams(const XmlElement& state)
     }
 }
 
-void VibrateProcessor::setStateInformation(const void* data, int size)
+void LivenProcessor::setStateInformation(const void* data, int size)
 {
     const auto* bytes = static_cast<const char*>(data);
     if (bytes == nullptr || size < 8 || ByteOrder::littleEndianInt(bytes) != 0x21324356

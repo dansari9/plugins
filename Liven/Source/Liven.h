@@ -3,10 +3,10 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Feed.h"
 
-class VibrateProcessor final : public juce::AudioProcessor
+class LivenProcessor final : public juce::AudioProcessor
 {
 public:
-    VibrateProcessor();
+    LivenProcessor();
 
     void prepareToPlay(double, int) override;
     void releaseResources() override {}
@@ -35,18 +35,18 @@ public:
     static constexpr int stateVersion = 1;
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<int> editorWidth { 0 };
-    vibrate::Feed feed;
+    liven::Feed feed;
     std::atomic<double> sampleRate { 48000 };
     double (*clockMs)() = [] { return juce::Time::getMillisecondCounterHiRes(); };
 
 private:
-    vibrate::Controls controls() const;
+    liven::Controls controls() const;
     bool bypassed() const;
     void process(juce::AudioBuffer<float>&, bool hostBypass);
-    std::array<std::atomic<float>*, vibrate::ids.size()> parameters {};
+    std::array<std::atomic<float>*, liven::ids.size()> parameters {};
     std::atomic<bool> resetPending { false };
-    vibrate::Engine engine;
-    vibrate::Meter meter;
+    liven::Engine engine;
+    liven::Meter meter;
 
     void applyParams(const juce::XmlElement& state);
     void serialize(juce::MemoryBlock& dest);
