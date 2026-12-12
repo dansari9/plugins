@@ -28,8 +28,9 @@ constexpr int stepperY = 48, dialsY = 8; // design pixels under the cabin: the s
 constexpr int prevX = 3, slotX = 5, slotW = 14, nextX = 20, abX = 24; // `<` and `>` stand still: the slot holds the longest name and two cells either side
 // by parameter (drive, tone, output, feedback, fuel, mix); on the page they read drive, feedback, fat, tone, mix, output
 // (0.2.1: the fuel parameter's dial is labelled "fat"; its id is still `fuel`)
-constexpr int dialX[arsonist::numParams] { 39, 93, 129, 57, 75, 111 };
-constexpr const char* dialNames[arsonist::numParams] { "drive", "tone", "output", "feedback", "fat", "mix" };
+constexpr int numDials = 6; // the type has no dial
+constexpr int dialX[numDials] { 39, 93, 129, 57, 75, 111 };
+constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix" };
 const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, dim { 0xff454545 }, accent { 0xffff3d1f };
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
@@ -154,7 +155,7 @@ struct Editor : AudioProcessorEditor, Timer
     ArsonistProcessor& proc;
     Look look;
     Component layer; // the controls, in design pixels
-    Slider knobs[arsonist::numParams];
+    Slider knobs[numDials];
     Key prev { "prev" }, next { "next" }, name { "preset" }, slotA { "A" }, slotB { "B" };
     PresetMenu menu;
 
@@ -177,7 +178,7 @@ struct Editor : AudioProcessorEditor, Timer
         setOpaque(true), setLookAndFeel(&look);
         addAndMakeVisible(layer);
         layer.setBounds(0, 0, W, H);
-        for (int i = 0; i < arsonist::numParams; ++i)
+        for (int i = 0; i < numDials; ++i)
         {
             auto& k = knobs[i];
             auto* param = proc.apvts.getParameter(arsonist::ids[i]);
@@ -289,7 +290,7 @@ struct Editor : AudioProcessorEditor, Timer
         const double now = Time::getMillisecondCounterHiRes();
         const double seconds = tickAt > 0 ? jlimit(0.0, 0.1, (now - tickAt) / 1000) : 0;
         tickAt = now;
-        for (int i = 0; i < arsonist::numParams; ++i) // the parameters move the dials (also while one is typed into: not its text)
+        for (int i = 0; i < numDials; ++i) // the parameters move the dials (also while one is typed into: not its text)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = proc.apvts.getParameter(arsonist::ids[i])->getValue(); std::abs(v - k.getValue()) > 1e-6) k.setValue(v, dontSendNotification);
         if (!held) advance(seconds, now);
@@ -320,7 +321,7 @@ struct Editor : AudioProcessorEditor, Timer
         for (int k = 0; k < 2; ++k)
             if (proc.abSlot() == k) g.put(abX + 2 * k, 0, k == 0 ? "A" : "B", page, true, primary);
             else g.put(abX + 2 * k, 0, k == 0 ? "A" : "B", (k == 0 ? slotA : slotB).isMouseOver() ? primary : dim);
-        for (int i = 0; i < arsonist::numParams; ++i)
+        for (int i = 0; i < numDials; ++i)
         {
             const auto* param = proc.apvts.getParameter(arsonist::ids[i]);
             knob(g, dialX[i], 2, param->getValue(), dialNames[i], minus(param->getCurrentValueAsText()));

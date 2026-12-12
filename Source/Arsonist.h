@@ -5,21 +5,23 @@
 
 // arsonist: distortion by daveydidit (clean room: textbook DSP, see DSP.md).
 // FROZEN: the parameter IDs drive, tone, output (ParameterID version 1, their ranges), feedback, fuel, mix (0.2.0,
-// ParameterID version 2: AU hosts keep the first three where they were) and the state format (APVTS XML <ARSONIST>
-// plus additive root attributes). Never rename, remove or reorder; only append.
-// stateVersion 1 is 0.1.0's (three parameters; an A/B slot holds three values); 2 is 0.2.0's (six). A version 1 session
-// loads with feedback 0, fuel 0, mix 100 (in the parameters and in its slots): the sound it was saved with.
+// ParameterID version 2: AU hosts keep the first three where they were), type (0.3.0, ParameterID version 3: a choice of
+// seven, after the six) and the state format (APVTS XML <ARSONIST> plus additive root attributes). Never rename, remove
+// or reorder; only append.
+// stateVersion 1 is 0.1.0's (three parameters; an A/B slot holds three values); 2 is 0.2.0's (six); 3 is 0.3.0's (seven).
+// A version 1 session loads with feedback 0, fuel 0, mix 100, a version 1 or 2 session with type soft (in the
+// parameters and in its slots): the sound it was saved with.
 namespace arsonist
 {
-inline constexpr int numParams = 6;
-inline constexpr const char* ids[numParams] { "drive", "tone", "output", "feedback", "fuel", "mix" };
-enum { Drive, Tone, Output, Feedback, Fuel, Mix };
+inline constexpr int numParams = 7;
+inline constexpr const char* ids[numParams] { "drive", "tone", "output", "feedback", "fuel", "mix", "type" };
+enum { Drive, Tone, Output, Feedback, Fuel, Mix, Type };
 } // namespace arsonist
 
 class ArsonistProcessor : public juce::AudioProcessor
 {
 public:
-    static constexpr int stateVersion = 2;
+    static constexpr int stateVersion = 3;
 
     ArsonistProcessor();
     ~ArsonistProcessor() override;
@@ -56,9 +58,14 @@ public:
     std::atomic<bool> bypassed { false }; // the last block was a bypassed one: nothing of the engine's is heard
     std::atomic<int> editorWidth { 0 }; // 0 = never resized; saved as an additive root attribute
 
-    // Presets and A/B. preset: the factory index last loaded (the knobs may have moved since).
+    // Presets and A/B. preset: the factory index last loaded (the knobs may have moved since). 0.3.0's page has no A/B
+    // any more; the slots stay for hosts' sessions that carry them (their state keys are frozen).
     void stepPreset(int delta); // wraps
     juce::String presetName() const;
+    // The type of distortion: a whole number 0..6, stepped round the list as the presets are.
+    int type() const;
+    void setType(int index); // one gesture
+    void stepType(int delta); // wraps
     std::atomic<int> preset { 0 };
     int abSlot() const { return ab.load(); }
     void selectAb(int slot);
