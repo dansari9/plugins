@@ -1,7 +1,9 @@
 // crumb's editor: design round 4, "wave" (crumb-options/round4/opt2.js without the verb section). One 132 x 41 cell grid
 // scaled with the window (50-200 %, fixed aspect), as gulp's and silt's: text is Geist Mono in its cells; braille, shade,
-// rules and markers are vectors per cell. The page is the riso paper, the accent prints in its ink ramp and the picture's
-// neutrals in its shadow inks, from plates built once per image size (the same plates the site's skin uses).
+// rules, dots and markers are vectors per cell. 0.7.0: standard header (Inter Medium "Crumb", centred < preset >, output
+// level and 7-cell meter, daveydidit; no header rule, A/B or randomize) and murmur's big dial at scale 0.46 (bigknob.js).
+// The page is the riso paper, the accent prints in its ink ramp and the picture's neutrals in its shadow inks, from plates
+// built once per image size (the same plates the site's skin uses).
 // At 30 Hz the editor takes the samples the audio thread wrote (Wave.h draws them, nothing else moves) and rebuilds the
 // grid when anything it shows changed; only cells that changed are redrawn and repainted: idle costs nothing.
 // Controls are invisible Sliders and Buttons on their hit cells in a 1056 x 656 layer scaled with the window: drag,
@@ -22,17 +24,24 @@ constexpr int C = 132, R = 41, W = 1056, H = 656, AX = 3, AT = 5, AW = crumb::Wa
 constexpr int vizY = 4, titleY = 22, knobY = 25, lowerY = 32; // the picture's stepper over it; two rows of dials, the selectors beside the lower
 constexpr int vizSlot = 12; // `< spectrum >`
 constexpr float cw = 8, ch = 16;
-const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, rule { 0xff2a2a2a }, line { 0xff2c2c2c }, dim { 0xff454545 }, accent { 0xffff3d1f }, kick { 0xff5a5a5a }, hot { 0xffff2424 }; // hot: clipping, printed as it is
+const Colour page { 0xff0d0d0d }, primary { 0xffececec }, light { 0xffbcbcbc }, muted { 0xff7a7a7a }, rule { 0xff2a2a2a }, line { 0xff2c2c2c }, dim { 0xff454545 }, accent { 0xffff3d1f }, kick { 0xff5a5a5a }, hot { 0xffff2424 }; // hot: clipping, printed as it is
 const Colour cobalt { 0xff5b7cff }, lilac { 0xffa98bff }, sun { 0xffffc83d }, tang { 0xffff6a2f }, pink { 0xffff4f9a }, cream { 0xffefe6d2 }; // riso inks
+const Colour dialHi { 0xff2d2c30 }, dialLo { 0xff201f23 }; // big dial halftone face
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
 Rectangle<int> cells(int x, int y, int w, int h) { return { x * (int) cw, y * (int) ch, w * (int) cw, h * (int) ch }; }
 constexpr uint8 brailleBit(int dx, int dy) { return (uint8) (dy == 3 ? 0x40 << dx : 1 << (dy + 3 * dx)); }
+int jsRound(double v) { return (int) std::floor(v + 0.5); }
 Font mono(float size, bool bold)
 {
     static const Typeface::Ptr faces[] { Typeface::createSystemTypefaceFor(BinaryData::GeistMonoRegular_ttf, BinaryData::GeistMonoRegular_ttfSize),
                                          Typeface::createSystemTypefaceFor(BinaryData::GeistMonoSemiBold_ttf, BinaryData::GeistMonoSemiBold_ttfSize) };
     return Font(FontOptions(faces[bold ? 1 : 0]).withPointHeight(size));
+}
+Font titleFace(float size)
+{
+    static const Typeface::Ptr face = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
+    return Font(FontOptions(face).withPointHeight(size));
 }
 
 // The sections, in signal order, with their dials: two rows, left to right, `pitch` cells apart. A divider stands two cells
@@ -78,6 +87,13 @@ std::pair<int, int> selectorX(const SelectorSpec& s) // the label's first cell, 
     return { x, x + label };
 }
 
+struct Dot
+{
+    Colour fg;
+    uint8 radius = 0;
+    bool operator==(const Dot& o) const { return radius == o.radius && fg == o.fg; }
+    bool operator!=(const Dot& o) const { return !(*this == o); }
+};
 struct Cell
 {
     juce_wchar c = ' ';
@@ -85,18 +101,30 @@ struct Cell
     bool bold = false;
     uint8 edge = 0; // 1: a rule through the middle, 2: on the top edge, 3: down the middle
     juce_wchar left = 0; // nonzero: half-cell centring, with the previous glyph's right half clipped to this cell
-    bool operator!=(const Cell& o) const { return c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || edge != o.edge || left != o.left; }
+    bool hasDots = false;
+    std::array<Dot, 8> dots {};
+    bool operator!=(const Cell& o) const
+    {
+        return c != o.c || fg != o.fg || bg != o.bg || bold != o.bold || edge != o.edge || left != o.left
+            || hasDots != o.hasDots || (hasDots && dots != o.dots);
+    }
 };
 enum Mode { merge, under, over }; // braille onto braille: or the dots, keep the old cell, replace it
 using Dots = std::vector<std::pair<int, int>>;
 struct Grid
 {
-    Cell at[R][C];
+    std::vector<Cell> buf = std::vector<Cell>((size_t) (R * C));
+    Cell& cellAt(int y, int x) { return buf[(size_t) (y * C + x)]; }
+    const Cell& cellAt(int y, int x) const { return buf[(size_t) (y * C + x)]; }
+    void clear() { std::fill(buf.begin(), buf.end(), Cell {}); }
     void put(int x, int y, const String& s, Colour fg, bool bold = false, Colour bg = {})
     {
         for (auto p = s.getCharPointer(); !p.isEmpty(); ++x)
             if (const auto c = p.getAndAdvance(); isPositiveAndBelow(x, C) && isPositiveAndBelow(y, R))
-                at[y][x].c = c, at[y][x].fg = fg, at[y][x].bg = bg, at[y][x].bold = bold, at[y][x].left = 0;
+            {
+                auto& cell = cellAt(y, x);
+                cell.c = c, cell.fg = fg, cell.bg = bg, cell.bold = bold, cell.left = 0, cell.hasDots = false, cell.dots = {};
+            }
     }
     void centre(int x, int w, int y, String s, Colour fg, bool bold = false)
     {
@@ -105,12 +133,19 @@ struct Grid
         if ((w - s.length()) % 2 != 0)
             for (int k = 0; k <= s.length(); ++k)
                 if (isPositiveAndBelow(x + k, C) && isPositiveAndBelow(y, R))
-                    at[y][x + k] = { k < s.length() ? s[k] : ' ', fg, {}, bold, at[y][x + k].edge, k > 0 ? s[k - 1] : ' ' };
+                    cellAt(y, x + k) = { k < s.length() ? s[k] : ' ', fg, {}, bold, cellAt(y, x + k).edge, k > 0 ? s[k - 1] : ' ' };
     }
     void right(int x, int y, const String& s, Colour fg) { put(x - s.length() + 1, y, s, fg); }
     void edge(int x0, int x1, int y, uint8 kind)
     {
-        for (int x = x0; x < x1; ++x) at[y][x].edge = kind;
+        for (int x = x0; x < x1; ++x) cellAt(y, x).edge = kind;
+    }
+    void dot(int dx, int dy, Colour col, uint8 radius = 12)
+    {
+        if (!isPositiveAndBelow(dx, 2 * C) || !isPositiveAndBelow(dy, 4 * R)) return;
+        auto& cell = cellAt(dy / 4, dx / 2);
+        cell.hasDots = true;
+        cell.dots[(size_t) ((dy % 4) * 2 + (dx % 2))] = { col, radius };
     }
     void braille(int x, int y, int w, int h, const Dots& dots, Colour fg, Mode mode = merge) // dots in a 2w x 4h space
     {
@@ -122,11 +157,21 @@ struct Grid
             for (int i = 0; i < w; ++i)
                 if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, C) && isPositiveAndBelow(y + j, R))
                 {
-                    auto& cell = at[y + j][x + i];
+                    auto& cell = cellAt(y + j, x + i);
                     const bool old = cell.c >= 0x2800 && cell.c <= 0x28ff;
                     if (old && mode == under) continue;
                     cell = { (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) cell.c - 0x2800 : 0))), fg, {}, false, cell.edge };
                 }
+    }
+    void meter(int x, int y, int w, int h, int from, int to, float fraction, Colour on)
+    {
+        const int lit = jsRound((double) jlimit(0.0f, 1.0f, fraction) * (double) (2 * w));
+        Dots off, lights;
+        for (int k = 0; k < 2 * w; ++k)
+            for (int t = from; t < to; ++t)
+                (k < lit ? lights : off).push_back({ k, t });
+        braille(x, y, w, h, off, line);
+        braille(x, y, w, h, lights, on, over);
     }
 };
 
@@ -271,7 +316,7 @@ struct Editor : AudioProcessorEditor, Timer
     Look look;
     Component layer; // the controls, in design pixels
     Slider knobs[numKnobs];
-    Key prev { "prev" }, next { "next" }, name { "preset" }, slotA { "A" }, slotB { "B" }, random { "randomize" };
+    Key prev { "prev" }, next { "next" }, name { "preset" };
     Key vizPrev { "viz-" }, vizNext { "viz+" }, vizName { "viz" };
     PresetMenu menu;
     PresetMenu vizMenu { "vizMenu", "pictures", "picture" };
@@ -289,13 +334,14 @@ struct Editor : AudioProcessorEditor, Timer
     Held driveClip, outClip;
     bool flat = true;
     Zoom zoom = automatic;
-    Grid shown;
+    Grid shown, work;
     std::vector<float> drawnFrom; // what the shown grid was built from: the same again means idle, nothing to rebuild
     String drawnName;
-    std::array<int, 3> drawnMeters {};
+    std::array<int, 4> drawnMeters {};
     Image image, inkPlate, tintPlate, paperPlate; // the shown grid and the plates, in device pixels
     std::vector<uint8> dotMasks[4]; // coverage of one cell's eight dots and the shade's four, per cell size (w, h each one of two)
     Font fonts[2] { mono(1, false), mono(1, true) };
+    Font titleFont { titleFace(1) };
 
     explicit Editor(CrumbProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -324,10 +370,7 @@ struct Editor : AudioProcessorEditor, Timer
         prev.onClick = [this] { proc.stepPreset(-1), zoom = automatic; };
         next.onClick = [this] { proc.stepPreset(1), zoom = automatic; };
         name.onClick = [this] { showPresets(); };
-        slotA.onClick = [this] { proc.selectAb(0), zoom = automatic; };
-        slotB.onClick = [this] { proc.selectAb(1), zoom = automatic; };
-        random.onClick = [this] { proc.randomize(Time::currentTimeMillis()), zoom = automatic; };
-        for (auto [key, x, w] : { std::tuple { &prev, 11, 3 }, { &next, 38, 3 }, { &name, 14, 24 }, { &slotA, 43, 1 }, { &slotB, 45, 1 }, { &random, 49, 9 } })
+        for (auto [key, x, w] : { std::tuple { &prev, 51, 3 }, { &next, 78, 3 }, { &name, 54, 24 } })
             layer.addAndMakeVisible(*key), key->setBounds(cells(x, 1, w, 1));
         prev.setTitle("previous preset"), next.setTitle("next preset"), name.setTitle("presets");
         vizPrev.onClick = [this] { stepViz(-1); };
@@ -564,13 +607,13 @@ struct Editor : AudioProcessorEditor, Timer
         int hovered = 0;
         for (auto* key : arrows) hovered = 2 * hovered + (key->isMouseOver() ? 1 : 0);
         now.push_back((float) hovered);
-        now.push_back((float) (prev.isMouseOver() ? 1 : next.isMouseOver() ? 2 : random.isMouseOver() ? 3 : vizPrev.isMouseOver() ? 4 : vizNext.isMouseOver() ? 5 : 0));
+        now.push_back((float) (prev.isMouseOver() ? 1 : next.isMouseOver() ? 2 : vizPrev.isMouseOver() ? 3 : vizNext.isMouseOver() ? 4 : 0));
         now.push_back(flat ? 0.0f : 1.0f), now.push_back((float) mode);
         now.insert(now.end(), wave.state.begin(), wave.state.end());
         if (!flat && mode == crumb::vizWave)
             for (const auto& c : wave.column) now.insert(now.end(), { c.dry.lo, c.dry.hi, c.wet.lo, c.wet.hi, c.gone.lo, c.gone.hi, c.cut.lo, c.cut.hi, c.over.lo, c.over.hi, (float) c.mark });
         now.push_back(flat ? 0 : wave.peak);
-        const std::array<int, 3> meters { meter(driveClip), meter(outClip), roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)) };
+        const std::array<int, 4> meters { meter(driveClip), meter(outClip), roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)), headerMeterLit() };
         const bool same = now == drawnFrom && proc.presetName() == drawnName;
         if (!same)
         {
@@ -581,10 +624,12 @@ struct Editor : AudioProcessorEditor, Timer
         else if (meters != drawnMeters)
         {
             // The live meters often update by themselves. Paint just their cells, without rebuilding the knobs or picture.
-            Grid grid;
-            drawMeters(grid);
+            work.clear();
+            drawMeters(work);
             const auto& out = sections[4];
-            show(grid, { out.x, lowerY, out.w, 5 });
+            show(work, { out.x, lowerY, out.w, 5 });
+            drawHeaderMeter(work);
+            show(work, { headerMeterX, 1, headerMeterW, 1 });
         }
         drawnMeters = meters;
         if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(mode, t); // (silent and settled: nothing moves)
@@ -707,42 +752,50 @@ struct Editor : AudioProcessorEditor, Timer
         }
     }
 
-    // gulp's dial: a round braille ring of 16 x 16 dots, the value's arc (centred: from the top) and a two-dot needle.
+    // Murmur's big dial at scale 0.46 (bigknob.js): halftone face, 91-dot value arc, 25 outer ticks, white needle.
     static void knob(Grid& g, int x, int y, double norm, const String& label, const String& text, bool centred)
     {
-        Dots track, arc, needle;
-        norm = jlimit(0.0, 1.0, norm);
-        const double c = 7.5, r = 7.2, v = 270 * norm;
-        for (int t = 0; t <= 270; t += 3)
+        const double scale = 0.46, cx = 2.0 * (double) (x + 4) - 0.5, cy = (double) (4 * y + 8);
+        const double v = jlimit(0.0, 1.0, norm);
+        const auto putDot = [&](int px, int py, Colour col, uint8 radius) {
+            g.dot(jsRound(cx + ((double) px - 19.5) * scale), jsRound(cy + ((double) py - 20.0) * scale), col, radius);
+        };
+        const auto mark = [&](double a, double rad, Colour col, uint8 size) {
+            putDot(jsRound(19.5 + rad * std::sin(a)), jsRound(20.0 - rad * std::cos(a)), col, size);
+        };
+        const auto angle = [](double t) { return (t - 0.5) * MathConstants<double>::pi * 1.5; };
+        for (int dy = -14; dy <= 14; ++dy)
+            for (int dx = -14; dx <= 14; ++dx)
+            {
+                if (dx * dx + dy * dy > 192 || (dx + dy) % 3 != 0) continue;
+                putDot(jsRound(19.5 + (double) dx), jsRound(20.0 + (double) dy), dx - dy > 3 ? dialHi : dialLo, 8);
+            }
+        for (int i = 0; i <= 90; ++i)
         {
-            const double a = degreesToRadians(225.0 + t);
-            ((centred ? jmin(135.0, v) <= t && t <= jmax(135.0, v) : t <= v) ? arc : track).push_back({ (int) (c + r * std::sin(a)), (int) (c - r * std::cos(a)) });
+            const double t = (double) i / 90.0;
+            const bool on = centred ? (t >= jmin(0.5, v) && t <= jmax(0.5, v)) : t <= v;
+            mark(angle(t), 16.0, on ? accent : dim, 13);
         }
-        const double a = degreesToRadians(225 + v), sn = std::sin(a), cs = std::cos(a);
-        for (auto [x0, y0, len] : { std::tuple { c, c, r - 2 }, { c + 0.5, c + 0.5, r - 2.5 } })
-        {
-            const int steps = (int) jmax(std::abs(len * sn), std::abs(len * cs)) + 1;
-            for (int k = 0; k < steps; ++k)
-                needle.push_back({ (int) std::nearbyint(x0 + len * sn * k / jmax(1, steps - 1)), (int) std::nearbyint(y0 - len * cs * k / jmax(1, steps - 1)) });
-        }
-        g.braille(x, y, 8, 4, track, dim), g.braille(x, y, 8, 4, arc, accent), g.braille(x, y, 8, 4, needle, primary, over);
+        for (int i = 0; i <= 24; ++i)
+            mark(angle((double) i / 24.0), 18.0, i % 6 == 0 ? muted : rule, 8);
+        for (int rad = 1; rad <= 12; ++rad)
+            mark(angle(v), (double) rad, primary, 12);
         g.centre(x - 3, 14, y - 1, label, muted), g.centre(x - 3, 14, y + 4, text, primary, true);
     }
     // A clip meter's lit cells: one a dB, at least one while it clips.
-    static constexpr int meterCells = 10;
+    static constexpr int meterCells = 10, headerMeterX = 109, headerMeterW = 7;
     static int meter(const Held& h) { return h.db > 0 ? jlimit(1, meterCells, (int) std::floor(h.db + 0.5f)) : 0; }
+    int headerMeterLit() const { return jsRound((double) jlimit(0.0f, 1.0f, std::sqrt(jmax(0.0f, outPeak))) * (double) (2 * headerMeterW)); }
+    void drawHeaderMeter(Grid& g) const { g.meter(headerMeterX, 1, headerMeterW, 1, 1, 3, std::sqrt(jmax(0.0f, outPeak)), accent); }
     void refresh()
     {
-        Grid g;
-        // crumb < preset > A B randomize, the maker; a rule on the edge under them.
-        g.put(3, 1, "crumb", primary, true);
-        g.put(12, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(14, 24, 1, proc.presetName(), primary, true), g.put(39, 1, ">", next.isMouseOver() ? primary : muted);
-        for (int k = 0; k < 2; ++k)
-            if (proc.abSlot() == k) g.put(43 + 2 * k, 1, k == 0 ? "A" : "B", page, true, primary);
-            else g.put(43 + 2 * k, 1, k == 0 ? "A" : "B", dim);
-        g.put(49, 1, "randomize", random.isMouseOver() ? primary : muted);
+        auto& g = work;
+        g.clear();
+        // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, output dB + 7-cell meter, daveydidit.
+        g.put(52, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(54, 24, 1, proc.presetName(), primary, true), g.put(79, 1, ">", next.isMouseOver() ? primary : muted);
+        g.right(107, 1, minus(proc.apvts.getParameter("output")->getCurrentValueAsText()), light);
+        drawHeaderMeter(g);
         g.right(C - 4, 1, "daveydidit", dim);
-        g.edge(3, C - 3, 3, 2);
 
         // What the picture shows, on its corner; the picture.
         g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[drawnViz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);
@@ -759,14 +812,14 @@ struct Editor : AudioProcessorEditor, Timer
 
         if (!waves) // these stand on the bare page, not on the printed dots
             for (int y = AT; y < AT + AH; ++y)
-                for (int x = AX; x < AX + AW; ++x) g.at[y][x].bg = page;
+                for (int x = AX; x < AX + AW; ++x) g.cellAt(y, x).bg = page;
 
         for (const auto& s : sections)
         {
             if (&s != sections)
             {
                 g.put(s.x - 2, titleY, u("→"), muted);
-                for (int y = titleY + 1; y < R - 4; ++y) g.at[y][s.x - 2].edge = 3;
+                for (int y = titleY + 1; y < R - 4; ++y) g.cellAt(y, s.x - 2).edge = 3;
             }
             g.put(s.x, titleY, s.name, primary), g.edge(s.x + (int) std::strlen(s.name) + 1, s.x + s.w, titleY, 1);
         }
@@ -811,9 +864,9 @@ struct Editor : AudioProcessorEditor, Timer
         for (int j = region.getY(); j < region.getBottom(); ++j)
             for (int i = region.getX(), first = -1, last = -1; i <= region.getRight(); ++i)
             {
-                if (i < region.getRight() && g.at[j][i] != shown.at[j][i])
+                if (i < region.getRight() && g.cellAt(j, i) != shown.cellAt(j, i))
                 {
-                    shown.at[j][i] = g.at[j][i], first = first < 0 ? i : first, last = i;
+                    shown.cellAt(j, i) = g.cellAt(j, i), first = first < 0 ? i : first, last = i;
                     if (context) drawCell(*context, i, j);
                 }
                 else if (first >= 0 && (i == region.getRight() || i - last > 8))
@@ -832,6 +885,7 @@ struct Editor : AudioProcessorEditor, Timer
         {
             image = Image(Image::RGB, iw, ih, false, SoftwareImageType()); // software: the dots are written in place
             fonts[0] = mono((float) iw / C / 0.6f, false), fonts[1] = mono((float) iw / C / 0.6f, true);
+            titleFont = titleFace((float) iw / C * 1.8f);
             cutPlates(iw, ih);
             Graphics ig(image);
             for (int j = 0; j < R; ++j)
@@ -963,10 +1017,11 @@ struct Editor : AudioProcessorEditor, Timer
     // One cell in device pixels, snapped to whole pixels so lines and blocks join; vector glyphs as grid.js draws them.
     void drawCell(Graphics& g, int i, int j)
     {
-        const auto& c = shown.at[j][i];
+        const auto& c = shown.cellAt(j, i);
         const auto r = pixelsOf(i, j);
+        const bool titleCell = (j == 1 && i >= 3 && i <= 10);
         const bool braille = c.c >= 0x2800 && c.c <= 0x28ff, shade = c.c == 0x2591, bare = c.bg == page, plain = c.edge == 0 && (bare || c.bg.isTransparent());
-        if (plain && (braille || shade || (c.c == ' ' && c.left <= ' ')))
+        if (!titleCell && !c.hasDots && plain && (braille || shade || (c.c == ' ' && c.left <= ' ')))
         {
             const int s = (r.getWidth() > image.getWidth() / C ? 1 : 0) + (r.getHeight() > image.getHeight() / R ? 2 : 0);
             int bits = shade ? 1 << 8 : 0;
@@ -979,37 +1034,77 @@ struct Editor : AudioProcessorEditor, Timer
         g.drawImageAt(paperPlate, 0, 0);
         if (!c.bg.isTransparent()) g.setColour(inkOf(c.bg, i, j).colour), g.fillRect(r);
         const float w = (float) image.getWidth() / C, h = (float) image.getHeight() / R, x = (float) r.getX(), y = (float) r.getY();
+        if (titleCell)
+        {
+            const float titleSize = 1.8f * w;
+            GlyphArrangement titleLine;
+            titleLine.addLineOfText(titleFont, "Crumb", 3.0f * w, h + (h - 1.21f * titleSize) / 2.0f + 0.96875f * titleSize);
+            g.setColour(primary);
+            titleLine.draw(g);
+            return;
+        }
         const float cx = x + (float) r.getWidth() / 2, cy = y + (float) r.getHeight() / 2, lw = jmax(1.0f, w * 0.12f);
         const int t = jmax(1, roundToInt(lw)), hy = roundToInt(cy - (float) t / 2);
         const int thin = jmax(1, roundToInt((float) image.getWidth() / (float) jmax(1, getWidth())));
         if (c.edge == 3) g.setColour(line), g.fillRect(roundToInt(x + (float) (r.getWidth() - thin) / 2), r.getY(), thin, r.getHeight());
         else if (c.edge != 0)
             g.setColour(line), g.fillRect(r.getX(), c.edge == 2 ? r.getY() : roundToInt(y + (float) r.getHeight() / 2), r.getWidth(), thin);
-        if (c.c == ' ' && c.left <= ' ') return;
-        const auto ink = inkOf(c.fg, i, j);
-        if (ink.plate != nullptr) g.setTiledImageFill(*ink.plate, 0, 0, ink.alpha);
-        else g.setColour(ink.colour);
-        const auto glyph = [&](juce_wchar code, float offset) {
-            const float gx = (c.left != 0 ? (float) i * w : x + ((float) r.getWidth() - w) / 2) + offset;
-            if (const auto id = fonts[c.bold ? 1 : 0].getTypefacePtr()->getNominalGlyphForCodepoint(code))
-            {
-                const float size = w / 0.6f; // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em
-                const uint16_t at = (uint16_t) *id;
-                const Point<float> origin { gx, y + (h - 1.3f * size) / 2 + 1.005f * size };
-                g.setFont(fonts[c.bold ? 1 : 0]);
-                g.getInternalContext().drawGlyphs({ &at, 1 }, { &origin, 1 }, {});
-            }
-        };
-        if (c.left != 0) { glyph(c.left, -w / 2), glyph(c.c, w / 2); return; }
-        if (c.c == 0x2500) g.fillRect(r.getX(), hy, r.getWidth(), t); // ─
-        else if (c.c == 0x2192) // →
+        if (c.c != ' ' || c.left > ' ')
         {
-            Path p;
-            p.startNewSubPath(cx - 0.32f * w, cy + 0.04f * h), p.lineTo(cx + 0.3f * w, cy + 0.04f * h);
-            p.startNewSubPath(cx + 0.08f * w, cy - 0.08f * h), p.lineTo(cx + 0.3f * w, cy + 0.04f * h), p.lineTo(cx + 0.08f * w, cy + 0.16f * h);
-            g.strokePath(p, PathStrokeType((float) t));
+            const auto ink = inkOf(c.fg, i, j);
+            if (ink.plate != nullptr) g.setTiledImageFill(*ink.plate, 0, 0, ink.alpha);
+            else g.setColour(ink.colour);
+            const auto glyph = [&](juce_wchar code, float offset) {
+                const float gx = (c.left != 0 ? (float) i * w : x + ((float) r.getWidth() - w) / 2) + offset;
+                if (const auto id = fonts[c.bold ? 1 : 0].getTypefacePtr()->getNominalGlyphForCodepoint(code))
+                {
+                    const float size = w / 0.6f; // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em
+                    const uint16_t at = (uint16_t) *id;
+                    const Point<float> origin { gx, y + (h - 1.3f * size) / 2 + 1.005f * size };
+                    g.setFont(fonts[c.bold ? 1 : 0]);
+                    g.getInternalContext().drawGlyphs({ &at, 1 }, { &origin, 1 }, {});
+                }
+            };
+            if (c.left != 0) { glyph(c.left, -w / 2), glyph(c.c, w / 2); }
+            else if (c.c == 0x2500) g.fillRect(r.getX(), hy, r.getWidth(), t); // ─
+            else if (c.c == 0x2192) // →
+            {
+                Path p;
+                p.startNewSubPath(cx - 0.32f * w, cy + 0.04f * h), p.lineTo(cx + 0.3f * w, cy + 0.04f * h);
+                p.startNewSubPath(cx + 0.08f * w, cy - 0.08f * h), p.lineTo(cx + 0.3f * w, cy + 0.04f * h), p.lineTo(cx + 0.08f * w, cy + 0.16f * h);
+                g.strokePath(p, PathStrokeType((float) t));
+            }
+            else glyph(c.c, 0);
         }
-        else glyph(c.c, 0);
+        if (c.hasDots)
+        {
+            for (int q = 0; q < 8; ++q)
+            {
+                const auto& d = c.dots[(size_t) q];
+                if (d.radius == 0) continue;
+                const float rad = jmax(0.6f, w * (float) d.radius / 100.0f);
+                const float dcx = ((float) (2 * i + q % 2) + 0.5f) * w / 2.0f;
+                const float dcy = ((float) (4 * j + q / 2) + 0.5f) * h / 4.0f;
+                const int px0 = (int) std::floor(dcx - rad), px1 = (int) std::floor(dcx + rad);
+                const int py0 = (int) std::floor(dcy - rad), py1 = (int) std::floor(dcy + rad);
+                const float a = (float) (px1 - px0 + 1) / 2.0f, b = (float) (py1 - py0 + 1) / 2.0f;
+                const auto dotInk = inkOf(d.fg, i, j);
+                if (dotInk.plate != nullptr) g.setTiledImageFill(*dotInk.plate, 0, 0, dotInk.alpha);
+                else g.setColour(dotInk.colour);
+                for (int row = jmax(py0, r.getY()); row <= jmin(py1, r.getBottom() - 1); ++row)
+                {
+                    const int edge = jmin(row - py0, py1 - row);
+                    int inset = 0;
+                    if (px1 - px0 >= 2 && py1 - py0 >= 2)
+                    {
+                        if (px1 - px0 <= 5) inset = edge == 0 ? (px1 - px0 == 5 && py1 - py0 >= 5 ? 2 : 1) : edge == 1 && px1 - px0 == 5 && py1 - py0 >= 5 ? 1 : 0;
+                        else { const float vv = ((float) row + 0.5f - (float) py0 - b) / b; inset = (int) std::floor(a * (1.0f - std::sqrt(jmax(0.0f, 1.0f - vv * vv))) + 0.5f); }
+                    }
+                    const int leftPx = jmax(r.getX(), px0 + inset), rightPx = jmin(r.getRight(), px1 + 1 - inset);
+                    if (rightPx > leftPx) g.fillRect(leftPx, row, rightPx - leftPx, 1);
+                }
+            }
+        }
     }
 };
 } // namespace

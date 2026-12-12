@@ -6,7 +6,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Crumb VERSION 0.6.0 LANGUAGES C CXX)
+project(Crumb VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,9 +50,10 @@ juce_add_plugin(Crumb
 
 target_sources(Crumb PRIVATE Source/Crumb.cpp Source/CrumbEditor.cpp)
 
-# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as Rootnote.
+# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt) and Inter Medium (SIL OFL 1.1, Assets/Fonts/Inter-OFL.txt).
 juce_add_binary_data(CrumbFonts SOURCES
-    Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf)
+    Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf
+    Assets/Fonts/Inter-Medium.ttf)
 set_target_properties(CrumbFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_compile_definitions(Crumb
