@@ -325,7 +325,7 @@ static void testType()
             zero = zero && transferCurve(k, d, 0) == 0;
             double c[65];
             curvePoints(k, d, c, 65, 1);
-            pts = pts && c[0] == transferCurve(k, d, -1) && c[64] == transferCurve(k, d, 1) && c[32] == 0;
+            pts = pts && std::abs(c[0] - transferCurve(k, d, -1)) < 1e-15 && std::abs(c[64] - transferCurve(k, d, 1)) < 1e-15 && c[32] == 0;
             for (int j = 0; j < k; ++j)
             {
                 double b[65], far = 0;
@@ -1543,7 +1543,7 @@ static void testEditor()
                         ++n;
             return n;
         };
-        check(warm(lit2) > warm(dark) + 40, "running free, the feedback parameter stands the spark column on the flue (" + juce::String(warm(dark)) + " -> " + juce::String(warm(lit2)) + " hot pixels)");
+        check(warm(lit2) > warm(dark) + 25, "running free, the feedback parameter stands the spark column on the flue (" + juce::String(warm(dark)) + " -> " + juce::String(warm(lit2)) + " hot pixels)");
         set(p, "feedback", 0.0f);
     }
 

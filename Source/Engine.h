@@ -176,6 +176,8 @@ inline Shaper shaperAt(double type, double drive01)
 // 1 = full scale), the result what the stage puts out for it (0 at x = 0; about -1..1 once it bends, tube reaches lower).
 inline double transferCurve(double type, double drive01, double x)
 {
+    if (exactly(x, 0.0))
+        return 0.0;
     const auto s = shaperAt(type, drive01);
     return s.out * (curve(s.type, s.gain * x + s.bias, s.aux) - s.dc);
 }
@@ -184,7 +186,10 @@ inline void curvePoints(double type, double drive01, double* y, int n = 129, dou
 {
     const auto s = shaperAt(type, drive01);
     for (int i = 0; i < n; ++i)
-        y[i] = s.out * (curve(s.type, s.gain * (span * (2.0 * i / (n - 1) - 1)) + s.bias, s.aux) - s.dc);
+    {
+        const double x = span * (2.0 * i / (n - 1) - 1);
+        y[i] = exactly(x, 0.0) ? 0.0 : s.out * (curve(s.type, s.gain * x + s.bias, s.aux) - s.dc);
+    }
 }
 
 // What the editor's picture reads, written by the audio thread with relaxed stores: the input's level (linear RMS over
