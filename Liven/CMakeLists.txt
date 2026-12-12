@@ -50,9 +50,11 @@ juce_add_plugin(Liven
 
 target_sources(Liven PRIVATE Source/Liven.cpp Source/LivenEditor.cpp Source/State.cpp)
 
-# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as Rootnote.
+# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as Rootnote. Inter Medium (SIL OFL 1.1,
+# Assets/Fonts/Inter-OFL.txt) sets the title: a static instance (wght 500, opsz 14.4, ASCII) of Inter-Variable.ttf,
+# the site's file, as JUCE does not set a variable font's axes.
 juce_add_binary_data(LivenFonts SOURCES
-    Assets/Fonts/Inter-Variable.ttf Assets/Fonts/Inter-OFL.txt
+    Assets/Fonts/Inter-Medium.ttf Assets/Fonts/Inter-OFL.txt
     Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-Medium.ttf Assets/Fonts/GeistMono-SemiBold.ttf
     Assets/Riso/liven-ink.png Assets/Riso/liven-paper.png)
 set_target_properties(LivenFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)

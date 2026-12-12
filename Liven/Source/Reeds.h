@@ -55,16 +55,26 @@ struct Text
     bool bold;
 };
 
+// A braille cell (the site's Grid.braille): bit dy + 4 * dx lights the dot in column dx (0..1), row dy (0..3).
+struct Braille
+{
+    int x, y;
+    std::uint8_t bits;
+    Ink ink;
+};
+
 struct Grid
 {
     std::vector<Dot> dots = std::vector<Dot>(static_cast<std::size_t>(2 * cols * 4 * rows));
     std::vector<Text> text;
+    std::vector<Braille> braille;
     std::array<bool, rows> rules {};
 
     void clear()
     {
         std::fill(dots.begin(), dots.end(), Dot {});
         text.clear();
+        braille.clear();
         rules = {};
     }
     void dot(double dx, double dy, Ink c, int radius = 12)
@@ -90,6 +100,21 @@ struct Grid
     }
     void right(int x, int y, const std::string& s, Ink c, bool bold = false) { put(x - static_cast<int>(s.size()) + 1, y, s, c, bold); }
     void rule(int y) { rules[static_cast<std::size_t>(y)] = true; }
+    // The site's Grid.meter: w cells of braille, two dot columns each, dot rows from..to - 1; the first
+    // round(fraction * 2 w) columns in `on`, the rest in the rule's ink.
+    void meter(int x, int y, int w, int from, int to, double fraction, Ink on)
+    {
+        const int lit = static_cast<int>(round(clamp(fraction) * 2 * w));
+        for (int i = 0; i < w; ++i)
+        {
+            std::uint8_t offBits = 0, onBits = 0;
+            for (int k = 2 * i; k < 2 * i + 2; ++k)
+                for (int t = from; t < to; ++t)
+                    (k < lit ? onBits : offBits) |= static_cast<std::uint8_t>(1 << (t + 4 * (k & 1)));
+            // The lit dots take the cell, as the site's 'over' braille does.
+            braille.push_back({ x + i, y, onBits != 0 ? onBits : offBits, onBits != 0 ? on : ink::rule });
+        }
+    }
 };
 
 // The master dial's cells (ascii.js knob) and its drawing (drawDial).
@@ -514,16 +539,22 @@ private:
     }
 };
 
-// One frame of the face, as the site panel composes it.
-inline void compose(Grid& g, const Reeds& reeds, double amount, double time, const Feel& feel)
+// The standard header, on row 1: the title (set in Inter Medium by the editor's painter, as the site sets its own
+// over the panel), then the output reading, the meter and the maker's name on the right. Liven has no presets.
+constexpr const char* title = "Liven";
+constexpr int titleX = 3, headerY = 1;
+constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell
+
+// One frame of the face, as the site panel composes it. level (0..1) lights the header's meter.
+inline void compose(Grid& g, const Reeds& reeds, double amount, double time, const Feel& feel, double level = 0)
 {
     const double master = amount / 100;
     g.clear();
     reeds.draw(g, bloom(amount), time, feel);
     drawDial(g, master);
-    g.put(0, 0, "Liven", ink::white, true);
-    g.right(131, 0, "daveydidit", ink::dark);
-    g.rule(1);
+    g.right(107, headerY, "0.0 dB", ink::light);
+    g.meter(109, headerY, 7, 1, 3, level, ink::red);
+    g.right(128, headerY, "daveydidit", ink::dark);
     g.rule(46);
 }
 } // namespace liven::face
