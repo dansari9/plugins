@@ -10,7 +10,7 @@ if(APPLE)
 endif()
 
 # Bump on every build that is handed out: Logic caches Audio Units by version.
-project(Starling VERSION 0.4.5 LANGUAGES C CXX)
+project(Starling VERSION 0.4.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,8 +55,11 @@ juce_add_plugin(Starling
 
 target_sources(Starling PRIVATE Source/Starling.cpp Source/StarlingEditor.cpp)
 
-# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as gulp.
-juce_add_binary_data(StarlingFonts SOURCES Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-SemiBold.ttf)
+# Geist Mono (SIL OFL 1.1, Assets/Fonts/OFL.txt), the same faces as gulp. Inter Medium (SIL OFL 1.1,
+# Assets/Fonts/Inter-OFL.txt) sets the title, matching Liven.
+juce_add_binary_data(StarlingFonts SOURCES
+    Assets/Fonts/Inter-Medium.ttf Assets/Fonts/Inter-OFL.txt
+    Assets/Fonts/GeistMono-Regular.ttf Assets/Fonts/GeistMono-SemiBold.ttf)
 set_target_properties(StarlingFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_compile_definitions(Starling

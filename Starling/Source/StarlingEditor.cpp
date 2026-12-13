@@ -13,6 +13,8 @@ namespace
 constexpr int C = 106, R = 49, W = 905, H = 819; // 905 x 819 px at 100%
 constexpr int gone = 3, RS = R - 1; // the deleted macro row; the rows shown
 constexpr int shownRow(int y) { return y > gone ? y - 1 : y; } // a grid row's place in the window
+constexpr int titleX = 3, headerY = 1;
+constexpr double titleSize = 1.8; // in cell widths, matching Liven
 constexpr double designCell = 1024.0 / 120;
 constexpr float cw = (float) designCell, ch = cw * 2;
 const Colour page { 0xff0d0d0d }, white { 0xffececec }, grey { 0xff7a7a7a }, light { 0xffbcbcbc }, rule { 0xff2a2a2a }, dark { 0xff454545 }, red { 0xffff3d1f };
@@ -392,8 +394,9 @@ struct Header : Group
     }
     void draw(Grid& g) override
     {
-        // "Starling" is four cells longer than "silt" was: the preset name, save, A/B and randomize sit four cells right of 0.4.3's
-        g.put(3, 1, "Starling", white, true), g.put(14, 1, u("‹"), grey);
+        // "Starling" is four cells longer than "silt" was: the preset name, save, A/B and randomize sit four cells right of 0.4.3's.
+        // The title itself is set in Inter Medium by Editor::drawTitle, matching Liven.
+        g.put(14, 1, u("‹"), grey);
         g.put(16, 1, program >= 0 ? String(program + 1).paddedLeft('0', 2) : String("--"), grey);
         g.put(19, 1, name, white, true), g.put(20 + nameCells, 1, u("›"), grey);
         g.put(31, 1, "save", grey);
@@ -1145,12 +1148,15 @@ struct Editor : AudioProcessorEditor, Timer
     {
         const double sx = (double) getWidth() / C, sy = (double) getHeight() / RS;
         std::optional<Graphics> graphics;
+        bool titleDirty = false;
         for (int j = y; j < y + h; ++j)
             for (int i = x, first = -1, last = -1; i <= x + w && j != gone; ++i)
             {
                 if (i < x + w && next->at[j][i] != shown->at[j][i])
                 {
                     shown->at[j][i] = next->at[j][i], first = first < 0 ? i : first, last = i;
+                    if (j >= headerY && j <= headerY + 1 && i >= titleX && i < titleX + 10)
+                        titleDirty = true;
                     if (image.isValid())
                     {
                         // Opening a new context invalidates the native image's cached CoreGraphics copy.
@@ -1164,6 +1170,28 @@ struct Editor : AudioProcessorEditor, Timer
                     first = -1;
                 }
             }
+        if (titleDirty && image.isValid())
+        {
+            if (!graphics) graphics.emplace(image);
+            for (int j = headerY; j <= headerY + 1; ++j)
+                for (int i = titleX; i < titleX + 10; ++i)
+                    skin(drawCell(*graphics, i, j), j);
+            if (const auto r = drawTitle(*graphics); !r.isEmpty())
+                skin(r, headerY);
+            repaint(Rectangle<double>(sx * titleX, sy * shownRow(headerY), sx * 10, sy * 2).getSmallestIntegerContainer().expanded(1));
+        }
+    }
+    // The title, matching Liven: 1.8 cells of Inter Medium on row 1 at col 3 (CSS centres ascent 0.96875 em + descent 0.2412 em in row 1).
+    Rectangle<int> drawTitle(Graphics& g)
+    {
+        static const auto medium = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
+        const double w = pixelCell, h = 2 * w, em = titleSize * w;
+        GlyphArrangement glyphs;
+        glyphs.addLineOfText(Font(FontOptions(medium).withPointHeight((float) em)), "Starling", (float) (titleX * w),
+                             (float) (headerY * h + (h - (.96875 + .2412109375) * em) / 2 + .96875 * em));
+        g.setColour(white);
+        glyphs.draw(g);
+        return glyphs.getBoundingBox(0, -1, false).getSmallestIntegerContainer().expanded(2).getIntersection(image.getBounds());
     }
     void paint(Graphics& g) override
     {
@@ -1182,6 +1210,8 @@ struct Editor : AudioProcessorEditor, Timer
             for (int j = 0; j < R; ++j)
                 for (int i = 0; i < C && j != gone; ++i)
                     skin(drawCell(graphics, i, j), j);
+            if (const auto r = drawTitle(graphics); !r.isEmpty())
+                skin(r, headerY);
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
     }
