@@ -56,9 +56,6 @@ static int failures = 0;
 
 using Proc = PitchProcessor;
 
-static double testMs = 0.0;
-static double testClock() { return testMs; }
-
 static void setParam(Proc& p, const char* id, float v)
 {
     auto* param = p.apvts.getParameter(id);
@@ -205,13 +202,13 @@ static void testIdentityAndSpec()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.pitch");
     CHECK(juce::String(JucePlugin_Name) == "Pitch");
     CHECK(juce::String(JucePlugin_Manufacturer) == "daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString) == "0.1.0");
+    CHECK(juce::String(JucePlugin_VersionString) == "0.1.1");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && !JucePlugin_WantsMidiInput);
 
     const auto spec = loadSpecJson();
     CHECK(spec["name"].toString() == "Pitch");
-    CHECK(spec["version"].toString() == "0.1.0");
+    CHECK(spec["version"].toString() == "0.1.1");
 
     const auto* specParams = spec["parameters"].getArray();
     CHECK(specParams != nullptr && specParams->size() == pitchplugin::numParams);
@@ -572,7 +569,7 @@ static void testDsp()
     std::cout << "ok   DSP across all 4 qualities, mono/stereo, NaN poison, bypass, dry mix, 0 audio allocs\n";
 }
 
-// ================================ 6. Editor Layout, Interaction, Hairline Removal & Meter ================================
+// ================================ 6. Editor Layout, Interaction & Hairline Removal ================================
 static void testEditor()
 {
     Proc p;
@@ -677,31 +674,36 @@ static void testEditor()
         }
     }
 
-    // Live 5-cell header braille meter responds to audio and clears after 150 ms silence
+    // Header meter cells (cols 39..43 on row 1) stay completely blank both idle and under loud audio
     {
         Proc mp;
-        mp.meter.clock = testClock;
-        testMs = 0.0;
         prepare(mp, 48000, 256, 2);
         std::unique_ptr<juce::AudioProcessorEditor> me(mp.createEditor());
         auto& mt = dynamic_cast<juce::Timer&>(*me);
         mt.stopTimer();
-        const juce::Rectangle<int> meterBox(39 * 8, 16, 5 * 8, 16);
+        const juce::Colour bg(0xff0d0d0d);
+        const juce::Rectangle<int> freedMeterBox(39 * 8, 16, 5 * 8, 16);
+        const juce::Rectangle<int> brandBox(46 * 8, 16, 10 * 8, 16);
+        auto allBg = [&](const juce::Image& img) {
+            for (int y = 0; y < img.getHeight(); ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                    if (img.getPixelAt(x, y) != bg) return false;
+            return true;
+        };
         mt.timerCallback();
-        const auto dark = pixelsHash(me->createComponentSnapshot(meterBox));
+        CHECK(allBg(me->createComponentSnapshot(freedMeterBox)));
+        CHECK(!allBg(me->createComponentSnapshot(brandBox)));
+        const auto idleHash = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
         for (int f = 0; f < 6; ++f)
         {
             runAudio(mp, 256, 2, 1024, [](int i) { return 0.8f * (float) std::sin(i * 0.05); });
-            testMs += 1000.0 / 30.0;
             mt.timerCallback();
         }
-        const auto lit = pixelsHash(me->createComponentSnapshot(meterBox));
-        CHECK(lit != dark);
-        for (int k = 0; k < 10; ++k) testMs += 1000.0 / 30.0, mt.timerCallback();
-        CHECK(pixelsHash(me->createComponentSnapshot(meterBox)) == dark);
+        CHECK(allBg(me->createComponentSnapshot(freedMeterBox)));
+        CHECK(pixelsHash(me->createComponentSnapshot(me->getLocalBounds())) == idleHash);
     }
 
-    std::cout << "ok   editor layout, resize, stepped dial, popups, zero hairlines, live meter\n";
+    std::cout << "ok   editor layout, resize, stepped dial, popups, zero hairlines, no header meter\n";
 }
 
 // ================================ CLI: Native Editor Screenshots ================================
@@ -711,13 +713,13 @@ static int renderShots(const juce::String& outDirPath, float scale)
     dir.createDirectory();
     int bad = 0;
 
-    const auto snapProgram = [&](int programIdx, const char* fileName, double meterLevel, bool openPresetMenu = false) {
+    const auto snapProgram = [&](int programIdx, const char* fileName, bool openPresetMenu = false) {
         Proc p;
         prepare(p, 48000, 512, 2);
         p.setCurrentProgram(programIdx);
         std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
         dynamic_cast<juce::Timer&>(*e).stopTimer();
-        pitchplugin::PictureHold h { meterLevel, {} };
+        pitchplugin::PictureHold h {};
         pitchplugin::holdPicture(*e, &h);
         if (openPresetMenu)
             dynamic_cast<juce::Button*>(findById(*e, "preset"))->onClick();
@@ -727,8 +729,8 @@ static int renderShots(const juce::String& outDirPath, float scale)
         else std::cout << "Saved " << out.getFullPathName() << " (" << img.getWidth() << "x" << img.getHeight() << ")\n";
     };
 
-    snapProgram(0, "native-ui.png",        0.38, false);
-    snapProgram(4, "native-ui-preset.png", 0.42, false);
+    snapProgram(0, "native-ui.png",        false);
+    snapProgram(4, "native-ui-preset.png", false);
     return bad;
 }
 

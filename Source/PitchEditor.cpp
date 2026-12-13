@@ -1,8 +1,7 @@
 // Pitch's editor: compact 464 x 368 (58 x 23 cells of 8 x 16, Geist Mono on #0d0d0d) family ASCII face ported
 // directly from tool.html?o=final (tfinal.js + grid.js dialKnob/bigKnob), with David's mandatory removal of the
 // header (row 2) and row-20 hairlines and no host bar (exact 16 px / 1-row / 2-col symmetric margins & gaps).
-// Header: Inter Medium "Pitch", centered fixed-width < preset > stepper with 4-group 16-preset dropdown, 5-cell
-// sky-cyan braille level meter, daveydidit.
+// Header: Inter Medium "Pitch", centered fixed-width < preset > stepper with 4-group 16-preset dropdown, daveydidit.
 // Controls: hero BIG stepped pitch dial (scale 0.90, -24..+24 st) with mirror-symmetric -12/+12 and -24/+24 marks,
 // three small dials (scale 0.50: formant, fine, mix), and two symmetric < value > menus (formant follow/free,
 // quality ultra/high/medium/low) with ASCII popup lists. Zero sliders; scaled 50-200% with fixed aspect ratio.
@@ -35,8 +34,6 @@ constexpr int prevCol = 21;
 constexpr int nameCol = 22;
 constexpr int nameW = 14;
 constexpr int nextCol = 36;
-constexpr int meterCol = 39;
-constexpr int meterW = 5;
 constexpr int brandRightCol = 55;
 
 const Colour page       { 0xff0d0d0d };
@@ -161,8 +158,7 @@ struct Cell
         return false;
     }
 };
-enum Mode { merge, under, over };
-using Dots = std::vector<std::pair<int, int>>;
+enum Mode { under, over };
 
 struct Grid
 {
@@ -200,27 +196,6 @@ struct Grid
                     dst.hasDots = false; dst.dots = {};
                 }
     }
-    void braille(int x, int y, int w, int h, const Dots& pts, Colour fg, Mode mode = merge)
-    {
-        std::vector<uint8> bits((size_t) (w * h));
-        for (auto [dx, dy] : pts)
-            if (isPositiveAndBelow(dx, 2 * w) && isPositiveAndBelow(dy, 4 * h))
-                bits[(size_t) (dy / 4 * w + dx / 2)] |= brailleBit(dx % 2, dy % 4);
-        for (int j = 0; j < h; ++j)
-            for (int i = 0; i < w; ++i)
-                if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, cols) && isPositiveAndBelow(y + j, rows))
-                {
-                    auto& dst = cell(x + i, y + j);
-                    const bool old = dst.c >= 0x2800 && dst.c <= 0x28ff;
-                    if (old && mode == under) continue;
-                    const int prevBits = old && mode == merge ? (int) dst.c - 0x2800 : 0;
-                    const uint8 prevEdge = dst.edge;
-                    dst = {};
-                    dst.c = (juce_wchar) (0x2800 + (v | prevBits));
-                    dst.fg = fg;
-                    dst.edge = prevEdge;
-                }
-    }
     void dot(int dx, int dy, Colour fg, uint8 radius = 12, Mode mode = over)
     {
         if (!isPositiveAndBelow(dx, 2 * cols) || !isPositiveAndBelow(dy, 4 * rows)) return;
@@ -229,16 +204,6 @@ struct Grid
         dst.hasDots = true;
         auto& d = dst.dots[(size_t) ((dy & 3) * 2 + (dx & 1))];
         if (d.radius == 0 || mode == over) d = { fg, radius };
-    }
-    void meter(int x, int y, int w, int h, int from, int to, double fraction, Colour on)
-    {
-        const int lit = jsRound(jlimit(0.0, 1.0, fraction) * (double) (2 * w));
-        Dots off, lights;
-        for (int k = 0; k < 2 * w; ++k)
-            for (int t = from; t < to; ++t)
-                (k < lit ? lights : off).push_back({ k, t });
-        braille(x, y, w, h, off, rule);
-        braille(x, y, w, h, lights, on, over);
     }
 };
 
@@ -569,12 +534,29 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu fmodeMenu  { "fmodeMenu",  "formant", "fmode:" };
     PresetMenu qualityMenu { "qualityMenu", "quality", "quality:" };
 
+    struct RenderKey
+    {
+        int params[numParams] {};
+        int presetIdx = -2;
+        bool isHeld = false;
+        String label;
+        uint32_t hotMask = 0;
+
+        bool operator!=(const RenderKey& o) const
+        {
+            if (presetIdx != o.presetIdx || isHeld != o.isHeld || hotMask != o.hotMask || label != o.label)
+                return true;
+            for (int i = 0; i < numParams; ++i)
+                if (params[i] != o.params[i])
+                    return true;
+            return false;
+        }
+    };
+
     bool held = false;
     PictureHold holdState {};
-    uint32_t seenBlocks = 0;
-    double heard = -1e9, peakAt = 0.0;
-    float outPeak = 0.0f;
-    bool flat = true;
+    RenderKey lastKey {};
+    bool sheetDirty = true;
 
     Sheet face { COLS, ROWS, { 0, 0, W, H } };
 
@@ -667,8 +649,6 @@ struct Editor : AudioProcessorEditor, Timer
         const int width = stored > 0 ? jlimit(W / 2, W * 2, stored) : W;
         setSize(width, roundToInt((double) width * (double) H / (double) W));
 
-        seenBlocks = proc.meter.blocks.load(std::memory_order_relaxed);
-        heard = peakAt = proc.meter.clock();
         startTimerHz(30);
         timerCallback();
     }
@@ -783,42 +763,60 @@ struct Editor : AudioProcessorEditor, Timer
         proc.editorWidth.store(getWidth(), std::memory_order_relaxed);
     }
 
+    RenderKey currentKey() const
+    {
+        RenderKey k;
+        for (int i = 0; i < numParams; ++i)
+            k.params[i] = intValue(ids[i]);
+        k.presetIdx = proc.preset.load(std::memory_order_relaxed);
+        k.isHeld = held;
+        if (held)
+            k.label = holdState.customLabel;
+        uint32_t hot = 0;
+        if (prev.isMouseOver() || prev.hasKeyboardFocus(true)) hot |= 1u << 0;
+        if (next.isMouseOver() || next.hasKeyboardFocus(true)) hot |= 1u << 1;
+        for (int i = 0; i < numKnobs; ++i)
+            if (knobs[i].isMouseOver() || knobs[i].isMouseButtonDown() || knobs[i].hasKeyboardFocus(true))
+                hot |= 1u << (2 + i);
+        for (int i = 0; i < numSelectors; ++i)
+        {
+            if (selArrows[2 * i]->isMouseOver() || selArrows[2 * i]->hasKeyboardFocus(true)) hot |= 1u << (6 + 3 * i);
+            if (selArrows[2 * i + 1]->isMouseOver() || selArrows[2 * i + 1]->hasKeyboardFocus(true)) hot |= 1u << (7 + 3 * i);
+            if (selMenuBtns[i]->isMouseOver() || selMenuBtns[i]->hasKeyboardFocus(true)) hot |= 1u << (8 + 3 * i);
+        }
+        k.hotMask = hot;
+        return k;
+    }
+
     void hold(const PictureHold* h)
     {
         held = h != nullptr;
         if (held)
             holdState = *h;
+        sheetDirty = true;
         timerCallback();
     }
 
     void timerCallback() override
     {
-        const double now = proc.meter.clock();
-        const auto b = proc.meter.blocks.load(std::memory_order_relaxed);
-        const bool fresh = b != seenBlocks;
-        seenBlocks = b;
-        if (fresh) heard = now, flat = false;
-        else if (!flat && now - heard > 150.0) proc.meter.peak.store(0.0f, std::memory_order_relaxed), outPeak = 0.0f, flat = true;
-
-        const double decaySec = jmax(0.0, (now - peakAt) / 1000.0);
-        outPeak = jmax(proc.meter.peak.exchange(0.0f, std::memory_order_relaxed),
-                       outPeak * Decibels::decibelsToGain((float) (-20.0 * decaySec)));
-        if (outPeak < 1e-5f) outPeak = 0.0f;
-        peakAt = now;
-
         for (int i = 0; i < numKnobs; ++i)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = (double) knobIntValue(i); std::abs(v - k.getValue()) > 1e-6)
                     k.setValue(v, dontSendNotification);
 
-        refreshSheet();
+        const auto key = currentKey();
+        if (sheetDirty || key != lastKey)
+            refreshSheet();
     }
 
     void refreshSheet()
     {
+        lastKey = currentKey();
+        sheetDirty = false;
+
         Grid g(COLS, ROWS);
 
-        // Row 1: Compact family header — Pitch | fixed < preset > | 5-cell sky-cyan braille meter | daveydidit
+        // Row 1: Compact family header — Pitch | fixed < preset > | blank | daveydidit
         // (NO row-2 hairline per David's mandatory change.)
         const bool prevHot = prev.isMouseOver() || prev.hasKeyboardFocus(true);
         const bool nextHot = next.isMouseOver() || next.hasKeyboardFocus(true);
@@ -826,11 +824,6 @@ struct Editor : AudioProcessorEditor, Timer
         const String presetLabel = (held && holdState.customLabel.isNotEmpty()) ? holdState.customLabel : proc.presetName();
         g.centre(nameCol, nameW, headerRow, presetLabel, primary, true);
         g.put(nextCol, headerRow, ">", nextHot ? primary : muted);
-
-        const double meterFrac = (held && holdState.meterLevel >= 0.0)
-            ? holdState.meterLevel
-            : (double) std::sqrt(jmax(0.0f, outPeak));
-        g.meter(meterCol, headerRow, meterW, 1, 1, 3, meterFrac, inkPitch);
         g.right(brandRightCol, headerRow, "daveydidit", dim);
 
         // Mirror-symmetric flanking octave ticks around big pitch dial (xc = 29)
