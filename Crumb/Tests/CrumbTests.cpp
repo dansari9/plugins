@@ -2289,7 +2289,8 @@ static void testLegacyEditor()
 }
 
 // The editor draws the audio: the output's peak and the clip meters read what left the plug-in, the picture changes with the
-// sound and only with it, and nothing is lit once it stops. The header has no meter (0.7.1): its cells stay as they were.
+// sound and only with it, and nothing is lit once it stops. The header has no meter (0.7.1) and no output dB readout (0.7.2):
+// their cells stay as they were, whatever plays and whatever the output is set to.
 static void testMeter()
 {
     const juce::Colour hot(0xffff2424);
@@ -2319,7 +2320,7 @@ static void testMeter()
     };
     const auto stop = [&] { for (int k = 0; k < 10; ++k) testMs += 1000.0 / 30, timer.timerCallback(); };
     timer.timerCallback();
-    const auto flat = shot(picture), idleHeader = shot(headerMeter), zeroDb = shot(headerDb);
+    const auto flat = shot(picture), idleHeader = shot(headerMeter), blankDb = shot(headerDb);
     CHECK(lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
     play({}, 0.8f); // under full scale: nothing clips; the header's former meter cells stay blank
     CHECK(shot(picture) != flat && shot(headerMeter) == idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
@@ -2328,12 +2329,12 @@ static void testMeter()
     play({ { "preamp", 48 } }, 0.8f);
     CHECK(lit(drive) == 10); // the meter's end
     play({ { "preamp", 0 }, { "output", 3 } }, 0.95f, 40); // the output past 0 dBFS by 2.5 dB: its meter and the rails
-    CHECK(shot(headerDb) != zeroDb && lit(drive) == 0 && lit(output) >= 2 && lit(output) <= 3 && lit(light) == 1 && lit(picture.withHeight(16)) > 4);
+    CHECK(shot(headerDb) == blankDb && lit(drive) == 0 && lit(output) >= 2 && lit(output) <= 3 && lit(light) == 1 && lit(picture.withHeight(16)) > 4);
     set(p, "output", 0); // held 0.6 s, then dark, while it plays on
-    play({}, 0.5f, 6), CHECK(shot(headerDb) == zeroDb && lit(output) >= 2 && lit(light) == 1);
+    play({}, 0.5f, 6), CHECK(shot(headerDb) == blankDb && lit(output) >= 2 && lit(light) == 1);
     play({}, 0.5f, 20), CHECK(lit(output) == 0 && lit(light) == 0);
     play({ { "output", 12 }, { "preamp", 12 } }, 0.8f);
-    CHECK(lit(drive) > 0 && lit(output) > 0 && shot(headerMeter) == idleHeader);
+    CHECK(lit(drive) > 0 && lit(output) > 0 && shot(headerMeter) == idleHeader && shot(headerDb) == blankDb);
     stop();
     CHECK(shot(picture) == flat && shot(headerMeter) == idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0); // stopped: the flat line, nothing lit
     const auto inf = shot(peak);
@@ -2660,7 +2661,7 @@ struct Golden { int program, channels; const char* hash; };
     { 23, 2, "3dd38314799190f0b3a37c7cdacbc1465a9fc03864e2b7a1ba2d85def5c6e6e6" },
     { 24, 2, "4a59ca93339bccf65af8b3c5d2fead29d818041909037212529c3291d908666e" },
 };
-// Editor snapshots of the 0.7.1 UI, same environment gate as the audio.
+// Editor snapshots of the 0.7.2 UI, same environment gate as the audio.
 struct Shot { Variant variant; int percent; const char* hash; };
 [[maybe_unused]] static const Shot shots[] = {
     { mainPage, 100, "cf760385be10680473066e931f878927f9da1e8e4e28a6194aa677322ac54da2" },
@@ -2731,7 +2732,7 @@ static void testGoldens()
     std::cout << "Environment fingerprints: " << sha(math) << " / " << pixels(probe) << "\nChecked "
               << (matchingMath && !ci ? std::size(sounds) : 0) << " audio hashes and "
               << (matchingMath && matchingRenderer && !ci ? std::size(shots) : 0)
-              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.7.1)"
+              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.7.2)"
               << (ci ? " (skipped on GitHub Actions)\n" : " (matching environments only)\n");
 #endif
 }
