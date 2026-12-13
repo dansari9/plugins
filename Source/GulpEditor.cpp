@@ -571,7 +571,7 @@ struct Editor : AudioProcessorEditor, Timer
         // Dotted meters: the sidechain follower against the threshold (a full-height tick, white when the audio trigger
         // listens; the bar red above it) under midi .. audio, -60..0 dB; the output peak under its knob, 2 rows of a
         // 4-dot bar, -54..0 dBFS, red at 0.
-        const float sc = feed.scLevel.load(), thresh = value("thresh");
+        const float sc = feed.scLevel.load(), out = feed.outLevel.load(), thresh = value("thresh");
         const bool listening = trigger == 2;
         g.put(AX, readoutY, "sc", grey);
         g.meter(midiX, readoutY, 10, 1, 1, 3, (Decibels::gainToDecibels(sc, -100.0f) + 60) / 60, Decibels::gainToDecibels(sc) > thresh && listening ? red : grey);
