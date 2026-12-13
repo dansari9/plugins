@@ -1,6 +1,6 @@
 # gulp
 
-Sidechain pumping and ducking for dance music, by daveydidit. Version 0.5.0. Zero latency unless audio-trigger lookahead
+Sidechain pumping and ducking for dance music, by daveydidit. Version 0.5.1. Zero latency unless audio-trigger lookahead
 is on (5 ms), mono or stereo, with an optional mono or stereo sidechain input. One screen and one settings list: 12 curves; the 10 factory
 presets are the host's program list.
 
@@ -12,6 +12,11 @@ does with the mode: **vol** (level), **lows** / **highs** (only below / above th
 channels, the mid or the side. **soothe** rounds the curve's hard corners (the same blur in the graph and the audio), so
 the attack eases in; MIDI/audio envelopes also taper to full level at the cycle boundaries. Changes to a soothed
 shape crossfade over 20 ms to avoid automation steps; soothe at zero preserves the original DSP.
+
+## 0.5.1
+
+- The header's dotted output meter is gone (Dec 13); its cells stay blank. The output's level, settings v, daveydidit and
+  everything else stay where they were. Same parameters, IDs, codes and saved state; the sound is unchanged (bit-exact).
 
 ## 0.5.0
 

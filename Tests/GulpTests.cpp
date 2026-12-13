@@ -184,7 +184,7 @@ static void testIdentity()
     CHECK(JucePlugin_ManufacturerCode == 0x44776b73); // 'Dwks'
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType)) == "'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.gulp");
-    CHECK(juce::String(JucePlugin_Name) == "gulp" && juce::String(JucePlugin_Manufacturer) == "daveydidit" && juce::String(JucePlugin_VersionString) == "0.5.0");
+    CHECK(juce::String(JucePlugin_Name) == "gulp" && juce::String(JucePlugin_Manufacturer) == "daveydidit" && juce::String(JucePlugin_VersionString) == "0.5.1");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     // Golden: id -> range and default (floats), item list and default (choices), default (switches).
@@ -1487,8 +1487,10 @@ static void testInks()
     CHECK(all.count(0xffff3d1f) == 0 && grid.count(0xffececec) == 0 && headRight.count(0xffececec) == 0 && all.count(grain) == 1);
     CHECK(has(cellArea(2, 5, 19, 1), pink) && has(cellArea(3, 1, 5, 1), 0xffececec) && !has(cellArea(3, 1, 5, 1), cream)); // the title: unprinted white
     const auto level = colours(cellArea(88, 1, 8, 1));
-    CHECK(has(cellArea(25, 22, 70, 2), tang) && !has(cellArea(25, 22, 70, 2), pink) && has(cellArea(97, 1, 7, 1), pink)
-          && std::any_of(level.begin(), level.end(), [](juce::uint32 c) { const juce::Colour k(c); return k.getRed() > 160 && k.getRed() > k.getGreen() && k.getGreen() > k.getBlue(); })); // the header's meter and re-inked level
+    CHECK(has(cellArea(25, 22, 70, 2), tang) && !has(cellArea(25, 22, 70, 2), pink)
+          && std::any_of(level.begin(), level.end(), [](juce::uint32 c) { const juce::Colour k(c); return k.getRed() > 160 && k.getRed() > k.getGreen() && k.getGreen() > k.getBlue(); })); // the re-inked level
+    const auto meterCells = colours(cellArea(97, 1, 7, 1)); // 0.5.1: the header's meter is gone, its cells blank
+    CHECK(std::all_of(meterCells.begin(), meterCells.end(), [&](juce::uint32 c) { return c == page || c == grain; }));
     CHECK(has(cellArea(105, 4, 8, 4), pink) && has(cellArea(105, 13, 8, 4), tang) && has(cellArea(105, 22, 8, 4), sun) && has(cellArea(85, 5, 10, 1), sun));
     const auto field = [](juce::uint32 ink) { return juce::Colour(page).interpolatedWith(juce::Colour(ink), 0.55f).getARGB(); };
     CHECK(has(cellArea(26, 6, 68, 12), field(0xffa98bff)) && has(cellArea(26, 6, 68, 12), field(0xff5b7cff)));
