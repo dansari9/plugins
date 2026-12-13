@@ -1215,10 +1215,10 @@ static void testEditor()
             check(!c->getBounds().intersects(find(*e, all[j])->getBounds()), all[i] + " and " + all[j] + " do not overlap");
     }
     check(layer->getNumChildComponents() == all.size() + 2 && layer->getBounds() == juce::Rectangle<int>(0, 0, editorWidth, editorHeight), "and nothing else is (but the two closed lists)");
-    // header: title "Arsonist" at x=24, output dB ending col 115, 7-cell meter cols 117..123, daveydidit ending col 136
+    // header: title "Arsonist" at x=24, output dB ending col 115, blank cols 117..123 (no meter), daveydidit ending col 136
     check(lit(shot, { 24, 16, 80, 16 }) > 60, "the title Arsonist is drawn in Inter Medium on the header");
     check(lit(shot, { 110 * 8, 16, 6 * 8, 16 }) > 40, "the output reading sits at the right of the header");
-    check(lit(shot, { 117 * 8, 16, 7 * 8, 16 }) > 20, "the 7-cell meter sits beside the output reading");
+    check(lit(shot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "the header has no meter beside the output reading");
     check(lit(shot, { 127 * 8, 16, 10 * 8, 16 }) > 60, "daveydidit sits at the right edge of the header");
     // the six big dials, left to right as on the site: columns 28, 47, 66, 85, 104, 123 (pitch 19 cells), hit 14 x 8 cells
     {
@@ -1474,7 +1474,7 @@ static void testEditor()
     check(difference(picture({ 0.0, 0.5, 0, 0.3, 0, 2.0 }), picture({ 0.9, 0.5, 0, 0.3, 0, 2.0, 0.8, 0.7, 0.0, -1 }), cabin) == 0, "mix 0 is the cabin at drive 0, whatever the rest");
     check(difference(a, picture({ 1.0, 0.0, 12, 1.0, 1.0, 7.0, 1.0, 1.0, 0.5, 0.5 }), row) == 0, "and the row does not");
 
-    // let go, it runs from the parameters and the feed: full drive reaches the roof, and audio lights the live meter
+    // let go, it runs from the parameters and the feed: full drive reaches the roof, and live audio leaves the freed header cells blank
     arsonist::holdPicture(*e, nullptr);
     p.setCurrentProgram(1); // embers: drive 14
     for (int k = 0; k < 40; ++k)
@@ -1493,14 +1493,7 @@ static void testEditor()
         return n;
     };
     check(fire(high) > 5 * fire(low) && fire(high) > 10000, "running free, the drive parameter sets the cabin alight (" + juce::String(fire(low)) + " -> " + juce::String(fire(high)) + " flame pixels)");
-    const auto meterReds = [&](const juce::Image& s) {
-        int n = 0;
-        for (int y = 16; y < 32; ++y)
-            for (int x = 117 * 8; x < 124 * 8; ++x)
-                n += (s.getPixelAt(x, y).getRed() > 150 && s.getPixelAt(x, y).getGreen() < 90) ? 1 : 0;
-        return n;
-    };
-    check(meterReds(high) == 0, "with no audio playing the header meter is unlit");
+    check(lit(high, { 117 * 8, 16, 7 * 8, 16 }) == 0, "with no audio playing the freed header cells stay blank");
     p.prepareToPlay(48000, 512);
     juce::AudioBuffer<float> buffer(2, 512);
     juce::MidiBuffer midi;
@@ -1523,7 +1516,7 @@ static void testEditor()
         juce::Thread::sleep(12), timer.timerCallback();
     }
     const auto liveShot = frames(*e);
-    check(liveShot.isValid() && meterReds(liveShot) > 10, "and live audio lights the header peak meter (" + juce::String(meterReds(liveShot)) + " red px)");
+    check(liveShot.isValid() && lit(liveShot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "and live audio leaves the freed header cells blank");
     // free running, feedback lights the column over the flue (columns 95..109, rows 0..10 of the cabin's cells)
     {
         const juce::Rectangle<int> flue { 95 * 7, 0, 15 * 7, 11 * 14 };
