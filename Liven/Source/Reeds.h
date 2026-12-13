@@ -517,7 +517,7 @@ private:
 };
 
 // The standard header, on row 1: the title (set in Inter Medium by the editor's painter, as the site sets its own
-// over the panel), then the output reading and the maker's name on the right. Liven has no presets.
+// over the panel) and the maker's name on the right. Liven has no presets.
 constexpr const char* title = "Liven";
 constexpr int titleX = 3, headerY = 1;
 constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell
@@ -529,7 +529,6 @@ inline void compose(Grid& g, const Reeds& reeds, double amount, double time, con
     g.clear();
     reeds.draw(g, bloom(amount), time, feel, life);
     drawDial(g, master);
-    g.right(107, headerY, "0.0 dB", ink::light);
     g.right(128, headerY, "daveydidit", ink::dark);
     g.rule(46);
 }

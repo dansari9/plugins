@@ -1213,8 +1213,8 @@ void testEditor()
               "host program selection preserves parameters");
     }
 
-    // The standard header (row 1): the title is painted in Inter Medium, not set in cells; the output reading
-    // and the maker stand on the right as on the site; no meter, no presets, no A/B, no rule under the header.
+    // The standard header (row 1): the title is painted in Inter Medium, not set in cells; the maker stands
+    // on the right as on the site; no dB readout, no meter, no presets, no A/B, no rule under the header.
     {
         namespace face = liven::face;
         const face::Reeds reeds;
@@ -1228,10 +1228,11 @@ void testEditor()
                     return true;
             return false;
         };
-        bool header = has("0.0 dB", 102, face::ink::light) && has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46];
+        bool header = has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46];
         for (const auto &t : g.text)
-            header &= t.y != 0 && t.s != "Liven";
-        check(header, "the header row holds the output reading and the maker as the site's, with no meter");
+            header &= t.y != 0 && t.s != "Liven" && t.s.find("dB") == std::string::npos
+                   && (t.y != 1 || (t.s == "daveydidit" && t.x == 119));
+        check(header, "the header row holds only the maker on the right as the site's, with no dB readout or meter");
     }
     {
         LivenProcessor q;
@@ -1267,22 +1268,33 @@ void testEditor()
     // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
     const auto signal = noise(8192);
     juce::String fed, silent, silentInitial, bypassed, bypassedInitial, again;
-    // The former header meter's cells (109..115 on row 1) must stay blank on audio, silence and bypass.
-    const auto meterDots = [](const juce::Image &image)
+    // The former header dB readout and meter cells (102..118 on row 1) must stay blank on audio, silence and bypass,
+    // while the maker mark (119..128) remains intact.
+    const auto headerGapDots = [](const juce::Image &image)
     {
         int drawn = 0;
         for (int y = 16; y < 32; ++y)
-            for (int x = 872; x < 928; ++x)
+            for (int x = 816; x < 952; ++x)
                 drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
         return drawn;
     };
-    int fedMeter = 0, silentMeter = 0, bypassedMeter = 0;
+    const auto makerDots = [](const juce::Image &image)
+    {
+        int drawn = 0;
+        for (int y = 16; y < 32; ++y)
+            for (int x = 952; x < 1032; ++x)
+                drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
+        return drawn;
+    };
+    int fedGap = 0, silentGap = 0, bypassedGap = 0, fedMaker = 0;
     {
         LivenProcessor a;
         auto ea = open(a, 100);
         feedEditor(a, *ea, signal, 300, 48000);
-        fed = pixels(picture(*ea));
-        fedMeter = meterDots(picture(*ea));
+        const auto shot = picture(*ea);
+        fed = pixels(shot);
+        fedGap = headerGapDots(shot);
+        fedMaker = makerDots(shot);
     }
     {
         LivenProcessor a;
@@ -1295,8 +1307,9 @@ void testEditor()
         auto ea = open(a, 100);
         silentInitial = pixels(picture(*ea));
         feedEditor(a, *ea, signal, 300, 48000, true);
-        silent = pixels(picture(*ea));
-        silentMeter = meterDots(picture(*ea));
+        const auto shot = picture(*ea);
+        silent = pixels(shot);
+        silentGap = headerGapDots(shot);
     }
     {
         LivenProcessor a;
@@ -1304,13 +1317,14 @@ void testEditor()
         a.getBypassParameter()->setValueNotifyingHost(1);
         bypassedInitial = pixels(picture(*ea));
         feedEditor(a, *ea, signal, 300, 48000);
-        bypassed = pixels(picture(*ea));
-        bypassedMeter = meterDots(picture(*ea));
+        const auto shot = picture(*ea);
+        bypassed = pixels(shot);
+        bypassedGap = headerGapDots(shot);
     }
-    std::cout << "Former header meter cells drawn pixels: fed " << fedMeter << ", silent " << silentMeter << ", bypassed "
-              << bypassedMeter << '\n';
-    check(fedMeter == 0 && silentMeter == 0 && bypassedMeter == 0,
-          "the header has no meter on audio, silence or bypass");
+    std::cout << "Former header readout/meter cells drawn pixels: fed " << fedGap << ", silent " << silentGap << ", bypassed "
+              << bypassedGap << "; maker pixels " << fedMaker << '\n';
+    check(fedGap == 0 && silentGap == 0 && bypassedGap == 0 && fedMaker > 100,
+          "the header has no dB readout or meter on audio, silence or bypass, keeping the maker mark");
     check(fed == again, "the face is deterministic");
     check(silent != silentInitial, "the reeds sway with the clock while active");
     check(fed != silent, "the meter feed moves the reeds");
