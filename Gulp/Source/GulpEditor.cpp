@@ -11,6 +11,7 @@
 // trigger and stereo), the output's level and its meter, daveydidit; no presets, A / B or header rule. The dials are
 // murmur's big dial at 0.6 (bigknob.js): a halftone face, a ring of dots in the value's arc, ticks and a needle of dots.
 // 0.5.1 (Dec 13): the header's output meter is gone; its cells stay blank and nothing else moves.
+// 0.5.2 (Dec 13): the header's output dB readout is gone too (the output knob keeps its value); its cells stay blank.
 #include "BinaryData.h"
 #include "Gulp.h"
 #include "PresetMenu.h"
@@ -23,12 +24,12 @@ namespace
 {
 constexpr int C = 120, R = 34, W = 1024, H = 576, L = 22, AX = 25, AW = 70, AT = 5, AH = 14, RX = 98, CY = 22, B = 25;
 constexpr int TY = AT - 2, stepX = AX + AW - 13, syncX = stepX + 3, secondaryY = B + 2, readoutY = B + 4;
-constexpr int settingsX = 77, makerX = 116; // the header: settings v, the output's level, daveydidit
+constexpr int settingsX = 77, makerX = 116; // the header: settings v, daveydidit
 constexpr int invertX = 56, midiX = AX + 5, audioX = AX + 10; // invert centred over the graph; the sc meter from "midi" to "audio"
 constexpr int curveY[] { 5, 7, 9, 12, 14, 16, 19, 21, 23, 26, 28, 30 }; // groups of three fill the column
 constexpr float cw = (float) W / C, ch = (float) H / R;
 const Colour page { 0xff0d0d0d }, white { 0xffececec }, grey { 0xff7a7a7a }, rule { 0xff2c2c2c }, dark { 0xff454545 }, red { 0xffff3d1f }, kick { 0xff5a5a5a }, tag { 0xff1c1c1c };
-const Colour light { 0xffbcbcbc }, dial[] { Colour(0xff2d2c30), Colour(0xff201f23), Colour(0xff2a2a2a) }; // bigknob.js's face and rule
+const Colour dial[] { Colour(0xff2d2c30), Colour(0xff201f23), Colour(0xff2a2a2a) }; // bigknob.js's face and rule
 const Colour cobalt { 0xff5b7cff }, lilac { 0xffa98bff }, sun { 0xffffc83d }, tang { 0xffff6a2f }, pink { 0xffff4f9a }, cream { 0xffefe6d2 }; // riso inks
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
@@ -455,10 +456,9 @@ struct Editor : AudioProcessorEditor, Timer
             const int j = jmin(1023, (int) x);
             return 1 - depth * (table[(size_t) j] + (x - j) * (table[(size_t) j + 1] - table[(size_t) j]));
         };
-        // Header (the title is drawn over the grid by paint()): settings v, the output's level, daveydidit. No rule under
-        // it; no meter since 0.5.1 (its cells are left blank).
+        // Header (the title is drawn over the grid by paint()): settings v, daveydidit. No rule under it; no meter since
+        // 0.5.1 and no output dB readout since 0.5.2 (their cells are left blank).
         g.put(settingsX, 1, "settings v", grey);
-        g.right(makerX - 21, 1, text("output"), light);
         g.right(makerX, 1, "daveydidit", dark);
         g.put(2, R - 2, String::repeatedString(u("─"), C - 4), rule);
         for (int j = 3; j < R - 2; ++j)
