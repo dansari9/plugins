@@ -3,7 +3,7 @@
 // on the engine's curve over `< name >`, the name opening a grouped list over the cabin's foot) and six big dials
 // (murmur's dial at 0.68): drive, feedback, fat, tone, mix, output, evenly spaced across the strip. The standard header
 // stands on the cabin's top line (row 1, cols 3..136): the title "Arsonist" in Inter Medium, `< preset >` centred (the
-// name opening the grouped preset list below it), the output reading, and daveydidit. No
+// name opening the grouped preset list below it), and daveydidit. No
 // A/B on the page. Controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
 // the value to type). Matches the site's public/js/arsonist-panel.js.
 #include "ArsonistEditor.h"
@@ -29,7 +29,7 @@ constexpr float cw = 8.0f, ch = 16.0f;
 // Header sheet: on the cabin's top line (y = 16..32 design px, cols 3..136).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
-constexpr int outRightX = 115, makerRightX = 136;
+constexpr int makerRightX = 136;
 
 // Strip sheet: half a row down into the 9-row strip (y = cabinH + 8 .. cabinH + 136, cols 5..134).
 constexpr int dialsX = 5, dialsY = cabinH + 8, dialsCols = 130, dialsRows = 8;
@@ -41,7 +41,7 @@ constexpr int numDials = 6;
 constexpr int dialX[numDials] { 28, 85, 123, 47, 66, 104 };
 constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix" };
 
-const Colour page { 0xff0d0d0d }, primary { 0xffececec }, light { 0xffbcbcbc }, muted { 0xff7a7a7a };
+const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a };
 const Colour dim { 0xff454545 }, rule2 { 0xff2a2a2a }, accent { 0xffff3d1f };
 const Colour faceHi { 0xff2d2c30 }, faceLo { 0xff201f23 };
 
@@ -553,8 +553,6 @@ struct Editor : AudioProcessorEditor, Timer
         hg.put(prevX - headX, 0, "<", prev.isMouseOver() ? primary : muted);
         hg.centre(slotX - headX, slotW, 0, proc.presetName(), primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        const auto* outParam = proc.apvts.getParameter(arsonist::ids[arsonist::Output]);
-        hg.right(outRightX - headX, 0, minus(outParam->getCurrentValueAsText()), light);
         hg.right(makerRightX - headX, 0, "daveydidit", dim);
         head.show(hg, *this, designToLocal(head.design));
 

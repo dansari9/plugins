@@ -1215,11 +1215,15 @@ static void testEditor()
             check(!c->getBounds().intersects(find(*e, all[j])->getBounds()), all[i] + " and " + all[j] + " do not overlap");
     }
     check(layer->getNumChildComponents() == all.size() + 2 && layer->getBounds() == juce::Rectangle<int>(0, 0, editorWidth, editorHeight), "and nothing else is (but the two closed lists)");
-    // header: title "Arsonist" at x=24, output dB ending col 115, blank cols 117..123 (no meter), daveydidit ending col 136
+    // header: title "Arsonist" at x=24, blank cols 84..126 (no output dB readout or meter), daveydidit ending col 136
     check(lit(shot, { 24, 16, 80, 16 }) > 60, "the title Arsonist is drawn in Inter Medium on the header");
-    check(lit(shot, { 110 * 8, 16, 6 * 8, 16 }) > 40, "the output reading sits at the right of the header");
-    check(lit(shot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "the header has no meter beside the output reading");
+    check(lit(shot, { 108 * 8, 16, 8 * 8, 16 }) == 0, "the header has no output dB readout");
+    check(lit(shot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "the header has no meter");
+    check(lit(shot, { 84 * 8, 16, 43 * 8, 16 }) == 0, "the header span between preset stepper and daveydidit is blank");
     check(lit(shot, { 127 * 8, 16, 10 * 8, 16 }) > 60, "daveydidit sits at the right edge of the header");
+    set(p, "output", 6.5f);
+    check(lit(frames(*e), { 84 * 8, 16, 43 * 8, 16 }) == 0, "changing output keeps the header dB cells blank");
+    set(p, "output", 0.0f);
     // the six big dials, left to right as on the site: columns 28, 47, 66, 85, 104, 123 (pitch 19 cells), hit 14 x 8 cells
     {
         const char* order[] { "drive", "feedback", "fuel", "tone", "mix", "output" };
@@ -1493,7 +1497,7 @@ static void testEditor()
         return n;
     };
     check(fire(high) > 5 * fire(low) && fire(high) > 10000, "running free, the drive parameter sets the cabin alight (" + juce::String(fire(low)) + " -> " + juce::String(fire(high)) + " flame pixels)");
-    check(lit(high, { 117 * 8, 16, 7 * 8, 16 }) == 0, "with no audio playing the freed header cells stay blank");
+    check(lit(high, { 108 * 8, 16, 16 * 8, 16 }) == 0, "with no audio playing the freed header cells stay blank");
     p.prepareToPlay(48000, 512);
     juce::AudioBuffer<float> buffer(2, 512);
     juce::MidiBuffer midi;
@@ -1516,7 +1520,7 @@ static void testEditor()
         juce::Thread::sleep(12), timer.timerCallback();
     }
     const auto liveShot = frames(*e);
-    check(liveShot.isValid() && lit(liveShot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "and live audio leaves the freed header cells blank");
+    check(liveShot.isValid() && lit(liveShot, { 108 * 8, 16, 16 * 8, 16 }) == 0, "and live audio leaves the freed header cells blank");
     // free running, feedback lights the column over the flue (columns 95..109, rows 0..10 of the cabin's cells)
     {
         const juce::Rectangle<int> flue { 95 * 7, 0, 15 * 7, 11 * 14 };
