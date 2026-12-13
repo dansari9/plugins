@@ -168,7 +168,7 @@ static void testContract()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
     CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.4.5" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.4.6" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
     CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
@@ -1836,7 +1836,7 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="c84295f77b28dd4228a7fe471bf7e41937303f55ff5663e927482f9dca5907da";
-    const char* expectedShots[]{"d4af04f9c4d62d81fc7b530536b36050b3e365b5c7ac25e25743eb78889900f3","21f1e6202f638b5f640d9d9541360fc63de0f24a516430e77268e2d6577d7f66","7b0e354c8b2b044b8649d042bba2d8971ba932c4531faaa82d27535f7ce0e72c"}; // 0.4.4: the header reads Starling (before the title changed, the renamed build still matched 0.4.2's shots)
+    const char* expectedShots[]{"2b3180ffd97bf3f0d9448393ee3a97ec2eefd82477c73c8fa9cae4b7006c84d5","5232d17460c8f3442ec89c15e0cb849ab7c5f294e9d699b44879558fbcedc2d4","e3d5a3fa15dab97e7c56fe28a6ab9afe9b81114434a2bff811f203e854f40b04"}; // 0.4.6: the header title is set in Inter Medium (1.8 cells, col 3, row 1), matching Liven
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
