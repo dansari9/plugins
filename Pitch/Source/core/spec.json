@@ -1,0 +1,185 @@
+{
+  "name": "Pitch",
+  "version": "0.1.0",
+  "outputGainDb": 0.0,
+  "parameters": [
+    {
+      "id": "pitch",
+      "label": "pitch",
+      "type": "int",
+      "min": -24,
+      "max": 24,
+      "default": 0,
+      "step": 1,
+      "unit": "st",
+      "centred": true,
+      "ink": "#5ec8ff",
+      "sweetSpots": [-12, -7, 0, 7, 12]
+    },
+    {
+      "id": "fine",
+      "label": "fine",
+      "type": "int",
+      "min": -50,
+      "max": 50,
+      "default": 0,
+      "step": 1,
+      "unit": "c",
+      "centred": true,
+      "ink": "#ff9a35",
+      "sweetSpots": [0]
+    },
+    {
+      "id": "formant",
+      "label": "formant",
+      "type": "int",
+      "min": -24,
+      "max": 24,
+      "default": 0,
+      "step": 1,
+      "unit": "st",
+      "centred": true,
+      "ink": "#ff6054",
+      "sweetSpots": [-12, 0, 12]
+    },
+    {
+      "id": "mix",
+      "label": "mix",
+      "type": "int",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "step": 1,
+      "unit": "%",
+      "centred": false,
+      "ink": "#ffc83d",
+      "sweetSpots": [50]
+    },
+    {
+      "id": "fmode",
+      "label": "formant",
+      "type": "choice",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "step": 1,
+      "choices": ["follow", "free"]
+    },
+    {
+      "id": "quality",
+      "label": "quality",
+      "type": "choice",
+      "min": 0,
+      "max": 3,
+      "default": 0,
+      "step": 1,
+      "choices": ["ultra", "high", "medium", "low"],
+      "global": true
+    }
+  ],
+  "presetParamIds": ["pitch", "fine", "formant", "mix", "fmode"],
+  "presetGroups": [
+    { "name": "subtle",           "indices": [0, 1, 2, 3] },
+    { "name": "octaves & fifths", "indices": [4, 5, 6, 7] },
+    { "name": "voice",            "indices": [8, 9, 10, 11] },
+    { "name": "fx",               "indices": [12, 13, 14, 15] }
+  ],
+  "presets": [
+    {
+      "index": 0,
+      "name": "init",
+      "group": "subtle",
+      "params": { "pitch": 0, "fine": 0, "formant": 0, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 1,
+      "name": "micro detune",
+      "group": "subtle",
+      "params": { "pitch": 0, "fine": 8, "formant": 0, "mix": 45, "fmode": 0 }
+    },
+    {
+      "index": 2,
+      "name": "vocal warmth",
+      "group": "subtle",
+      "params": { "pitch": 0, "fine": 3, "formant": -2, "mix": 55, "fmode": 0 }
+    },
+    {
+      "index": 3,
+      "name": "bright sheen",
+      "group": "subtle",
+      "params": { "pitch": 0, "fine": 0, "formant": 3, "mix": 35, "fmode": 0 }
+    },
+    {
+      "index": 4,
+      "name": "fifth up",
+      "group": "octaves & fifths",
+      "params": { "pitch": 7, "fine": 0, "formant": 3, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 5,
+      "name": "octave up",
+      "group": "octaves & fifths",
+      "params": { "pitch": 12, "fine": 0, "formant": 0, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 6,
+      "name": "octave down",
+      "group": "octaves & fifths",
+      "params": { "pitch": -12, "fine": 0, "formant": -2, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 7,
+      "name": "sub layer",
+      "group": "octaves & fifths",
+      "params": { "pitch": -12, "fine": 0, "formant": -4, "mix": 50, "fmode": 0 }
+    },
+    {
+      "index": 8,
+      "name": "deep voice",
+      "group": "voice",
+      "params": { "pitch": -4, "fine": 0, "formant": -5, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 9,
+      "name": "bright voice",
+      "group": "voice",
+      "params": { "pitch": 3, "fine": 0, "formant": 4, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 10,
+      "name": "baritone",
+      "group": "voice",
+      "params": { "pitch": -5, "fine": -4, "formant": -6, "mix": 100, "fmode": 0 }
+    },
+    {
+      "index": 11,
+      "name": "chipmunk",
+      "group": "voice",
+      "params": { "pitch": 10, "fine": 0, "formant": 8, "mix": 100, "fmode": 1 }
+    },
+    {
+      "index": 12,
+      "name": "tape drop",
+      "group": "fx",
+      "params": { "pitch": -7, "fine": -12, "formant": -5, "mix": 100, "fmode": 1 }
+    },
+    {
+      "index": 13,
+      "name": "giant",
+      "group": "fx",
+      "params": { "pitch": -12, "fine": -6, "formant": -10, "mix": 100, "fmode": 1 }
+    },
+    {
+      "index": 14,
+      "name": "helium",
+      "group": "fx",
+      "params": { "pitch": 15, "fine": 5, "formant": 12, "mix": 100, "fmode": 1 }
+    },
+    {
+      "index": 15,
+      "name": "two oct dn",
+      "group": "fx",
+      "params": { "pitch": -24, "fine": 0, "formant": -12, "mix": 85, "fmode": 0 }
+    }
+  ]
+}
