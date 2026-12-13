@@ -72,11 +72,10 @@ extern const int presetOrder[numPresets];
 struct PresetGroup { const char* name; std::vector<int> presets; };
 const std::vector<PresetGroup>& presetGroups();
 
-// Deterministic hold for editor screenshots & tests (time in seconds; meterLevel < 0 uses live peak; non-empty label overrides header preset text).
+// Deterministic hold for editor screenshots & tests (time in seconds; non-empty label overrides header preset text).
 struct PictureHold
 {
     double time = 0.4;
-    double meterLevel = -1.0;
     juce::String customLabel;
 };
 void holdPicture(juce::AudioProcessorEditor& editor, const PictureHold* hold);

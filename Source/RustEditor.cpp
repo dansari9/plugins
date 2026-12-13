@@ -1,8 +1,8 @@
 // rust's editor: Option 8 ("Dusk Meadow Estate — Pure ASCII-Only", Wagon.h / Wagon.Paint.h) on top (1120 x 512,
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
-// grouped dropdown, output dB + live 7-cell braille meter, daveydidit), 1120 x 240 Murmur big-knob control deck
+// grouped dropdown, output dB, daveydidit), 1120 x 240 Murmur big-knob control deck
 // (scale 0.50, 15 knobs across 5 riso-ink sections + 5 selectors, bottom hairline rule), and bottom name row
-// (Rust 0.1.0 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
+// (Rust 0.1.1 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
 // Scaled 50-200 % with fixed aspect (1120 x 816 design px). Controls are invisible Sliders and Buttons on their hit
 // cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
 #include "BinaryData.h"
@@ -28,7 +28,7 @@ constexpr float cw = 8.0f, ch = 16.0f;
 // Header sheet: row 1 (y = 16..32), cols 3..136, sitting inside o7's pure #0d0d0d upper margin (y = 0..34).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
-constexpr int outRightX = 116, meterX = 118, meterW = 7, makerRightX = 136;
+constexpr int outRightX = 116, makerRightX = 136;
 
 // Control deck + bottom name row sheet: rows 32..50 (y = 512..816), 140 cols x 19 rows.
 constexpr int deckTopRow = 32;
@@ -48,7 +48,6 @@ const Colour faceLo       { 0xff201f23 };
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
 Rectangle<int> cells(int x, int y, int w, int h) { return { x * (int) cw, y * (int) ch, w * (int) cw, h * (int) ch }; }
-constexpr uint8 brailleBit(int dx, int dy) { return (uint8) (dy == 3 ? 0x40 << dx : 1 << (dy + 3 * dx)); }
 int jsRound(double v) { return (int) std::floor(v + 0.5); }
 
 Typeface::Ptr monoFace(bool bold)
@@ -167,7 +166,6 @@ struct Cell
     }
 };
 enum Mode { merge, under, over };
-using Dots = std::vector<std::pair<int, int>>;
 
 struct Grid
 {
@@ -211,26 +209,6 @@ struct Grid
             if (isPositiveAndBelow(x, cols) && isPositiveAndBelow(y, rows))
                 cell(x, y).edge = 1;
     }
-    void braille(int x, int y, int w, int h, const Dots& pts, Colour fg, Mode mode = merge)
-    {
-        std::vector<uint8> bits((size_t) (w * h));
-        for (auto [dx, dy] : pts)
-            if (isPositiveAndBelow(dx, 2 * w) && isPositiveAndBelow(dy, 4 * h))
-                bits[(size_t) (dy / 4 * w + dx / 2)] |= brailleBit(dx % 2, dy % 4);
-        for (int j = 0; j < h; ++j)
-            for (int i = 0; i < w; ++i)
-                if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, cols) && isPositiveAndBelow(y + j, rows))
-                {
-                    auto& dst = cell(x + i, y + j);
-                    const bool old = dst.c >= 0x2800 && dst.c <= 0x28ff;
-                    if (old && mode == under) continue;
-                    const uint8 prevEdge = dst.edge;
-                    dst = {};
-                    dst.c = (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) dst.c - 0x2800 : 0)));
-                    dst.fg = fg;
-                    dst.edge = prevEdge;
-                }
-    }
     void dot(int dx, int dy, Colour fg, uint8 radius = 12, Mode mode = over)
     {
         if (!isPositiveAndBelow(dx, 2 * cols) || !isPositiveAndBelow(dy, 4 * rows)) return;
@@ -239,16 +217,6 @@ struct Grid
         dst.hasDots = true;
         auto& d = dst.dots[(size_t) ((dy & 3) * 2 + (dx & 1))];
         if (d.radius == 0 || mode == over) d = { fg, radius };
-    }
-    void meter(int x, int y, int w, int h, int from, int to, double fraction, Colour on)
-    {
-        const int lit = jsRound(jlimit(0.0, 1.0, fraction) * (double) (2 * w));
-        Dots off, lights;
-        for (int k = 0; k < 2 * w; ++k)
-            for (int t = from; t < to; ++t)
-                (k < lit ? lights : off).push_back({ k, t });
-        braille(x, y, w, h, off, rule);
-        braille(x, y, w, h, lights, on, over);
     }
 };
 
@@ -337,16 +305,7 @@ struct Sheet
         if (c.c != ' ' || c.left > ' ')
         {
             g.setColour(c.fg);
-            if (c.c >= 0x2800 && c.c <= 0x28ff)
-            {
-                const float rad = 0.15f * w;
-                for (int q = 0; q < 8; ++q)
-                    if ((c.c - 0x2800) & brailleBit(q % 2, q / 2))
-                        g.fillEllipse(x + (float) r.getWidth() * (0.3f + 0.4f * (float) (q % 2)) - rad,
-                                      y + (float) r.getHeight() * (0.125f + 0.25f * (float) (q / 2)) - rad,
-                                      2.0f * rad, 2.0f * rad);
-            }
-            else if (c.left == 0 && c.c == 0x2192) // →
+            if (c.left == 0 && c.c == 0x2192) // →
             {
                 Path p;
                 p.startNewSubPath(cx - 0.32f * w, cy + 0.04f * h);
@@ -520,15 +479,11 @@ struct Editor : AudioProcessorEditor, Timer
     std::unique_ptr<rust::wagon::Grid> drawnWagon = std::make_unique<rust::wagon::Grid>();
     bool wagonPrimed = false;
 
-    // timing & live audio peak meter
+    // timing
     bool held = false;
     rust::PictureHold holdState {};
     double simTime = 0.4;
     double tickAt = 0.0;
-    uint32_t seenScope = 0;
-    double heard = -1e9, peakAt = 0.0;
-    float outPeak = 0.0f;
-    bool flat = true;
 
     // cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
@@ -608,8 +563,7 @@ struct Editor : AudioProcessorEditor, Timer
         const int width = stored > 0 ? jlimit(W / 2, W * 2, stored) : W;
         setSize(width, roundToInt(width * (double) H / (double) W));
 
-        seenScope = proc.scope.write.load(std::memory_order_acquire);
-        tickAt = heard = peakAt = proc.scope.clock();
+        tickAt = proc.scope.clock();
         startTimerHz(30);
         timerCallback();
     }
@@ -788,19 +742,6 @@ struct Editor : AudioProcessorEditor, Timer
         const double dt = tickAt > 0.0 ? jlimit(0.0, 0.1, (now - tickAt) / 1000.0) : 0.0;
         tickAt = now;
 
-        // Live output peak meter (exact Crumb 0.7.0 decay & 150 ms silence gate)
-        const auto w = proc.scope.write.load(std::memory_order_acquire);
-        const bool fresh = w != seenScope;
-        seenScope = w;
-        if (fresh) heard = now, flat = false;
-        else if (!flat && now - heard > 150.0) proc.scope.peak = outPeak = 0.0f, flat = true;
-
-        const double decaySec = jmax(0.0, (now - peakAt) / 1000.0);
-        outPeak = jmax(proc.scope.peak.exchange(0.0f, std::memory_order_relaxed),
-                       outPeak * Decibels::decibelsToGain((float) (-20.0 * decaySec)));
-        if (outPeak < 1e-5f) outPeak = 0.0f;
-        peakAt = now;
-
         for (int i = 0; i < numKnobs; ++i)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = knobValue(i); std::abs(v - k.getValue()) > 1e-6)
@@ -854,10 +795,6 @@ struct Editor : AudioProcessorEditor, Timer
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
         const auto* outParam = proc.apvts.getParameter("output");
         hg.right(outRightX - headX, 0, minus(outParam->getCurrentValueAsText()), light);
-        const double meterFrac = (held && holdState.meterLevel >= 0.0)
-            ? holdState.meterLevel
-            : (double) std::sqrt(jmax(0.0f, outPeak));
-        hg.meter(meterX - headX, 0, meterW, 1, 1, 3, meterFrac, headerAccent);
         hg.right(makerRightX - headX, 0, "daveydidit", dim);
         head.show(hg, *this, designToLocal(head.design));
 
@@ -913,7 +850,7 @@ struct Editor : AudioProcessorEditor, Timer
         // Bottom hairline rule (deck row 14 = editor row 46)
         dg.hRule(3, 137, 14);
 
-        // Name row (deck row 16 = editor row 48): [Rust] [0.1.0] [Bitcrusher with packet loss and filters.]
+        // Name row (deck row 16 = editor row 48): [Rust] [0.1.1] [Bitcrusher with packet loss and filters.]
         dg.put(3, 16, "Rust", cream, true);
         dg.put(8, 16, JucePlugin_VersionString, dim, false);
         dg.put(15, 16, "Bitcrusher with packet loss and filters.", muted, false);
