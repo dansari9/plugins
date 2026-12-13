@@ -34,19 +34,16 @@ inline FormantMode sanitizeFormantMode(FormantMode m) {
     return (m == FormantMode::Free) ? FormantMode::Free : FormantMode::Follow;
 }
 
-// Single authoritative quality -> underlying engine mode mapping.
-// When a future PitchEngine with a 4-level Quality enum drops in, replace
-// this mapping with direct forwarding to engine_->setQuality(...).
-inline pitch::Mode mapQualityToEngineMode(Quality q) {
+// 1:1 mapping from pitchcore::Quality (UI order: Ultra=0..Low=3) to
+// pitch::Quality (engine enum: Low=0..Ultra=3).
+inline pitch::Quality mapQuality(Quality q) {
     switch (q) {
-        case Quality::Ultra:
-        case Quality::High:
-            return pitch::Mode::HQ;
-        case Quality::Medium:
-        case Quality::Low:
-            return pitch::Mode::ZeroLatency;
+        case Quality::Ultra:  return pitch::Quality::Ultra;
+        case Quality::High:   return pitch::Quality::High;
+        case Quality::Medium: return pitch::Quality::Medium;
+        case Quality::Low:    return pitch::Quality::Low;
     }
-    return pitch::Mode::HQ;
+    return pitch::Quality::Ultra;
 }
 
 inline pitch::FormantMode mapFormantMode(FormantMode m) {
@@ -67,12 +64,12 @@ PitchCore::PitchCore(PitchCore&&) noexcept = default;
 PitchCore& PitchCore::operator=(PitchCore&&) noexcept = default;
 
 void PitchCore::syncAllToEngine() {
-    engine_->setPitch(static_cast<float>(semitones_), cents_);
-    engine_->setFormantShift(formantSemis_);
-    engine_->setFormantMode(mapFormantMode(formantMode_));
+    engine_->setSemitones(semitones_);
+    engine_->setCents(cents_);
+    engine_->setFormant(formantSemis_, mapFormantMode(formantMode_));
     engine_->setMix(mix_);
     engine_->setOutputGainDb(0.0f);
-    engine_->setMode(mapQualityToEngineMode(quality_));
+    engine_->setQuality(mapQuality(quality_));
 }
 
 void PitchCore::prepare(double sampleRate, int maxBlock, int maxChannels) {
@@ -94,22 +91,22 @@ int PitchCore::latencySamples() const {
 
 void PitchCore::setSemitones(int semitones) {
     semitones_ = clampInt(semitones, -24, 24);
-    engine_->setPitch(static_cast<float>(semitones_), cents_);
+    engine_->setSemitones(semitones_);
 }
 
 void PitchCore::setCents(float cents) {
     cents_ = clampFinite(cents, -50.0f, 50.0f, 0.0f);
-    engine_->setPitch(static_cast<float>(semitones_), cents_);
+    engine_->setCents(cents_);
 }
 
 void PitchCore::setFormantSemis(float semitones) {
     formantSemis_ = clampFinite(semitones, -24.0f, 24.0f, 0.0f);
-    engine_->setFormantShift(formantSemis_);
+    engine_->setFormant(formantSemis_, mapFormantMode(formantMode_));
 }
 
 void PitchCore::setFormantMode(FormantMode mode) {
     formantMode_ = sanitizeFormantMode(mode);
-    engine_->setFormantMode(mapFormantMode(formantMode_));
+    engine_->setFormant(formantSemis_, mapFormantMode(formantMode_));
 }
 
 void PitchCore::setMix(float mix) {
@@ -119,7 +116,7 @@ void PitchCore::setMix(float mix) {
 
 void PitchCore::setQuality(Quality quality) {
     quality_ = sanitizeQuality(quality);
-    engine_->setMode(mapQualityToEngineMode(quality_));
+    engine_->setQuality(mapQuality(quality_));
 }
 
 } // namespace pitchcore
