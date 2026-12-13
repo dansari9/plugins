@@ -7,7 +7,7 @@
 #include "Band.h"
 #include "Codec.h"
 
-// rust: bitcrusher with packet loss and filters by daveydidit (identical DSP to Crumb 0.7.0, new o7 wagon face).
+// rust: bitcrusher with packet loss and filters by daveydidit (identical DSP to Crumb 0.7.0, new o8 pure-ASCII wagon face).
 // FROZEN: the parameter IDs listed in Rust.cpp and the state format (APVTS XML <RUST stateVersion="1">, plus additive
 // root attributes). Never rename, remove or reorder; only append. Root tag <RUST> never cross-loads Crumb's <CRUMB>.
 namespace rust
