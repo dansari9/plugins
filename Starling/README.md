@@ -1,15 +1,15 @@
-# silt 0.4.3
+# Starling 0.4.4
 
-A granular effect by daveydidit. Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **05 tide**, fully wet. Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The cloud shows buffer time, pitch, actual grain footprints and age. Every control is visible in one 905×836 window that scales from 50–200% at a fixed aspect and saves its size.
+A granular effect by daveydidit (called silt until 0.4.3). Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **05 tide**, fully wet. Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The cloud shows buffer time, pitch, actual grain footprints and age. Every control is visible in one 905×836 window that scales from 50–200% at a fixed aspect and saves its size.
 
 Build with CMake 3.22+, C++17 and JUCE 8.0.15:
 
 ```sh
-cmake -S Silt -B Silt/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-cmake --build Silt/build --config Release --target Silt_AU Silt_VST3 Silt_Standalone SiltTests
+cmake -S Starling -B Starling/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+cmake --build Starling/build --config Release --target Starling_AU Starling_VST3 Starling_Standalone StarlingTests
 ```
 
-For Logic Pro, copy `Silt/build/Silt_artefacts/Release/AU/silt.component` to `~/Library/Audio/Plug-Ins/Components/`, restart Logic and validate it in Plug-in Manager. The CI artifact `silt-macos-universal` is only ad-hoc signed: after unzipping it there, run `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/silt.component` first. The AU (`aumf`) appears under **MIDI-controlled Effects → daveydidit → silt**. Route audio to the main input; the optional Side Chain detects transients in **sidechain** trigger mode. Transient and sidechain onsets fire above a −50 dBFS gate. VST3 and Standalone are also built.
+For Logic Pro, copy `Starling/build/Starling_artefacts/Release/AU/starling.component` to `~/Library/Audio/Plug-Ins/Components/`, delete an older `silt.component` there (it is the same Audio Unit under its old name and would register twice), restart Logic and validate it in Plug-in Manager. The CI artifact `starling-macos-universal` is one zip holding `starling.component` and `starling.vst3`, only ad-hoc signed: after unzipping it, run `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/starling.component` first. The AU (`aumf`) appears under **MIDI-controlled Effects → daveydidit → Starling**. Route audio to the main input; the optional Side Chain detects transients in **sidechain** trigger mode. Transient and sidechain onsets fire above a −50 dBFS gate. VST3 and Standalone are also built.
 
 **sync** reuses size travel for 1/64 through two bars. Density follows tempo on whole subdivisions per quarter; position follows a ratio of clock spacing referenced to 120 BPM. In sync, density reads in grains per beat and position in beats. The clock locks to host PPQ while playing and free-runs at host BPM (120 without one) while stopped. **shift** changes pitch independently of grain duration and timeline speed; **tape** couples pitch and duration. Scatter distributes readers around position. Alternating streams have a slight size difference and random pan. Overlap gain compensation and filtered, diffused, sub-unity feedback protect levels without a limiter.
 
@@ -32,16 +32,26 @@ Offsets clamp at 100%, smooth over 30 ms and never write automation or saved par
 
 Oversampling only affects the feedback saturation: it selects preallocated FIR paths there and crossfades changes inside that loop. Grains are not oversampled. Pitch-up grains use Hermite reads from capture levels filtered by 127-tap Kaiser halfbands, with three semitones of headroom before stepping down. Reported latency is always **0 samples**; mix zero is bit-exact dry at every quality, regardless of output trim.
 
-Previous/next includes factory and saved user presets. **save** writes `user nn.xml` to `~/Library/Audio/Presets/daveydidit/silt` on macOS (`~/.config/daveydidit/silt/Presets` on Linux). **randomize** preserves mix, output, trigger, quality and macros and leaves the previous sound in the other A/B slot. State v2 saves all 38 parameters, preset identity, both A/B slots and the editor size; v1 sessions load and sound as they did in 0.1.0; captured audio and MIDI offsets are not embedded. The frozen contract is tested in `Tests/SiltTests.cpp`.
+Previous/next includes factory and saved user presets. **save** writes `user nn.xml` to `~/Library/Audio/Presets/daveydidit/silt` on macOS (`~/.config/daveydidit/silt/Presets` on Linux); the folder keeps the old name so presets saved before the rename are still listed. **randomize** preserves mix, output, trigger, quality and macros and leaves the previous sound in the other A/B slot. State v2 saves all 38 parameters, preset identity, both A/B slots and the editor size; v1 sessions load and sound as they did in 0.1.0; captured audio and MIDI offsets are not embedded. The frozen contract is tested in `Tests/StarlingTests.cpp`.
 
-`Source/SiltReverb.h` is self-contained and marked **SILT_REVERB: removable**. Remove its setup/process calls and file to remove the FDN; retain `reverbOn` and `reverb` as inert frozen parameters. Bloom's feedback, diffusion and stereo functions remain useful.
+`Source/StarlingReverb.h` is self-contained and marked **STARLING_REVERB: removable**. Remove its setup/process calls and file to remove the FDN; retain `reverbOn` and `reverb` as inert frozen parameters. Bloom's feedback, diffusion and stereo functions remain useful.
 
-On Linux use Ninja and run `xvfb-run -a Silt/build/SiltTests`. `--core` runs DSP/state regressions; `--screenshot`, `--screenshot-freeze` and `--screenshot-v6` (`path.png [scale]`) render tide after 4.8 s of pad (freeze: then held for 1 s) at 1× (905×836) or 2× (default) pixels; `--screenshot-v6` matches the design mockup's size and illustrated meters. `--loudness`, `--bench` and `--renders /absolute/folder` provide measurements and audio exports. Goldens require the recorded compiler/math/renderer fingerprint and skip on GitHub Actions. Geist Mono is included under the SIL Open Font License in `Assets/Fonts/OFL.txt`.
+On Linux use Ninja and run `xvfb-run -a Starling/build/StarlingTests`. `--core` runs DSP/state regressions; `--screenshot`, `--screenshot-freeze` and `--screenshot-v6` (`path.png [scale]`) render tide after 4.8 s of pad (freeze: then held for 1 s) at 1× (905×836) or 2× (default) pixels; `--screenshot-v6` matches the design mockup's size and illustrated meters. `--loudness`, `--bench` and `--renders /absolute/folder` provide measurements and audio exports. Goldens require the recorded compiler/math/renderer fingerprint and skip on GitHub Actions. Geist Mono is included under the SIL Open Font License in `Assets/Fonts/OFL.txt`.
+
+## 0.4.4
+
+- silt is now **Starling**: the name in the editor's header and in hosts, the bundles (`starling.component`,
+  `starling.vst3`), the CMake project and targets, the sources and the CI jobs. Sound, controls and layout are 0.4.3's;
+  in the header the preset name, save, A/B and randomize sit four cells further right to make room for the longer name.
+- Kept on purpose, so hosts and saved sessions still find the plug-in: the AU codes (`aumf` / `Silt` / `Dwks`), the VST3
+  class id JUCE derives from them, the bundle id `com.dripworks.silt`, every parameter ID and version hint, the state
+  root tag `<SILT>` and the user preset folder `daveydidit/silt`. Sessions and presets saved by silt open unchanged.
+  Remove `silt.component` and `silt.vst3` when installing: they are the same plug-in under the old name.
 
 ## 0.4.3
 
 - The preset list: a click on the preset's name lists every factory preset in short groups, the current one inverted, then the user's. A click or return loads and
-closes; esc, the name again or a click outside closes; the arrow keys walk the list. The list is the same in gulp, silt, snap and crumb
+closes; esc, the name again or a click outside closes; the arrow keys walk the list. The list is the same in gulp, Starling, snap and crumb
 (`PresetMenu.h`). Nothing else changed. It replaces the pop-up menu.
 
 ## 0.4.2

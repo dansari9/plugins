@@ -1,11 +1,11 @@
-// silt 0.2's v6 editor: one cell grid (0.1.0's cell, 106 x 49) drawn into a device-pixel backing image.
+// Starling's editor (0.2's v6): one cell grid (0.1.0's cell, 106 x 49) drawn into a device-pixel backing image.
 // Coordinates are the v6 mockup's cells (gui/v6/v6.py); each group owns its hit cells, and only changed cells repaint.
 // 0.3 reskins it riso: each drawn cell is recoloured pixel by pixel (sediment, below). Nothing moves.
 // 0.4.1 deletes the macro row (grid row 3): the window shows the other 48 rows, everything under it one row up, and the
 // motion / texture / bloom / chaos parameters stay (hidden, automatable, saved, at 0 they do nothing).
 #include "BinaryData.h"
 #include "PresetMenu.h"
-#include "Silt.h"
+#include "Starling.h"
 #include <tuple>
 using namespace juce;
 namespace
@@ -244,7 +244,7 @@ void knob(Grid& g, int x, int y, float norm, const String& name, const String& v
 // Groups span the window (absolute cells) and take clicks only on their children, except the cloud.
 struct Group : Component
 {
-    SiltProcessor& p;
+    StarlingProcessor& p;
     struct Choice : Timer
     {
         RangedAudioParameter& param;
@@ -267,7 +267,7 @@ struct Group : Component
     std::vector<std::unique_ptr<ParameterAttachment>> attachments;
     std::vector<std::unique_ptr<Choice>> choices;
     OwnedArray<Key> keys;
-    Group(SiltProcessor& proc, const char* name, Rectangle<int> bounds = cells(0, 0, C, R)) : p(proc)
+    Group(StarlingProcessor& proc, const char* name, Rectangle<int> bounds = cells(0, 0, C, R)) : p(proc)
     {
         setComponentID(String("group:") + name), setBounds(bounds), setInterceptsMouseClicks(false, true);
     }
@@ -323,28 +323,28 @@ struct Header : Group
     int program = -2;
     Key &nextPreset, &picker;
     std::array<Key*, 4> oversampling {};
-    explicit Header(SiltProcessor& proc) : Group(proc, "header"),
+    explicit Header(StarlingProcessor& proc) : Group(proc, "header"),
         nextPreset(key("next", 0, 0, 0, [this](const ModifierKeys&) { p.stepPreset(1); })),
         picker(key("presets", 0, 0, 0, [this](const ModifierKeys&) { showPresets(); }, u("preset list · click · wheel")))
     {
-        key("prev", 9, 1, 2, [this](const ModifierKeys&) { p.stepPreset(-1); }).setTitle("previous preset");
+        key("prev", 13, 1, 2, [this](const ModifierKeys&) { p.stepPreset(-1); }).setTitle("previous preset");
         nextPreset.setTitle("next preset");
         picker.setTitle("preset list");
         picker.wheel = [this](int d) { p.stepPreset(d); };
         menu.cw = cw, menu.ch = ch, menu.drop = 0.5f; // under the header's rule
         menu.font = [](float size, bool bold) { return mono(size, bold); };
-        menu.onChoose = [this](int id) { id < silt::numPresets ? p.setCurrentProgram(id) : p.loadUserPreset(listed[id - silt::numPresets]); };
-        key("save", 26, 1, 6, [this](const ModifierKeys&) {
+        menu.onChoose = [this](int id) { id < starling::numPresets ? p.setCurrentProgram(id) : p.loadUserPreset(listed[id - starling::numPresets]); };
+        key("save", 30, 1, 6, [this](const ModifierKeys&) {
             if (const auto file = p.saveUserPreset(); file != File())
                 tell(u("saved · ") + file.getFileNameWithoutExtension());
         }).setTitle("save a user preset");
         for (int slot = 0; slot < 2; ++slot)
-            key(slot == 0 ? "A" : "B", 33 + 2 * slot, 1, 2, [this, slot](const ModifierKeys& mods) {
+            key(slot == 0 ? "A" : "B", 37 + 2 * slot, 1, 2, [this, slot](const ModifierKeys& mods) {
                 const bool copy = resetting(mods);
                 if (copy && p.abSlot() != slot) tell(u(slot == 1 ? "A → B" : "B → A"));
                 p.selectAb(slot, copy);
             }, u(slot == 0 ? "slot A · click · alt/cmd copies here" : "slot B · click · alt/cmd copies here")).setTitle(slot == 0 ? "slot A" : "slot B");
-        key("rnd", 41, 1, 11, [this](const ModifierKeys& mods) {
+        key("rnd", 45, 1, 11, [this](const ModifierKeys& mods) {
             const auto seed = Time::getHighResolutionTicks();
             if (mods.isShiftDown()) p.nudge(seed);
             else p.randomise(seed);
@@ -362,10 +362,10 @@ struct Header : Group
     {
         if (menu.isVisible()) return menu.close();
         std::vector<PresetMenu::Group> groups;
-        for (const auto& g : silt::presetGroups())
+        for (const auto& g : starling::presetGroups())
         {
             groups.push_back({ g.name, {} });
-            for (int i : g.presets) groups.back().items.push_back({ silt::presets[i].name, i });
+            for (int i : g.presets) groups.back().items.push_back({ starling::presets[i].name, i });
         }
         listed = p.presetFolder().findChildFiles(File::findFiles, false, "*.xml");
         listed.sort();
@@ -374,8 +374,8 @@ struct Header : Group
         for (int k = 0; k < listed.size(); ++k)
         {
             const auto user = listed[k].getFileNameWithoutExtension();
-            groups.back().items.push_back({ user, silt::numPresets + k });
-            if (p.preset < 0 && user == p.presetName()) current = silt::numPresets + k;
+            groups.back().items.push_back({ user, starling::numPresets + k });
+            if (p.preset < 0 && user == p.presetName()) current = starling::numPresets + k;
         }
         menu.open(std::move(groups), current, { 3, 2, C - 6, RS - 4 });
     }
@@ -387,17 +387,18 @@ struct Header : Group
         program = index;
         name = (index >= 0 ? p.getProgramName(index) : user).substring(0, nameCells);
         // the name box is nameCells wide whatever the name, so ‹ and › never move
-        nextPreset.setBounds(cells(15 + nameCells, 1, 2, 1));
-        picker.setBounds(cells(11, 1, 4 + nameCells, 1));
+        nextPreset.setBounds(cells(19 + nameCells, 1, 2, 1));
+        picker.setBounds(cells(15, 1, 4 + nameCells, 1));
     }
     void draw(Grid& g) override
     {
-        g.put(3, 1, "silt", white, true), g.put(10, 1, u("‹"), grey);
-        g.put(12, 1, program >= 0 ? String(program + 1).paddedLeft('0', 2) : String("--"), grey);
-        g.put(15, 1, name, white, true), g.put(16 + nameCells, 1, u("›"), grey);
-        g.put(27, 1, "save", grey);
-        for (int s = 0; s < 2; ++s) g.put(34 + 2 * s, 1, s ? "B" : "A", p.abSlot() == s ? page : grey, p.abSlot() == s, p.abSlot() == s ? white : Colour());
-        g.put(42, 1, "randomize", grey);
+        // "Starling" is four cells longer than "silt" was: the preset name, save, A/B and randomize sit four cells right of 0.4.3's
+        g.put(3, 1, "Starling", white, true), g.put(14, 1, u("‹"), grey);
+        g.put(16, 1, program >= 0 ? String(program + 1).paddedLeft('0', 2) : String("--"), grey);
+        g.put(19, 1, name, white, true), g.put(20 + nameCells, 1, u("›"), grey);
+        g.put(31, 1, "save", grey);
+        for (int s = 0; s < 2; ++s) g.put(38 + 2 * s, 1, s ? "B" : "A", p.abSlot() == s ? page : grey, p.abSlot() == s, p.abSlot() == s ? white : Colour());
+        g.put(46, 1, "randomize", grey);
         g.put(64, 1, "oversample", grey);
         const char* q[] { "off", "2x", "4x", "8x" };
         for (int i = 0; i < 4; ++i)
@@ -424,7 +425,7 @@ struct Cloud : Group
     std::array<int, 4> carets { -1, -1, -1, -1 };
     bool scrubbing = false;
     double scrubbed = 0;
-    explicit Cloud(SiltProcessor& proc) : Group(proc, "cloud", cells(3, 5, 100, 12)),
+    explicit Cloud(StarlingProcessor& proc) : Group(proc, "cloud", cells(3, 5, 100, 12)),
         freeze(attach("freeze")), position(attach("position")), freezeKey(toggle("freeze", "freeze", 92, 11, freeze, u(" · shift holds")))
     {
         setTitle("cloud"), setInterceptsMouseClicks(true, true);
@@ -475,7 +476,7 @@ struct Cloud : Group
         const int at = f.at.load();
         for (int x = 0; x < ww; x += 3)
         {
-            const int bin = (at - 1 - py((ww - 1 - x) * 1.0 / ww * silt::Feed::bins) + silt::Feed::bins * 2) % silt::Feed::bins;
+            const int bin = (at - 1 - py((ww - 1 - x) * 1.0 / ww * starling::Feed::bins) + starling::Feed::bins * 2) % starling::Feed::bins;
             const double extent = jlimit(0.0, 1.0, (double) f.wave[(size_t) bin].load() * 3) * hh * .5;
             for (int y = 0; y < hh; y += 3)
                 if (std::abs(y - mid) < extent && (x * 71 + y * 37) % 11 < 8)
@@ -486,9 +487,9 @@ struct Cloud : Group
         const auto count = f.events.load(std::memory_order_acquire);
         const auto head = f.captureHead.load();
         std::array<uint8_t, ww * hh> shades {}; // a newer, brighter grain owns a shared dot
-        for (auto i = jmax((juce::int64) 0, count - (juce::int64) silt::Feed::historySize); i < count; ++i)
+        for (auto i = jmax((juce::int64) 0, count - (juce::int64) starling::Feed::historySize); i < count; ++i)
         {
-            const auto& e = f.history[(size_t) i % silt::Feed::historySize];
+            const auto& e = f.history[(size_t) i % starling::Feed::historySize];
             const auto sequence = e.sequence.load(std::memory_order_acquire);
             if (sequence & 1u) continue;
             const auto frame = e.frame.load(std::memory_order_relaxed), eventHead = e.captureHead.load(std::memory_order_relaxed);
@@ -576,7 +577,7 @@ struct Field : TextEditor
 // reset, typed value and wheel burst (ending 300 ms after its last event) is one host gesture.
 struct Dial : Component, Timer
 {
-    SiltProcessor& p;
+    StarlingProcessor& p;
     RangedAudioParameter& q;
     ParameterAttachment attachment;
     const bool fader;
@@ -586,7 +587,7 @@ struct Dial : Component, Timer
     double value = 0; // unsnapped through a drag or wheel burst
     bool dragging = false, reset = false;
     Point<float> last;
-    Dial(SiltProcessor& proc, const char* id, bool horizontal)
+    Dial(StarlingProcessor& proc, const char* id, bool horizontal)
         : p(proc), q(*proc.apvts.getParameter(id)), attachment(q, [](float) {}), fader(horizontal)
     {
         setComponentID(id), setTitle(q.name), setRepaintsOnMouseActivity(false), setWantsKeyboardFocus(true);
@@ -793,7 +794,7 @@ struct Controls : Group
     bool fader;
     std::function<void(Grid&)> extra;
     OwnedArray<Dial> dials;
-    Controls(SiltProcessor& proc, const char* name, std::initializer_list<DialSpec> ds, std::initializer_list<ListSpec> ls = {}, bool horizontal = false)
+    Controls(StarlingProcessor& proc, const char* name, std::initializer_list<DialSpec> ds, std::initializer_list<ListSpec> ls = {}, bool horizontal = false)
         : Group(proc, name), specs(ds), lists(ls), fader(horizontal)
     {
         for (const auto& d : specs)
@@ -872,13 +873,13 @@ void title(Grid& g, int x, int y, const char* name, int end, const char* mark)
 }
 struct Editor : AudioProcessorEditor, Timer
 {
-    SiltProcessor& proc;
+    StarlingProcessor& proc;
     Component layer;
     Header header;
     Cloud cloud;
     Controls tier1, tier2;
     std::unique_ptr<Grid> next { new Grid }, shown { new Grid };
-    std::array<float, silt::numParams> drawnParams;
+    std::array<float, starling::numParams> drawnParams;
     std::tuple<juce::int64, juce::int64, juce::int64, int, float, bool> drawnCloud {};
     std::array<int, 3> drawnMeters { -1, -1, -1 };
     int drawnNote = -1, drawnSlot = -1;
@@ -889,7 +890,7 @@ struct Editor : AudioProcessorEditor, Timer
     Image image;
     double pixelCell = designCell;
     Font fonts[2] { mono(1, false), mono(1, true) };
-    explicit Editor(SiltProcessor& p) : AudioProcessorEditor(p), proc(p), header(p),
+    explicit Editor(StarlingProcessor& p) : AudioProcessorEditor(p), proc(p), header(p),
         cloud(p),
         tier1(p, "tier1", { { "size", "size", 20, 20 }, { "density", "density", 31, 20, false, [this] { return tier1.value("trigger") > .5f ? String("idle while trigger = ") + (tier1.value("trigger") > 1.5f ? "sidechain" : "transient") : String(); } },
                               { "position", "position", 20, 27 }, { "scan", "scan", 31, 27, true }, { "scatter", "scatter", 42, 27 },
@@ -973,8 +974,8 @@ struct Editor : AudioProcessorEditor, Timer
         pitch.whole = [this] { return tier2.value("pitchSnap") < .5f; }; // semi
         dial("size")->step = [this](double n, int d) {
             if (tier1.value("sizeSync") > .5f) return n + d * .01;
-            const int k = jlimit(0, silt::numNotes - 1, roundToInt(std::pow(n, 1.6) * (silt::numNotes - 1)) + d); // Silt.cpp's syncIndex
-            return std::pow((double) k / (silt::numNotes - 1), 1 / 1.6); };
+            const int k = jlimit(0, starling::numNotes - 1, roundToInt(std::pow(n, 1.6) * (starling::numNotes - 1)) + d); // Starling.cpp's syncIndex
+            return std::pow((double) k / (starling::numNotes - 1), 1 / 1.6); };
         // Saved sizes count 0.1.0's 1024-px-wide window, so old sessions reopen at the same zoom.
         const int stored = proc.editorWidth;
         setResizable(true, false), setResizeLimits(W / 2, H / 2, W * 2, H * 2); getConstrainer()->setFixedAspectRatio((double) W / H);
@@ -1297,4 +1298,4 @@ struct Editor : AudioProcessorEditor, Timer
     }
 };
 } // namespace
-AudioProcessorEditor* SiltProcessor::createEditor() { return new Editor(*this); }
+AudioProcessorEditor* StarlingProcessor::createEditor() { return new Editor(*this); }

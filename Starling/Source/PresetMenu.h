@@ -1,5 +1,5 @@
 #pragma once
-// The preset list under the preset's name, the same in gulp, silt, snap and crumb (and on the site, js/preset-menu.js):
+// The preset list under the preset's name, the same in gulp, Starling, snap and crumb (and on the site, js/preset-menu.js):
 // every preset once, in short groups that flow into columns, the current one inverted as A / B is. A click (or return)
 // loads and closes; esc, the name again or a click outside closes; the arrow keys walk it; the wheel scrolls it when it is
 // longer than the window. It stands on the editor's cells: `cw` x `ch` design pixels each, Geist Mono at cw / 0.6.

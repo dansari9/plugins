@@ -1,5 +1,5 @@
-#include "Silt.h"
-#include "SiltReverb.h"
+#include "Starling.h"
+#include "StarlingReverb.h"
 #include <juce_dsp/juce_dsp.h>
 #include <sstream>
 
@@ -8,7 +8,7 @@ using namespace juce;
 namespace
 {
 // FROZEN: the 0.1.0 contract (state v1, version hint 1), then 0.2's appended IDs (version hint 2). Only append.
-// SILT_REVERB: reverbOn/reverb remain inert if the removable reverb is deleted.
+// STARLING_REVERB: reverbOn/reverb remain inert if the removable reverb is deleted.
 const char* const ids[] { "mix", "output", "size", "sizeSync", "density", "position", "scatter", "pitch",
     "pitchMode", "trigger", "reverbOn", "reverb", "oversample", "freeze", "motion", "texture", "bloom", "chaos",
     "scan", "lock", "heads", "harmony", "shape", "tilt", "reverse", "detune", "scale", "drop", "repeat", "band",
@@ -17,7 +17,7 @@ enum { Mix, Output, Size, SizeSync, Density, Position, Scatter, Pitch, PitchMode
        Oversample, Freeze, Motion, Texture, Bloom, Chaos,
        Scan, Lock, Heads, Harmony, Shape, Tilt, Reverse, Detune, Scale, Drop, Repeat, Band, Centre, Spectra, Space,
        Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap };
-static_assert(std::size(ids) == silt::numParams);
+static_assert(std::size(ids) == starling::numParams);
 constexpr double pi = MathConstants<double>::pi;
 struct Travel
 {
@@ -28,13 +28,13 @@ struct Travel
 };
 constexpr Travel sizeTravel { 0.5, 4000, 0.762, true };
 int pick(double travel, int count) { return jlimit(0, count - 1, roundToInt(travel * (count - 1))); }
-int hint(int i) { return i < silt::numParamsV1 ? 1 : i < silt::numParamsV2 ? 2 : 3; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's
+int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : 3; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's
 bool whole(double st) { return std::abs(st - std::round(st)) < .005; } // a pitch on a semitone
-int syncIndex(double n) { return pick(std::pow(n, 1.6), silt::numNotes); }
+int syncIndex(double n) { return pick(std::pow(n, 1.6), starling::numNotes); }
 float overlapOf(float density) { return 1 + 15 * (density - 1) / 63; }
 double densityFromOverlap(double overlap) { return 1 + (overlap - 1) * 63 / 15; }
 String msText(double ms) { return ms >= 1000 ? String(ms / 1000, 1) + " s" : String(ms, ms < 10 ? 2 : ms < 100 ? 1 : 0) + " ms"; }
-AudioProcessorValueTreeState::ParameterLayout layout(const SiltProcessor& self)
+AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& self)
 {
     using Text = std::function<String(float)>;
     // Every text carries its own unit, so no host label: VST3 hosts append it ("1/16 ms", "12/beat /s").
@@ -51,7 +51,7 @@ AudioProcessorValueTreeState::ParameterLayout layout(const SiltProcessor& self)
     auto toggle = [](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], 1 }, name, def); };
     const auto percent = [](float v) { return String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1) + "%"; };
     const auto bipolar = [](float v) { return (v > 0 ? "+" : "") + String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1); };
-    const auto sizeText = [&self](float v) { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f ? String(silt::noteNames[syncIndex(sizeTravel.to(v))]) : msText(v); };
+    const auto sizeText = [&self](float v) { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f ? String(starling::noteNames[syncIndex(sizeTravel.to(v))]) : msText(v); };
     const auto sync = [&self] { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f; };
     const auto perQuarter = [&self] { return jmax(1, roundToInt(self.apvts.getRawParameterValue("density")->load() / 2)); };
     return { num(Mix,"Mix",0,100,100,.1f,{},percent),
@@ -114,7 +114,7 @@ std::optional<double> number(const String& t) // the whole text is one finite nu
 // nothing, so it never sets a value. Case and spaces are free, "−" and a decimal comma (with no point) are read, and a
 // bare number is the shown unit. Results clamp to the range.
 } // namespace
-std::optional<float> SiltProcessor::parse(const String& id, const String& typed) const
+std::optional<float> StarlingProcessor::parse(const String& id, const String& typed) const
 {
     auto* q = dynamic_cast<AudioParameterFloat*>(apvts.getParameter(id)); // continuous parameters only
     if (q == nullptr) return std::nullopt;
@@ -169,9 +169,9 @@ std::optional<float> SiltProcessor::parse(const String& id, const String& typed)
             else if (const double w = whole ? *whole : ms ? *ms / 4 / beat : 0; w > 0)
             {
                 int k = 0;
-                for (int j = 1; j < silt::numNotes; ++j)
-                    if (std::abs(std::log(w * silt::noteDen[j] / silt::noteNum[j])) < std::abs(std::log(w * silt::noteDen[k] / silt::noteNum[k]))) k = j;
-                out = sizeTravel.from(std::pow((double) k / (silt::numNotes - 1), 1 / 1.6));
+                for (int j = 1; j < starling::numNotes; ++j)
+                    if (std::abs(std::log(w * starling::noteDen[j] / starling::noteNum[j])) < std::abs(std::log(w * starling::noteDen[k] / starling::noteNum[k]))) k = j;
+                out = sizeTravel.from(std::pow((double) k / (starling::numNotes - 1), 1 / 1.6));
             }
             break;
         }
@@ -215,7 +215,7 @@ struct Capture
     float peak = 0;        // the editor's waveform: the peak of the slice being written
     int count = 0, slice = 1, startup = 240;
     double history = 384000;
-    std::array<std::atomic<float>, silt::Feed::bins>* wave = nullptr;
+    std::array<std::atomic<float>, starling::Feed::bins>* wave = nullptr;
     bool quiet = false; // no audio flowing: the telemetry holds still
     std::atomic<int>* at = nullptr;
 
@@ -225,7 +225,7 @@ struct Capture
             for (auto& c : data[k]) c.assign(size >> k, 0.0f);
         for (int k = 0; k < levels; ++k) mask[k] = (size >> k) - 1;
         slice = jmax(1, sliceLength), history = frames;
-        startup = jmax(1, roundToInt(frames / silt::maxBackSeconds * .005));
+        startup = jmax(1, roundToInt(frames / starling::maxBackSeconds * .005));
     }
     void reset()
     {
@@ -260,7 +260,7 @@ struct Capture
             if (!quiet) // silence pauses the editor's waveform, as it pauses the cloud
             {
                 const int k = at->load(std::memory_order_relaxed);
-                (*wave)[(size_t) k].store(peak, std::memory_order_relaxed), at->store((k + 1) % silt::Feed::bins, std::memory_order_relaxed);
+                (*wave)[(size_t) k].store(peak, std::memory_order_relaxed), at->store((k + 1) % starling::Feed::bins, std::memory_order_relaxed);
             }
             peak = 0, count = 0;
         }
@@ -405,9 +405,9 @@ struct Azimuth
 };
 } // namespace
 
-const char* const silt::noteNames[] = { "1/64", "1/32T", "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T", "1/2", "1/2D", "1 bar", "2 bars" };
+const char* const starling::noteNames[] = { "1/64", "1/32T", "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T", "1/2", "1/2D", "1 bar", "2 bars" };
 
-double silt::window(int shape, double x, double skew)
+double starling::window(int shape, double x, double skew)
 {
     const double k = 0.02 + 0.96 * skew, p = x < k ? 1 - x / k : (x - k) / (1 - k);
     switch (shape)
@@ -421,18 +421,18 @@ double silt::window(int shape, double x, double skew)
 // ================================ The engine ================================
 // Read parameters once per host block. Events, capture, active voices and feedback advance sample by sample;
 // the fixed 32-sample feedback delay is independent of host block size. All storage is prepared ahead of time.
-struct SiltProcessor::Engine
+struct StarlingProcessor::Engine
 {
     static constexpr int K = 32;
-    std::array<std::atomic<float>*, silt::numParams> raw {};
-    float v[silt::numParams] {}; // this block's parameters
+    std::array<std::atomic<float>*, starling::numParams> raw {};
+    float v[starling::numParams] {}; // this block's parameters
     double fs = 48000;
     Capture capture;            // main input history; sidechain only triggers
     // Locked clocks steal: the oldest grain moves to one of 16 tail voices and releases over 2 ms, so the new one is on time.
     static constexpr int tail = 16;
-    std::array<Grain, silt::maxGrains + tail> grains {};
+    std::array<Grain, starling::maxGrains + tail> grains {};
     int voiceCount = 0, stolen = 0;
-    std::array<float, 1025> env[silt::numWindows] {}, taps {}; // immutable windows; sin^2 pitch taps
+    std::array<float, 1025> env[starling::numWindows] {}, taps {}; // immutable windows; sin^2 pitch taps
     Onset onsets[2];
     float fastRelease = 0, slowAttack = 0, slowRelease = 0, freezeStep = 0, ccGlide = 0;
     int holdoff = 0;
@@ -476,21 +476,21 @@ struct SiltProcessor::Engine
     OnePole tone[2][2];          // the one-knob filter: two one-poles per channel, low-pass (< 0) or high-pass (> 0)
     float toneCoef = 0, toneMix = 0;
     int toneMode = 0;
-    SiltReverb reverb; // SILT_REVERB
+    StarlingReverb reverb; // STARLING_REVERB
 
-    void prepare(double sr, silt::Feed& feed)
+    void prepare(double sr, starling::Feed& feed)
     {
         fs = sr > 0 && sr < 1.0e7 ? sr : 48000.0;
-        const auto size = (size_t) nextPowerOfTwo((int) ((silt::maxBackSeconds + 2.5) * fs));
+        const auto size = (size_t) nextPowerOfTwo((int) ((starling::maxBackSeconds + 2.5) * fs));
         capture.wave = &feed.wave, capture.at = &feed.at;
-        capture.prepare(size, (int) (silt::maxBackSeconds * fs / silt::Feed::bins), silt::maxBackSeconds * fs);
+        capture.prepare(size, (int) (starling::maxBackSeconds * fs / starling::Feed::bins), starling::maxBackSeconds * fs);
         for (int k = 0; k < 4; ++k) diffusion[k].assign((size_t) (fs * (k < 2 ? 0.0047 : 0.0071)) + 1, 0.0f);
         for (size_t q = 0; q < oversamplers.size(); ++q)
         {
             oversamplers[q] = std::make_unique<dsp::Oversampling<float>>(2, q, dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
             oversamplers[q]->initProcessing(K);
         }
-        reverb.prepare(fs); // SILT_REVERB
+        reverb.prepare(fs); // STARLING_REVERB
         fastRelease = (float) std::exp(-1 / (0.015 * fs)), slowAttack = (float) (1 - std::exp(-1 / (0.03 * fs)));
         slowRelease = (float) (1 - std::exp(-1 / (0.3 * fs))), holdoff = (int) (0.05 * fs);
         freezeStep = (float) (1 / (0.02 * fs)), ccGlide = (float) (1 - std::exp(-1 / (0.03 * fs)));
@@ -503,10 +503,10 @@ struct SiltProcessor::Engine
         for (size_t j = 0; j < taps.size(); ++j)
         {
             taps[j] = (float) std::pow(std::sin(pi * (double) j / 1024), 2);
-            for (int shape = 0; shape < silt::numWindows; ++shape) env[shape][j] = (float) silt::window(shape, (double) j / 1024, 0.5);
+            for (int shape = 0; shape < starling::numWindows; ++shape) env[shape][j] = (float) starling::window(shape, (double) j / 1024, 0.5);
         }
     }
-    void reset(silt::Feed& feed)
+    void reset(starling::Feed& feed)
     {
         capture.reset();
         voiceCount = 0, grains = {}, onsets[0] = onsets[1] = {}, phase = 0, lastTick = -1, wasPlaying = false, stream = 1, scanned = 0, lastStart = 0, seed = 0x5117u;
@@ -588,7 +588,7 @@ struct SiltProcessor::Engine
     bool holding() const { return v[Freeze] > 0.5f && capture.head >= (int64) (4 * fs); }
     double separation() const { return v[Scatter] / 25 + 4 * macro(Chaos) + macro(Motion); }
     bool pitched() const { return std::abs(v[Pitch]) > .005f || heldCount > 0 || v[Freeze] > .5f || (v[Heads] > .5f && v[Harmony] > .5f); }
-    double note(int k, double bpm) const { return 240.0 * silt::noteNum[k] / silt::noteDen[k] / bpm * fs; }
+    double note(int k, double bpm) const { return 240.0 * starling::noteNum[k] / starling::noteDen[k] / bpm * fs; }
     double grainSize(double bpm) const { return v[SizeSync] < .5f ? note(syncIndex(sizeTravel.to(v[Size])), bpm) : v[Size] * fs / 1000; }
     // Tone lock: one grain per period of the last held note, else of c3 transposed by pitch; 20 Hz - 2 kHz.
     double toneGap() const { return fs / jlimit(20.0, 2000.0, 261.6255653 * std::exp2((heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : v[Pitch]) / 12.0)); }
@@ -613,9 +613,9 @@ struct SiltProcessor::Engine
         for (int k = 0; harmony == 5 && k < lanes && slotNote[(size_t) (side % heads)] < 0; ++k) side = stream = (stream + 1) % lanes;
         const int head = side % heads, heldNote = harmony == 5 ? slotNote[(size_t) head] : -1;
         if (v[Drop] > 0 && random() < v[Drop] / 100) return; // a silent beat: the clock keeps its time
-        if (voiceCount - stolen == silt::maxGrains) // all voices busy: free lock skips (0.1.0); locked clocks steal the oldest
+        if (voiceCount - stolen == starling::maxGrains) // all voices busy: free lock skips (0.1.0); locked clocks steal the oldest
         {
-            if (v[Lock] < .5f || voiceCount == silt::maxGrains + tail) return;
+            if (v[Lock] < .5f || voiceCount == starling::maxGrains + tail) return;
             Grain* oldest = nullptr;
             for (int k = 0; k < voiceCount; ++k)
                 if (auto& o = grains[(size_t) k]; o.fade == 0 && (oldest == nullptr || nextGrain - o.tag > nextGrain - oldest->tag)) oldest = &o;
@@ -628,7 +628,7 @@ struct SiltProcessor::Engine
         double size = grainSize(bpm);
         size *= (1 + (2 * random() - 1) * 0.65 * macro(Texture)) * (side == 1 ? 1 + 0.04 * stereo : 1.0);
         if (v[Lock] > 1.5f) size = jmin(size, 120 * gap); // tone: the window shrinks to fit the voices
-        size = jlimit(0.0005 * fs, v[SizeSync] > .5f ? 4 * fs : jmax(4 * fs, note(silt::numNotes - 1, bpm)), size);
+        size = jlimit(0.0005 * fs, v[SizeSync] > .5f ? 4 * fs : jmax(4 * fs, note(starling::numNotes - 1, bpm)), size);
         // Randomisation precedes chromatic snapping, then detune spreads and scale snaps. Zero spread preserves fractional pitch.
         double st = v[Pitch] + (2 * random() - 1) * 24 * macro(Chaos);
         if (macro(Chaos) > 0) st = std::round(st);
@@ -649,7 +649,7 @@ struct SiltProcessor::Engine
         early = jmin(early, dur - 1); // a burst spaced over the plain size never back-dates past a shorter grain's end
         // How far back it starts: position (+ the scan) + spray, kept inside what the buffer holds for the whole grain
         // (live, the head moves on while it plays; frozen, it stands still). a: room needed ahead, b: behind.
-        const double maxBack = silt::maxBackSeconds * fs;
+        const double maxBack = starling::maxBackSeconds * fs;
         double back = position(bpm);
         const double spray = (v[Scatter] * 20 + 600 * macro(Chaos)) * fs / 1000;
         double u = random();
@@ -769,7 +769,7 @@ struct SiltProcessor::Engine
         }
     }
 
-    void trace(Grain& g, silt::Feed& feed, int64 frame, int64 head)
+    void trace(Grain& g, starling::Feed& feed, int64 frame, int64 head)
     {
         if (g.left == g.length) // its first sample
         {
@@ -782,7 +782,7 @@ struct SiltProcessor::Engine
             if (quietTelemetry)
                 return;
             const auto serial = feed.events.load(std::memory_order_relaxed);
-            auto& e = feed.history[(size_t) serial % silt::Feed::historySize];
+            auto& e = feed.history[(size_t) serial % starling::Feed::historySize];
             // A seqlock per slot prevents a GUI frame combining data from two ring generations.
             e.sequence.fetch_add(1, std::memory_order_acq_rel);
             e.grain.store(g.tag, std::memory_order_relaxed);
@@ -798,7 +798,7 @@ struct SiltProcessor::Engine
     // No event or voice completion lies inside this span. Read each voice in time order, then accumulate
     // contiguous samples in the original voice order. Reads stay at least `margin` behind the write head.
     // Rows 0-1 are the panned sum, 2-8 the binaural buses (filled while any grain is routed to them).
-    void cloud(int length, bool frozen, silt::Feed& feed, float out[9][Capture::batch], float* weights)
+    void cloud(int length, bool frozen, starling::Feed& feed, float out[9][Capture::batch], float* weights)
     {
         for (int c = 0; c < (spatial > 0 ? 9 : 2); ++c) std::fill_n(out[c], length, 0.0f);
         std::fill_n(weights, length, 0.0f);
@@ -852,7 +852,7 @@ struct SiltProcessor::Engine
         }
     }
 
-    void process(SiltProcessor& p, AudioBuffer<float>& buffer, MidiBuffer& midiBuffer)
+    void process(StarlingProcessor& p, AudioBuffer<float>& buffer, MidiBuffer& midiBuffer)
     {
         read();
         auto& feed = p.feed;
@@ -902,8 +902,8 @@ struct SiltProcessor::Engine
         const int lock = roundToInt(v[Lock]);
         gap = lock == 0 ? period(bpm) : lock == 1 ? grainSize(bpm) / overlapOf(v[Density]) : toneGap();
         verb.setTargetValue(v[ReverbOn] > .5f ? v[ReverbAmount] / 100 : 0.0f);
-        const double scanRange = jmax(1.0, silt::maxBackSeconds * fs - v[Position] * fs / 1000);
-        const double anchor = position(bpm), ride = 0.02 * fs, wrap = silt::maxBackSeconds * fs - 2 * ride;
+        const double scanRange = jmax(1.0, starling::maxBackSeconds * fs - v[Position] * fs / 1000);
+        const double anchor = position(bpm), ride = 0.02 * fs, wrap = starling::maxBackSeconds * fs - 2 * ride;
         // The one-knob filter on the cloud (and so its feedback): 0 bypasses; -100 low-passes to 80 Hz, +100 high-passes to 8 kHz.
         const int filterMode = v[Filter] < 0 ? -1 : v[Filter] > 0 ? 1 : 0;
         const float toneTarget = coefficient(filterMode < 0 ? 20000 * std::pow(0.004, -v[Filter] / 100.0) : 20 * std::pow(400.0, v[Filter] / 100.0), fs);
@@ -1100,7 +1100,7 @@ struct SiltProcessor::Engine
                     y[c] = frames[c][i];
                 }
                 qualityFade = jmax(0, qualityFade - 1);
-                // SILT_REVERB: removable grain-output reverb; keep its frozen parameters inert if removed.
+                // STARLING_REVERB: removable grain-output reverb; keep its frozen parameters inert if removed.
                 float rl = y[0], rr = y[1];
                 reverb.process(rl, rr, (0.45f + 0.5f * bloomFrames[i]));
                 const float vm = verb.getNextValue();
@@ -1129,15 +1129,15 @@ struct SiltProcessor::Engine
         if (++diffusionAt[k] == d.size()) diffusionAt[k] = 0;
         return delayed - 0.5f * w;
     }
-    void publish(silt::Feed& feed, double bpm)
+    void publish(starling::Feed& feed, double bpm)
     {
         size_t k = 0;
         for (int i = 0; i < voiceCount; ++i)
-            if (const auto& g = grains[(size_t) i]; g.left > 0 && g.wait == 0 && k < (size_t) silt::Feed::dots)
+            if (const auto& g = grains[(size_t) i]; g.left > 0 && g.wait == 0 && k < (size_t) starling::Feed::dots)
             {
                 feed.env[k++].store(jmax(0.001f, envelope(g)), std::memory_order_relaxed);
             }
-        for (; k < (size_t) silt::Feed::dots; ++k) feed.env[k].store(0, std::memory_order_relaxed);
+        for (; k < (size_t) starling::Feed::dots; ++k) feed.env[k].store(0, std::memory_order_relaxed);
         for (size_t i = 0; i < 3; ++i) feed.meter[i].store(meters[i], std::memory_order_relaxed);
         if (quietTelemetry) // the cloud's clock and positions hold while no audio flows
             return;
@@ -1150,25 +1150,25 @@ struct SiltProcessor::Engine
     }
 };
 
-SiltProcessor::SiltProcessor(File directory)
+StarlingProcessor::StarlingProcessor(File directory)
     : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
                          .withInput("Sidechain", AudioChannelSet::stereo(), false).withOutput("Output", AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "SILT", layout(*this)), presetDirectory(directory), engine(std::make_unique<Engine>())
 {
-    for (int i = 0; i < silt::numParams; ++i) engine->raw[(size_t) i] = apvts.getRawParameterValue(ids[i]);
+    for (int i = 0; i < starling::numParams; ++i) engine->raw[(size_t) i] = apvts.getRawParameterValue(ids[i]);
 }
-SiltProcessor::~SiltProcessor() = default;
-void SiltProcessor::prepareToPlay(double sr, int)
+StarlingProcessor::~StarlingProcessor() = default;
+void StarlingProcessor::prepareToPlay(double sr, int)
 {
     engine->prepare(sr, feed), resetPending = true;
 }
-bool SiltProcessor::isBusesLayoutSupported(const BusesLayout& l) const
+bool StarlingProcessor::isBusesLayoutSupported(const BusesLayout& l) const
 {
     const int in = l.getMainInputChannels(), out = l.getMainOutputChannels();
     const int side = l.inputBuses.size() > 1 ? l.inputBuses[1].size() : 0;
     return (in == 1 || in == 2) && (out == 1 || out == 2) && out >= in && side <= 2;
 }
-void SiltProcessor::processBlock(AudioBuffer<float>& b, MidiBuffer& m)
+void StarlingProcessor::processBlock(AudioBuffer<float>& b, MidiBuffer& m)
 {
     ScopedNoDenormals noDenormals;
     if (resetPending.exchange(false)) engine->reset(feed);
@@ -1176,7 +1176,7 @@ void SiltProcessor::processBlock(AudioBuffer<float>& b, MidiBuffer& m)
 }
 
 // ================================ State, presets, A/B ================================
-void SiltProcessor::getStateInformation(MemoryBlock& dest)
+void StarlingProcessor::getStateInformation(MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty("stateVersion", stateVersion, nullptr);
@@ -1203,12 +1203,12 @@ void SiltProcessor::getStateInformation(MemoryBlock& dest)
         copyXmlToBinary(*xml, dest);
 }
 
-void SiltProcessor::applyParams(const XmlElement& state, bool gestures)
+void StarlingProcessor::applyParams(const XmlElement& state, bool gestures)
 {
     // Migration hook: v1, v2 and future versions load known IDs; missing/nonfinite values use the defaults, so a v1
     // document plays 0.1.0's sound. Add explicit migrations here before bumping stateVersion.
-    float normalised[silt::numParams];
-    for (int i = 0; i < silt::numParams; ++i)
+    float normalised[starling::numParams];
+    for (int i = 0; i < starling::numParams; ++i)
     {
         auto* p = apvts.getParameter(ids[i]);
         const auto* e = state.getChildByAttribute("id", ids[i]);
@@ -1222,7 +1222,7 @@ void SiltProcessor::applyParams(const XmlElement& state, bool gestures)
 }
 
 // Malformed documents leave state untouched. Future versions load known IDs and ignore new ones.
-void SiltProcessor::setStateInformation(const void* data, int size)
+void StarlingProcessor::setStateInformation(const void* data, int size)
 {
     const auto tree = getXmlFromBinary(data, size);
     if (tree == nullptr || !tree->hasTagName("SILT"))
@@ -1233,23 +1233,23 @@ void SiltProcessor::setStateInformation(const void* data, int size)
     {
         const auto t = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
         slots[k].clear(), slotName[k] = tree->getStringAttribute(k == 0 ? "slotNameA" : "slotNameB");
-        slotPreset[k] = (int) jlimit(-1.0, silt::numPresets - 1.0, number(t[0]).value_or(-1));
-        for (int i = 1; i < t.size() && i <= silt::numParams; ++i)
+        slotPreset[k] = (int) jlimit(-1.0, starling::numPresets - 1.0, number(t[0]).value_or(-1));
+        for (int i = 1; i < t.size() && i <= starling::numParams; ++i)
             if (const auto v = number(t[i]); v && *v >= 0 && *v <= 1) slots[k].push_back((float) *v);
-        if (slots[k].size() == silt::numParamsV1) // a v1 slot: the 0.2 parameters at their defaults
-            for (int i = silt::numParamsV1; i < silt::numParamsV2; ++i) slots[k].push_back(apvts.getParameter(ids[i])->getDefaultValue());
-        if (slots[k].size() == silt::numParamsV2) // before 0.4.2: pitch snap as applyParams decides it
+        if (slots[k].size() == starling::numParamsV1) // a v1 slot: the 0.2 parameters at their defaults
+            for (int i = starling::numParamsV1; i < starling::numParamsV2; ++i) slots[k].push_back(apvts.getParameter(ids[i])->getDefaultValue());
+        if (slots[k].size() == starling::numParamsV2) // before 0.4.2: pitch snap as applyParams decides it
             slots[k].push_back(whole(apvts.getParameter(ids[Pitch])->convertFrom0to1(slots[k][Pitch])) ? 0.0f : 1.0f);
-        if (slots[k].size() != silt::numParams) slots[k].clear();
+        if (slots[k].size() != starling::numParams) slots[k].clear();
     }
     ab = number(tree->getStringAttribute("ab")).value_or(0) > 0.5 ? 1 : 0;
     editorWidth = (int) jlimit(0.0, 4096.0, number(tree->getStringAttribute("editorWidth")).value_or(0));
-    preset = (int) jlimit(-1.0, silt::numPresets - 1.0, number(tree->getStringAttribute("preset")).value_or(-1)), userName = tree->getStringAttribute("presetName");
+    preset = (int) jlimit(-1.0, starling::numPresets - 1.0, number(tree->getStringAttribute("preset")).value_or(-1)), userName = tree->getStringAttribute("presetName");
 }
 
 // Values in frozen ID order. Preset 4 (tide) equals the parameter defaults.
 // All factory voicing is expressed by the parameters; no hidden preset values. 0.1.0's ten keep the 0.2 defaults.
-const silt::Preset silt::presets[] {
+const starling::Preset starling::presets[] {
     {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
     {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
     {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
@@ -1275,7 +1275,7 @@ const silt::Preset silt::presets[] {
     {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0.3f,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
 };
 
-const std::vector<silt::PresetGroup>& silt::presetGroups()
+const std::vector<starling::PresetGroup>& starling::presetGroups()
 {
     static const std::vector<PresetGroup> groups {
         { "texture", { 0, 1, 8, 10 } },
@@ -1287,33 +1287,33 @@ const std::vector<silt::PresetGroup>& silt::presetGroups()
     return groups;
 }
 
-void SiltProcessor::setAll(const float* normalised)
+void StarlingProcessor::setAll(const float* normalised)
 {
-    for (int k = 0; k < silt::numParams; ++k)
+    for (int k = 0; k < starling::numParams; ++k)
         if (auto* p = apvts.getParameter(ids[k]); std::abs(p->getValue() - normalised[k]) > 1e-7f)
             p->beginChangeGesture(), p->setValueNotifyingHost(normalised[k]), p->endChangeGesture();
 }
 
-void SiltProcessor::setIdentity(int index, const String& name)
+void StarlingProcessor::setIdentity(int index, const String& name)
 {
     const ScopedLock sl(lock);
     preset = index, userName = name;
 }
 
-void SiltProcessor::setCurrentProgram(int index)
+void StarlingProcessor::setCurrentProgram(int index)
 {
-    if (!isPositiveAndBelow(index, silt::numPresets))
+    if (!isPositiveAndBelow(index, starling::numPresets))
         return;
-    float v[silt::numParams];
-    for (int k = 0; k < silt::numParams; ++k)
-        v[k] = apvts.getParameter(ids[k])->convertTo0to1(silt::presets[index].v[k]);
+    float v[starling::numParams];
+    for (int k = 0; k < starling::numParams; ++k)
+        v[k] = apvts.getParameter(ids[k])->convertTo0to1(starling::presets[index].v[k]);
     setAll(v), setIdentity(index, {});
     updateHostDisplay(ChangeDetails().withProgramChanged(true));
 }
 
-const String SiltProcessor::getProgramName(int index) { return isPositiveAndBelow(index, silt::numPresets) ? String::fromUTF8(silt::presets[index].name) : String(); }
+const String StarlingProcessor::getProgramName(int index) { return isPositiveAndBelow(index, starling::numPresets) ? String::fromUTF8(starling::presets[index].name) : String(); }
 
-File SiltProcessor::presetFolder() const
+File StarlingProcessor::presetFolder() const
 {
     if (presetDirectory != File()) return presetDirectory;
    #if JUCE_MAC // where macOS keeps audio plug-in presets
@@ -1323,34 +1323,34 @@ File SiltProcessor::presetFolder() const
    #endif
 }
 
-String SiltProcessor::presetName() const
+String StarlingProcessor::presetName() const
 {
     const ScopedLock sl(lock);
-    return preset >= 0 ? String::fromUTF8(silt::presets[preset].name) : userName.isEmpty() ? String("custom") : userName;
+    return preset >= 0 ? String::fromUTF8(starling::presets[preset].name) : userName.isEmpty() ? String("custom") : userName;
 }
 
-void SiltProcessor::stepPreset(int delta)
+void StarlingProcessor::stepPreset(int delta)
 {
     auto files = presetFolder().findChildFiles(File::findFiles, false, "*.xml");
     files.sort();
     const auto current = presetName();
-    const int count = silt::numPresets + files.size();
+    const int count = starling::numPresets + files.size();
     int at = preset;
     for (int k = 0; k < files.size() && at < 0; ++k)
-        at = files[k].getFileNameWithoutExtension() == current ? silt::numPresets + k : at;
+        at = files[k].getFileNameWithoutExtension() == current ? starling::numPresets + k : at;
     at = (jmax(0, at) + delta + count) % count; // a custom or random sound steps from the first preset
-    if (at < silt::numPresets)
+    if (at < starling::numPresets)
         return setCurrentProgram(at);
-    loadUserPreset(files[at - silt::numPresets]);
+    loadUserPreset(files[at - starling::numPresets]);
 }
 
-void SiltProcessor::loadUserPreset(const File& file)
+void StarlingProcessor::loadUserPreset(const File& file)
 {
     if (const auto xml = parseXML(file); xml != nullptr && xml->hasTagName("SILT"))
         applyParams(*xml, true), setIdentity(-1, file.getFileNameWithoutExtension());
 }
 
-File SiltProcessor::saveUserPreset()
+File StarlingProcessor::saveUserPreset()
 {
     const auto folder = presetFolder();
     folder.createDirectory();
@@ -1366,7 +1366,7 @@ File SiltProcessor::saveUserPreset()
     return file;
 }
 
-void SiltProcessor::selectAb(int slot, bool copy)
+void StarlingProcessor::selectAb(int slot, bool copy)
 {
     std::vector<float> to;
     int toPreset = 0;
@@ -1377,8 +1377,8 @@ void SiltProcessor::selectAb(int slot, bool copy)
         if (slot == from || !isPositiveAndBelow(slot, 2))
             return;
         const int saveTo = copy ? slot : from;
-        slots[saveTo].resize(silt::numParams);
-        for (int k = 0; k < silt::numParams; ++k)
+        slots[saveTo].resize(starling::numParams);
+        for (int k = 0; k < starling::numParams; ++k)
             slots[saveTo][(size_t) k] = apvts.getParameter(ids[k])->getValue();
         slotPreset[saveTo] = preset, slotName[saveTo] = userName;
         if (copy) return;
@@ -1388,13 +1388,13 @@ void SiltProcessor::selectAb(int slot, bool copy)
         setAll(to.data()), setIdentity(toPreset, toName);
 }
 
-AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new SiltProcessor(); }
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new StarlingProcessor(); }
 
-void SiltProcessor::nudge(int64 seed)
+void StarlingProcessor::nudge(int64 seed)
 {
-    float next[silt::numParams];
+    float next[starling::numParams];
     Random random(seed);
-    for (int i = 0; i < silt::numParams; ++i)
+    for (int i = 0; i < starling::numParams; ++i)
     {
         auto* param = apvts.getParameter(ids[i]);
         next[i] = param->getValue();
@@ -1412,7 +1412,7 @@ void SiltProcessor::nudge(int64 seed)
     setIdentity(-1, "random");
 }
 
-void SiltProcessor::randomise(int64 seed)
+void StarlingProcessor::randomise(int64 seed)
 {
     // Store the sound being left in the other slot: A/B is a one-click undo even on the first randomise.
     selectAb(1 - abSlot(), true);

@@ -3,12 +3,12 @@
 #include <array>
 #include <optional>
 
-// silt: a granular effect by daveydidit (clean room: original engine, curves and UI, textbook DSP).
-// FROZEN: the parameter IDs in Silt.cpp (order, ranges, choice indices, ParameterID versions) and the state format
+// Starling (silt until 0.4.3): a granular effect by daveydidit (clean room: original engine, curves and UI, textbook DSP).
+// FROZEN: the parameter IDs in Starling.cpp (order, ranges, choice indices, ParameterID versions) and the state format
 // (APVTS XML <SILT stateVersion="2"> plus additive root attributes). Never rename, remove or reorder; only append.
 // The first numParamsV1 are 0.1.0's (version hint 1); 0.2 appended up to numParamsV2 (hint 2), each defaulting to 0.1.0's
 // sound; 0.4.2 appended pitchSnap (hint 3: semi, or free for a saved pitch between semitones).
-namespace silt
+namespace starling
 {
 inline constexpr int numParamsV1 = 18, numParamsV2 = 38, numParams = 39, numPresets = 20, numWindows = 3, numNotes = 17, maxGrains = 128;
 extern const char* const noteNames[numNotes]; // 1/64 .. 2 bars, incl. triplets (T) and dotted (D)
@@ -62,15 +62,15 @@ struct Preset
 extern const Preset presets[numPresets];
 struct PresetGroup { const char* name; std::vector<int> presets; };
 const std::vector<PresetGroup>& presetGroups(); // the preset list's: every factory preset once, by what it does
-} // namespace silt
+} // namespace starling
 
-class SiltProcessor : public juce::AudioProcessor
+class StarlingProcessor : public juce::AudioProcessor
 {
 public:
     static constexpr int stateVersion = 2;
 
-    explicit SiltProcessor(juce::File presetDirectory = {});
-    ~SiltProcessor() override;
+    explicit StarlingProcessor(juce::File presetDirectory = {});
+    ~StarlingProcessor() override;
     void prepareToPlay(double sampleRate, int blockSize) override;
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout&) const override;
@@ -85,7 +85,7 @@ public:
     // After the input stops: grains read up to 8 s back and last up to 4 s (free), then reverb and feedback decay.
     double getTailLengthSeconds() const override { return 20.0; }
     // Factory presets are the host's programs. User presets live in presetFolder() and are reached by prev/next.
-    int getNumPrograms() override { return silt::numPresets; }
+    int getNumPrograms() override { return starling::numPresets; }
     int getCurrentProgram() override { return juce::jmax(0, preset.load()); }
     void setCurrentProgram(int index) override;
     const juce::String getProgramName(int index) override;
@@ -94,7 +94,7 @@ public:
     void setStateInformation(const void*, int) override;
 
     juce::AudioProcessorValueTreeState apvts;
-    silt::Feed feed;
+    starling::Feed feed;
     std::atomic<int> editorWidth { 0 }; // in 0.1.0's 1024-px-wide units (0 = never resized); saved as an additive root attribute. An old showMacros attribute is ignored.
 
     // Presets and A/B. preset: factory index, -1 = a user file or a custom sound.

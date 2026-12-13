@@ -1,4 +1,4 @@
-#include "Silt.h"
+#include "Starling.h"
 #include "BinaryData.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <cstdlib>
@@ -48,7 +48,7 @@ static void escape(void* p) { asm volatile("" : : "r"(p) : "memory"); }
 static int failures = 0;
 #define CHECK(c) ((c) ? (void) 0 : (void) (++failures, std::cerr << "FAIL " << __LINE__ << ": " #c "\n"))
 
-using Proc = SiltProcessor;
+using Proc = StarlingProcessor;
 using Settings = std::vector<std::pair<const char*, float>>;
 constexpr double pi = juce::MathConstants<double>::pi;
 // Frozen independently from the processor: ID order, domains, defaults and exact choice strings.
@@ -68,7 +68,7 @@ static const Contract contract[] {
     // 0.4.2, appended (version hint 3)
     {"pitchSnap",0,1,0,"semi,free"}
 };
-static_assert(std::size(contract)==silt::numParams);
+static_assert(std::size(contract)==starling::numParams);
 static void set(Proc& p, const char* id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); }
 static void set(Proc& p, const Settings& s) { for (auto& [id,v] : s) set(p,id,v); }
 static float get(Proc& p, const char* id) { return p.apvts.getRawParameterValue(id)->load(); }
@@ -167,8 +167,8 @@ static void testContract()
     CHECK(JucePlugin_PluginCode==0x53696c74 && JucePlugin_ManufacturerCode==0x44776b73);
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
-    CHECK(juce::String(JucePlugin_Name)=="silt" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.4.3" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.4.4" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
     CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
@@ -176,7 +176,7 @@ static void testContract()
     {
         const auto& c=contract[i];
         auto* q=dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[i]);
-        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<silt::numParamsV1?1:i<silt::numParamsV2?2:3) && q->isAutomatable());
+        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:3) && q->isAutomatable());
         CHECK(q->getNormalisableRange().start==c.lo && q->getNormalisableRange().end==c.hi && get(p,c.id)==c.def);
         if(auto* choice=dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c.choices && choice->choices.joinIntoString(",")==c.choices);
         else if(dynamic_cast<juce::AudioParameterBool*>(q)) CHECK(c.choices && juce::String(c.choices).isEmpty());
@@ -186,7 +186,7 @@ static void testContract()
     // parameters by version hint, then ID, so appended (hint 2) parameters sort after all of these.
     constexpr juce::uint32 hostIds[]{108124,1141971201,3530753,846956092,1552717032,747804969,1911146174,106677056,544002307,
         1087591864,1882965841,1213131218,394773374,881080983,1079164854,729666843,93832707,94623616};
-    static_assert(std::size(hostIds)==silt::numParamsV1);
+    static_assert(std::size(hostIds)==starling::numParamsV1);
     for(int i=0;i<(int)std::size(hostIds);++i)CHECK(juce::VST3ClientExtensions::convertJuceParameterId(contract[i].id,true)==hostIds[i]);
     // Mono -> stereo is intentional; stereo -> mono and surround are not supported.
     for(int in:{1,2,3}) for(int out:{1,2,3}) for(int side:{0,1,2,3})
@@ -198,7 +198,7 @@ static void testContract()
         CHECK(p.checkBusesLayoutSupported(l)==(in<=2 && out<=2 && out>=in && side<=2));
     }
     CHECK(!p.getBus(true,1)->isEnabled() && p.acceptsMidi() && p.hasEditor());
-    CHECK(p.getTailLengthSeconds()>=8+4 && p.getName()=="silt"); // the capture span plus the longest free grain
+    CHECK(p.getTailLengthSeconds()>=8+4 && p.getName()=="Starling"); // the capture span plus the longest free grain
 }
 static void testParameterText()
 {
@@ -238,9 +238,9 @@ static void testParameterText()
     parse("pitch",juce::String::fromUTF8("−12 st"));CHECK(get(p,"pitch")==-12);
     parse("output","-3.5 dB");CHECK(get(p,"output")==-3.5f);
     set(p,"sizeSync",0);
-    for(int k=0;k<silt::numNotes;++k)
+    for(int k=0;k<starling::numNotes;++k)
     {
-        const auto text=juce::String(silt::noteNames[k]);parse("size",text);CHECK(size->getCurrentValueAsText()==text);
+        const auto text=juce::String(starling::noteNames[k]);parse("size",text);CHECK(size->getCurrentValueAsText()==text);
     }
     parse("size","1/16");CHECK(size->getCurrentValueAsText()=="1/16");
     // The typed-value grammar (PLAN 4.1). Invalid text is nothing, and the host's text path keeps the value.
@@ -279,7 +279,7 @@ static void testParameterText()
     is("position","3",1500),is("position","2b",1000),is("position","1 bar",2000),is("position","1.2s",1200);
     // Every shown text reads back as its own value.
     for(int sync=0;sync<2;++sync)
-        for(int k=0;k<silt::numParams;++k)
+        for(int k=0;k<starling::numParams;++k)
             if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[k]);q && dynamic_cast<juce::AudioParameterFloat*>(q))
             {
                 set(p,"sizeSync",(float)sync);
@@ -330,19 +330,21 @@ static void testState()
     set(p,"pitch",11);
     for(const auto& xml:{"<OTHER/>","<SILT><PARAM id=\"pitch\" value=\"1\"/>","garbage"}) load(p,blob(xml)),CHECK(get(p,"pitch")==11);
     juce::MemoryBlock fixture;
-    CHECK(juce::File(SILT_TEST_SOURCE_DIR "/state-v1.bin").loadFileAsData(fixture));
+    CHECK(juce::File(STARLING_TEST_SOURCE_DIR "/state-v1.bin").loadFileAsData(fixture));
     load(p,fixture);
     CHECK(get(p,"size")==350 && get(p,"pitch")==-7 && p.presetName()=="v1 fixture" && p.abSlot()==1);
     const auto v1=params(p);
     Proc q;load(q,save(p));CHECK(params(q)==v1 && q.presetName()==p.presetName());
     CHECK(juce::String(static_cast<const char*>(save(p).getData())+8).contains("stateVersion=\"2\""));
+    // Starling was silt until 0.4.3 and still writes silt's document, so either build opens the other's sessions.
+    CHECK(juce::String(static_cast<const char*>(save(p).getData())+8).contains("<SILT ") && p.apvts.state.getType().toString()=="SILT");
     prepare(p),prepare(q);CHECK(run(p,48000)==run(q,48000)); // a v1 session saved as v2 sounds the same
     // A v1 A/B slot holds 18 values: the 0.2 parameters are padded with their defaults, never dropped.
-    juce::StringArray slot;for(int k=0;k<silt::numParamsV1;++k)slot.add("0.25");
+    juce::StringArray slot;for(int k=0;k<starling::numParamsV1;++k)slot.add("0.25");
     Proc ab;load(ab,blob("<SILT stateVersion=\"1\" slotB=\"2;"+slot.joinIntoString(",")+"\"/>"));
     set(ab,{{"scan",-50},{"shape",80},{"centre",300}});ab.selectAb(1);
     CHECK(ab.apvts.getParameter("mix")->getValue()==.25f && ab.apvts.getParameter("chaos")->getValue()==.25f);
-    for(int k=silt::numParamsV1;k<silt::numParamsV2;++k)CHECK(get(ab,contract[k].id)==contract[k].def);
+    for(int k=starling::numParamsV1;k<starling::numParamsV2;++k)CHECK(get(ab,contract[k].id)==contract[k].def);
     CHECK(get(ab,"pitchSnap")==(std::abs(get(ab,"pitch")-std::round(get(ab,"pitch")))<.005f?0:1));
     ab.selectAb(0);CHECK(get(ab,"scan")==-50 && get(ab,"centre")==300);
 }
@@ -406,13 +408,13 @@ static void testPitchSnap()
     for(float pitch:{4.5f,4.0f})
     {
         juce::StringArray slot;
-        for(int k=0;k<silt::numParamsV2;++k)slot.add(juce::String(p.apvts.getParameter(contract[k].id)->convertTo0to1(k==7?pitch:contract[k].def),9));
+        for(int k=0;k<starling::numParamsV2;++k)slot.add(juce::String(p.apvts.getParameter(contract[k].id)->convertTo0to1(k==7?pitch:contract[k].def),9));
         Proc ab;load(ab,blob("<SILT stateVersion=\"2\" slotB=\"4;"+slot.joinIntoString(",")+"\"/>"));
         ab.selectAb(1);
         CHECK(std::abs(get(ab,"pitch")-pitch)<1e-3f && get(ab,"pitchSnap")==(pitch==4.0f?0:1));
     }
     // Every factory preset pitches on a semitone in semi; nudge keeps semi's pitch whole.
-    for(int i=0;i<silt::numPresets;++i){p.setCurrentProgram(i);CHECK(get(p,"pitchSnap")==0);}
+    for(int i=0;i<starling::numPresets;++i){p.setCurrentProgram(i);CHECK(get(p,"pitchSnap")==0);}
     for(int seed=1;seed<40;++seed){Proc n;set(n,"pitch",5);n.nudge(seed);CHECK(get(n,"pitch")==std::round(get(n,"pitch")));}
     // The editor (notes3b): semi / free live in the scale list, free · semi · chromatic · major · minor · pentatonic, one
     // column under "scale"; the separate semi free row is gone. free / semi are scale free with pitchSnap free / semi, a
@@ -449,13 +451,13 @@ static void testPitchSnap()
 }
 static void testPresets()
 {
-    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("silt-tests","",false);
+    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("starling-tests","",false);
     Proc p(folder),defaults;
     p.setCurrentProgram(4);CHECK(params(p)==params(defaults));
     const char* names[]{"sub dust","grit","glass","halo","tide","choir","tines","chime","rain","drift",
         "swarm","organ","cathedral","stutter","undertow","stretch","prism","orbit","snapshot","chorale"};
-    static_assert(std::size(names)==silt::numPresets);
-    for(int i=0;i<silt::numPresets;++i)
+    static_assert(std::size(names)==starling::numPresets);
+    for(int i=0;i<starling::numPresets;++i)
     {
         p.setCurrentProgram(i);CHECK(p.getProgramName(i)==names[i] && p.getCurrentProgram()==i);
         CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0);
@@ -465,7 +467,7 @@ static void testPresets()
     const auto file=p.saveUserPreset();CHECK(file.existsAsFile() && p.presetName()=="user 01");
     // A chosen user preset records like a factory one (gestures); a host restoring state sends none.
     Gestures gestures;
-    p.setCurrentProgram(silt::numPresets-1);p.addListener(&gestures);p.stepPreset(1);CHECK(params(p)==before && p.presetName()=="user 01" && gestures.begun>0);
+    p.setCurrentProgram(starling::numPresets-1);p.addListener(&gestures);p.stepPreset(1);CHECK(params(p)==before && p.presetName()=="user 01" && gestures.begun>0);
     gestures.begun=0;{Proc r;r.addListener(&gestures);load(r,save(p));r.removeListener(&gestures);}CHECK(gestures.begun==0);
     p.removeListener(&gestures);
     p.stepPreset(1);CHECK(p.preset==0);p.stepPreset(-1);CHECK(params(p)==before);
@@ -577,12 +579,12 @@ static void testTimingAndMidi()
             Run note;note.input=[](int,int){return 0.0f;};note.events={{7,juce::MidiMessage::noteOn(1,60,(juce::uint8)127)}};run(p,8,8,note);
             CHECK(p.feed.lastFire==7 && std::abs(p.feed.lastLength-(int)(size*fs/1000))<=1);
         }
-        for(int index=0;index<silt::numNotes;++index)
+        for(int index=0;index<starling::numNotes;++index)
         {
             set(p,plain),set(p,{{"trigger",1},{"sizeSync",0}});
-            auto* size=p.apvts.getParameter("size");size->setValueNotifyingHost(size->getValueForText(silt::noteNames[index]));
+            auto* size=p.apvts.getParameter("size");size->setValueNotifyingHost(size->getValueForText(starling::noteNames[index]));
             prepare(p,fs);Run note;note.input=[](int,int){return 0.0f;};note.host=&host;note.events={{0,juce::MidiMessage::noteOn(1,60,(juce::uint8)127)}};run(p,1,1,note);
-            const double seconds=2.0*silt::noteNum[index]/silt::noteDen[index];
+            const double seconds=2.0*starling::noteNum[index]/starling::noteDen[index];
             CHECK(std::abs(p.feed.lastLength-(int)(seconds*fs))<=1);
         }
         set(p,plain),set(p,{{"sizeSync",0},{"density",2}}),prepare(p,fs);
@@ -657,10 +659,10 @@ static double maxStep(const Audio& a,size_t begin=1)
 {double m=0;for(size_t i=juce::jmax<size_t>(1,begin);i<a.l.size();++i)m=juce::jmax(m,(double)std::abs(a.l[i]-a.l[i-1]));return m;}
 static void testFreezeAndWindows()
 {
-    for(int shape=0;shape<silt::numWindows;++shape)for(double skew:{0.0,.5,1.0})
+    for(int shape=0;shape<starling::numWindows;++shape)for(double skew:{0.0,.5,1.0})
     {
-        CHECK(std::abs(silt::window(shape,0,skew))<1e-12 && std::abs(silt::window(shape,1,skew))<1e-12);
-        for(int k=0;k<=1000;++k)CHECK(silt::window(shape,k/1000.0,skew)>=0 && silt::window(shape,k/1000.0,skew)<=1);
+        CHECK(std::abs(starling::window(shape,0,skew))<1e-12 && std::abs(starling::window(shape,1,skew))<1e-12);
+        for(int k=0;k<=1000;++k)CHECK(starling::window(shape,k/1000.0,skew)>=0 && starling::window(shape,k/1000.0,skew)<=1);
     }
     Proc p,reference;
     for(auto* q:{&p,&reference})set(*q,plain),set(*q,{{"size",600},{"density",24},{"bloom",50},{"scatter",25}}),prepare(*q);
@@ -723,7 +725,7 @@ static void testGrainFeatures()
         std::vector<Grain> out;
         for(juce::int64 i=0;i<p.feed.events;++i)
         {
-            auto& e=p.feed.history[(size_t)i%silt::Feed::historySize];
+            auto& e=p.feed.history[(size_t)i%starling::Feed::historySize];
             out.push_back({e.pitch,e.frame,(double)e.captureHead-(double)e.back*48000,(double)e.back});
         }
         return out;
@@ -835,7 +837,7 @@ struct Level
 static void testHeadsAndLock()
 {
     struct Fired{float pitch;juce::int64 frame;};
-    const auto fired=[](Proc& p){std::vector<Fired> out;for(juce::int64 i=0;i<p.feed.events;++i){auto& e=p.feed.history[(size_t)i%silt::Feed::historySize];out.push_back({e.pitch,e.frame});}return out;};
+    const auto fired=[](Proc& p){std::vector<Fired> out;for(juce::int64 i=0;i<p.feed.events;++i){auto& e=p.feed.history[(size_t)i%starling::Feed::historySize];out.push_back({e.pitch,e.frame});}return out;};
     // Heads deal the shared clock round-robin; each head adds its harmony interval (major: 0 4 7 12).
     {
         Proc p;set(p,plain),set(p,{{"density",64},{"size",20},{"heads",3},{"harmony",3}}),prepare(p);run(p,24000); // 4 heads
@@ -871,7 +873,7 @@ static void testHeadsAndLock()
         Run r;if(note>0)r.events={{0,juce::MidiMessage::noteOn(1,note,(juce::uint8)100)}};
         run(p,48000,512,r);const double f0=note<0?261.6255653:440;
         std::cout<<"Tone lock "<<f0<<" Hz: "<<p.feed.fired.load()<<" grains/s, "<<voices(p)<<" voices\n";
-        CHECK(std::abs(p.feed.fired-f0)<=2+(note>0) && voices(p)<=silt::maxGrains); // a 4 s size shrinks to 120 periods
+        CHECK(std::abs(p.feed.fired-f0)<=2+(note>0) && voices(p)<=starling::maxGrains); // a 4 s size shrinks to 120 periods
     }
     // Stealing (locked clocks): a full onset over a busy tone cloud (120 voices) takes the 8 free voices, then steals the
     // 16 oldest into the tail voices; with those all releasing, the rest of the burst is skipped (never a click).
@@ -885,7 +887,7 @@ static void testHeadsAndLock()
         float jump=0;for(size_t i=24001;i<a.l.size();++i)jump=std::max(jump,std::abs(a.l[i]-a.l[i-1]));CHECK(jump<.1f);
         Proc free;set(free,plain),set(free,{{"size",4000},{"density",64},{"onset",1},{"trigger",2}}),prepare(free);
         Run burst;burst.side=[](int,int){return 0.0f;};for(int k=0;k<3;++k)burst.events.push_back({100+k*100,juce::MidiMessage::noteOn(1,60+k,(juce::uint8)100)});
-        run(free,1000,512,burst);CHECK(free.feed.fired==silt::maxGrains); // free lock keeps 0.1.0's skip when full
+        run(free,1000,512,burst);CHECK(free.feed.fired==starling::maxGrains); // free lock keeps 0.1.0's skip when full
     }
     // Onset: ramp starts one grain per trigger; full back-dates a whole size of them (500 ms / 41.7 ms -> 12),
     // on a note-on and when freeze releases.
@@ -1067,16 +1069,16 @@ static void testLoudness(bool tableOnly=false)
     Proc p;
     // 0.2's presets are level-matched: every program within 1 dB of the range 0.1.0's ten span here.
     double factoryLo=0,factoryHi=-300;
-    for(int preset=0;preset<=silt::numPresets;++preset) for(int program=0;program<3;++program)
+    for(int preset=0;preset<=starling::numPresets;++preset) for(int program=0;program<3;++program)
     {
-        if(preset<silt::numPresets)p.setCurrentProgram(preset);else load(p,blob("<SILT/>"));
+        if(preset<starling::numPresets)p.setCurrentProgram(preset);else load(p,blob("<SILT/>"));
         prepare(p);
         Run material=programs[program].input();
         run(p,8*48000,512,material);material.offset=8*48000;
         const Level level(run(p,192000,512,material));level.check();
-        std::cout<<(preset<silt::numPresets?p.getProgramName(preset):juce::String("default"))<<" | "<<names[program]<<" | "<<level.peakDb()<<" | "<<level.rmsDb()<<" | "<<20*std::log10(level.dc+1e-30)<<"\n";
+        std::cout<<(preset<starling::numPresets?p.getProgramName(preset):juce::String("default"))<<" | "<<names[program]<<" | "<<level.peakDb()<<" | "<<level.rmsDb()<<" | "<<20*std::log10(level.dc+1e-30)<<"\n";
         if(preset<10)factoryLo=std::min(factoryLo,level.rmsDb()),factoryHi=std::max(factoryHi,level.rmsDb());
-        else if(preset<silt::numPresets && (level.rmsDb()<factoryLo-1 || level.rmsDb()>factoryHi+1))
+        else if(preset<starling::numPresets && (level.rmsDb()<factoryLo-1 || level.rmsDb()>factoryHi+1))
             std::cerr<<"preset "<<preset<<" program "<<program<<" outside "<<factoryLo<<".."<<factoryHi<<" dB\n",CHECK(false);
     }
     if(tableOnly)return;
@@ -1150,7 +1152,7 @@ static void testEdges()
         Proc p;if(kind==0)p.setCurrentProgram(9);else set(p,plain),set(p,{{"size",4000},{"density",64},{"scatter",100},{"pitch",12}});
         prepare(p);run(p,230400);
         juce::int64 oldest=p.feed.time;const auto count=p.feed.events.load();
-        for(auto i=std::max<juce::int64>(0,count-(juce::int64)silt::Feed::historySize);i<count;++i)oldest=std::min(oldest,p.feed.history[(size_t)i%silt::Feed::historySize].frame.load());
+        for(auto i=std::max<juce::int64>(0,count-(juce::int64)starling::Feed::historySize);i<count;++i)oldest=std::min(oldest,p.feed.history[(size_t)i%starling::Feed::historySize].frame.load());
         const double span=(double)(p.feed.time-oldest)/48000;
         std::cout<<(kind==0?"drift":"dense")<<" cloud history: "<<span<<" s\n";CHECK(span>=3);
     }
@@ -1181,7 +1183,7 @@ static void testPerformance()
         set(p,plain),set(p,{{"size",4000},{"pitch",12},{"pitchMode",0},{"density",64},{"scatter",100},
             {"oversample",(float)quality},{"reverbOn",1},{"reverb",100},{"bloom",100}}),prepare(p,96000,512);
         run(p,3*96000,512);
-        CHECK(voices(p)==silt::maxGrains);
+        CHECK(voices(p)==starling::maxGrains);
         const double start=juce::Time::getMillisecondCounterHiRes();
         Run r;r.offset=3*96000;run(p,96000,512,r);
         const double elapsed=juce::Time::getMillisecondCounterHiRes()-start;
@@ -1303,17 +1305,17 @@ struct RepaintCapture : juce::CachedComponentImage
 // loads and closes; esc, the name again or a click outside close it; the keys walk it; the user's files are in it.
 static void testPresetMenu()
 {
-    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("silt-menu", "", false);
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("starling-menu", "", false);
     folder.createDirectory();
     Proc p(folder);
     std::set<int> grouped;
     int total = 0;
-    for (auto& g : silt::presetGroups())
+    for (auto& g : starling::presetGroups())
     {
         CHECK(g.presets.size() > 1 && juce::String(g.name) == juce::String(g.name).toLowerCase() && juce::String(g.name).length() <= 12);
         for (int i : g.presets) grouped.insert(i), ++total;
     }
-    CHECK(total == silt::numPresets && (int) grouped.size() == silt::numPresets && *grouped.rbegin() == silt::numPresets - 1);
+    CHECK(total == starling::numPresets && (int) grouped.size() == starling::numPresets && *grouped.rbegin() == starling::numPresets - 1);
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     e->setVisible(true);
     auto* menu = find(*e, "presetMenu");
@@ -1328,13 +1330,13 @@ static void testPresetMenu()
     open();
     CHECK(menu->isVisible() && menu->getBounds() == menu->getParentComponent()->getLocalBounds());
     auto all = items();
-    CHECK((int) all.size() == silt::numPresets);
+    CHECK((int) all.size() == starling::numPresets);
     for (auto& [id, c] : all)
     {
         CHECK(c->isVisible() && menu->getLocalBounds().contains(c->getBounds()) && dynamic_cast<juce::Button*>(c)->getName() == p.getProgramName(id));
         for (auto& [other, d] : all) CHECK(other == id || !c->getBounds().intersects(d->getBounds()));
     }
-    const int n = silt::numPresets;
+    const int n = starling::numPresets;
     for (int i = 0; i < n; ++i)
     {
         if (!menu->isVisible()) open();
@@ -1350,11 +1352,11 @@ static void testPresetMenu()
         menu->mouseDown({ juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, menu, menu, now, at, now, 1, false });
     };
     open();
-    const auto first = items()[silt::presetGroups()[0].presets[0]]->getPosition().toFloat();
+    const auto first = items()[starling::presetGroups()[0].presets[0]]->getPosition().toFloat();
     mouse({ first.x + 20, first.y - 8 }), CHECK(menu->isVisible()); // a group's name: stays
     mouse({ (float) menu->getWidth() - 4, (float) menu->getHeight() - 4 }), CHECK(!menu->isVisible());
-    p.setCurrentProgram(silt::presetGroups()[0].presets[0]), open();
-    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)) && p.preset == silt::presetGroups()[0].presets[1] && !menu->isVisible());
+    p.setCurrentProgram(starling::presetGroups()[0].presets[0]), open();
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)) && p.preset == starling::presetGroups()[0].presets[1] && !menu->isVisible());
     // saving as before; the user's files are listed, load and are marked; many of them scroll
     CHECK(p.saveUserPreset().existsAsFile());
     p.setCurrentProgram(2), open(), all = items();
@@ -1366,13 +1368,13 @@ static void testPresetMenu()
     open(), all = items();
     CHECK((int) all.size() == n + 399 && std::any_of(all.begin(), all.end(), [](auto& x) { return !x.second->isVisible(); }));
     menu->keyPressed(juce::KeyPress(juce::KeyPress::endKey)), CHECK(items()[n + 398]->isVisible());
-    menu->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)), CHECK(items()[silt::presetGroups()[0].presets[0]]->isVisible());
+    menu->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)), CHECK(items()[starling::presetGroups()[0].presets[0]]->isVisible());
     folder.deleteRecursively();
 }
 
 static void testEditor()
 {
-    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("silt-ui","",false);
+    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("starling-ui","",false);
     for(int percent:{50,100,200})
     {
         Proc p(folder);prepare(p);run(p,48000);
@@ -1514,8 +1516,8 @@ static void testEditor()
                 else if(juce::String(spec.id)=="size")
                 {
                     wheel(notch,1);const auto from=param->getCurrentValueAsText();wheel(notch,2);settle();pairs(1);
-                    int k=0;while(k<silt::numNotes && from!=silt::noteNames[k])++k;
-                    CHECK(k+2<silt::numNotes && param->getCurrentValueAsText()==silt::noteNames[k+2]); // sync: a note value a notch
+                    int k=0;while(k<starling::numNotes && from!=starling::noteNames[k])++k;
+                    CHECK(k+2<starling::numNotes && param->getCurrentValueAsText()==starling::noteNames[k+2]); // sync: a note value a notch
                 }
                 else
                 {
@@ -1797,13 +1799,13 @@ static std::vector<juce::String> legacyHashes()
     Proc defaults;
     const auto doc=[&](int i,const juce::String& attributes) {
         juce::String xml="<SILT stateVersion=\"1\" preset=\""+juce::String(i)+"\""+attributes+">";
-        for(size_t k=0;k<std::size(contract);++k)xml<<"<PARAM id=\""<<contract[k].id<<"\" value=\""<<juce::String((double)silt::presets[i].v[k],9)<<"\"/>";
+        for(size_t k=0;k<std::size(contract);++k)xml<<"<PARAM id=\""<<contract[k].id<<"\" value=\""<<juce::String((double)starling::presets[i].v[k],9)<<"\"/>";
         return blob(xml+"</SILT>");
     };
     juce::StringArray slot;
-    for(size_t k=0;k<std::size(contract);++k)slot.add(juce::String((double)defaults.apvts.getParameter(contract[k].id)->convertTo0to1(silt::presets[7].v[k]),9));
+    for(size_t k=0;k<std::size(contract);++k)slot.add(juce::String((double)defaults.apvts.getParameter(contract[k].id)->convertTo0to1(starling::presets[7].v[k]),9));
     std::vector<juce::MemoryBlock> states{{},doc(3," ab=\"1\" slotA=\"7;"+slot.joinIntoString(",")+"\"")};
-    CHECK(juce::File(SILT_TEST_SOURCE_DIR "/state-v1.bin").loadFileAsData(states[0]));
+    CHECK(juce::File(STARLING_TEST_SOURCE_DIR "/state-v1.bin").loadFileAsData(states[0]));
     for(int i=0;i<10;++i)states.push_back(doc(i,{}));
     std::vector<juce::String> hashes;
     for(size_t k=0;k<states.size();++k)
@@ -1828,13 +1830,13 @@ static void testGoldens(bool record=false)
     juce::Image probe(juce::Image::ARGB,128,32,true);
     {juce::Graphics g(probe);g.setColour(juce::Colours::white);g.fillRoundedRectangle(.25f,.75f,127,31,4.5f);
         g.setColour(juce::Colours::black);g.setFont(juce::Font(juce::FontOptions(juce::Typeface::createSystemTypefaceFor(BinaryData::GeistMonoRegular_ttf,BinaryData::GeistMonoRegular_ttfSize)).withPointHeight(11)));
-        g.drawText("silt 0123456789",probe.getBounds(),juce::Justification::centred,false);}
-    const auto environment=juce::String(__VERSION__)+"/"+SILT_BUILD_TYPE+"/"+sha(math);
+        g.drawText("silt 0123456789",probe.getBounds(),juce::Justification::centred,false);} // the old name stays: expectedRenderer is the hash of this text
+    const auto environment=juce::String(__VERSION__)+"/"+STARLING_BUILD_TYPE+"/"+sha(math);
     const auto renderer=pixels(probe);
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="c84295f77b28dd4228a7fe471bf7e41937303f55ff5663e927482f9dca5907da";
-    const char* expectedShots[]{"580c90f6f7638766c519a3f7d4ed2f40cd601e61ad3c6d32931dc86fb23a7cac","2a4bb26a326eaf824bde714e84884dc1520cd5efa364da017aa8ad39bdb76a5c","7a08025a48d8ae4fa0b508475a05707cf6dec11c1b53676ca38785bd2b5c4e09"}; // 0.4.2: semi / free in the scale list
+    const char* expectedShots[]{"d4af04f9c4d62d81fc7b530536b36050b3e365b5c7ac25e25743eb78889900f3","21f1e6202f638b5f640d9d9541360fc63de0f24a516430e77268e2d6577d7f66","7b0e354c8b2b044b8649d042bba2d8971ba932c4531faaa82d27535f7ce0e72c"}; // 0.4.4: the header reads Starling (before the title changed, the renamed build still matched 0.4.2's shots)
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
@@ -1868,7 +1870,7 @@ static void ignoreXErrors()
         if(auto handler=(void* (*)(int (*)(void*,void*)))dlsym(x11,"XSetErrorHandler"))handler([](void*,void*){return 0;});
 }
 #endif
-#include "SiltOffline.h"
+#include "StarlingOffline.h"
 int main(int argc,char** argv)
 {
 #if JUCE_LINUX
@@ -1909,6 +1911,6 @@ int main(int argc,char** argv)
     testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testEdges();testDenseBlocks();
     if(argc<2 || juce::String(argv[1])!="--core")testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
     CHECK(audioAllocations==0);
-    std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Silt tests FAILED\n":"All Silt tests passed\n");
+    std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Starling tests FAILED\n":"All Starling tests passed\n");
     return failures?1:0;
 }

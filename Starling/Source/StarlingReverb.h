@@ -1,5 +1,5 @@
 #pragma once
-// SILT_REVERB: removable - delete this file, the reverbOn / reverb handling marked SILT_REVERB in Silt.cpp and the
+// STARLING_REVERB: removable - delete this file, the reverbOn / reverb handling marked STARLING_REVERB in Starling.cpp and the
 // reverb.process call there. The two parameters stay in the frozen list (inert once removed).
 //
 // A small stereo feedback delay network: two allpass diffusers per side, four lines mixed by a 4 x 4 Hadamard
@@ -10,7 +10,7 @@
 #include <cmath>
 #include <vector>
 
-class SiltReverb
+class StarlingReverb
 {
 public:
     void prepare(double sampleRate)

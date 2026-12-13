@@ -75,11 +75,11 @@ static void renderFiles(const juce::File& folder)
         }
         const auto material=program.input();
         Audio source{program.data,program.data};writeWav(folder.getChildFile(juce::String("input-")+names[kind]+".wav"),source);
-        for(int sound=-1;sound<silt::numPresets+20;++sound)
+        for(int sound=-1;sound<starling::numPresets+20;++sound)
         {
             Proc p;juce::String name="default";
-            if(sound>=0 && sound<silt::numPresets)p.setCurrentProgram(sound),name=p.getProgramName(sound).replaceCharacter(' ','-');
-            if(sound>=silt::numPresets)p.randomise(sound-silt::numPresets),name="seed-"+juce::String(sound-silt::numPresets).paddedLeft('0',2);
+            if(sound>=0 && sound<starling::numPresets)p.setCurrentProgram(sound),name=p.getProgramName(sound).replaceCharacter(' ','-');
+            if(sound>=starling::numPresets)p.randomise(sound-starling::numPresets),name="seed-"+juce::String(sound-starling::numPresets).paddedLeft('0',2);
             prepare(p);writeWav(folder.getChildFile(name+"-"+names[kind]+".wav"),run(p,12*48000,512,material));
         }
     }

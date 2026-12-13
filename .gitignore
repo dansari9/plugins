@@ -8,5 +8,5 @@ cmake-build-*/
 .vscode/
 compile_commands.json
 
-Silt/build*/
+Starling/build*/
 Gulp/build*/
