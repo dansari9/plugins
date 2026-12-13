@@ -6,14 +6,16 @@
 #include <vector>
 #include "Band.h"
 #include "Codec.h"
+#include "Macros.h"
 
-// rust: bitcrusher with packet loss and filters by daveydidit (identical DSP to Crumb 0.7.0, new o8 pure-ASCII wagon face).
-// FROZEN: the parameter IDs listed in Rust.cpp and the state format (APVTS XML <RUST stateVersion="1">, plus additive
-// root attributes). Never rename, remove or reorder; only append. Root tag <RUST> never cross-loads Crumb's <CRUMB>.
+// rust: bitcrusher with packet loss and filters by daveydidit (Crumb 0.7.0 DSP driven via 6-knob macro mapping, o8 pure-ASCII wagon face).
+// FROZEN: the parameter IDs listed in Rust.cpp and the state format (APVTS XML <RUST stateVersion="2">, loading
+// stateVersion="1" via migration, plus additive root attributes). Never rename, remove or reorder; only append.
+// Root tag <RUST> never cross-loads Crumb's <CRUMB>.
 namespace rust
 {
 inline constexpr int editorDesignWidth = 1120;
-inline constexpr int editorDesignHeight = 816;
+inline constexpr int editorDesignHeight = 768;
 inline constexpr int vizDesignHeight = 512;
 
 void fft(std::vector<std::complex<double>>& x, bool inverse); // radix-2 in place, size a power of two
@@ -59,12 +61,11 @@ struct Scope
     }
 };
 
-inline constexpr int numParams = 31;
+inline constexpr int numParams = 35;
 struct Preset
 {
     const char* name;
-    float v[16]; // every parameter before bypass, in ID order, plain units (choices and switches by index)
-    float x[12] { 0, 100, 0, 0, 0, 0, -96, 0, 20, 20000, 3, 0 }; // loss .. invert
+    float preamp, stereo, crushAmt, lossAmt, lossStyle, djFilter, mix, output;
 };
 inline constexpr int numPresets = 41;
 extern const Preset presets[numPresets];
@@ -84,7 +85,7 @@ void holdPicture(juce::AudioProcessorEditor& editor, const PictureHold* hold);
 class RustProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::AsyncUpdater
 {
 public:
-    static constexpr int stateVersion = 1;
+    static constexpr int stateVersion = 2;
 
     struct Dsp;
 
@@ -130,6 +131,7 @@ public:
     juce::StringArray userPresets() const;
     void loadUserPreset(const juce::String& name);
     bool codecOn() const;
+    rust::macros::Derived derivedParams() const;
     void values(float* to) const;
     int abSlot() const { return ab.load(); }
     void selectAb(int slot);

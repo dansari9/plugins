@@ -64,7 +64,8 @@ using Settings = std::vector<std::pair<const char*, float>>;
 static const juce::StringArray ids {
     "preamp", "bits", "dcShift", "dither", "rate", "jitter", "approxOn", "approxDev", "imagesOn",
     "imagesShift", "fType", "fOrder", "cutoff", "reso", "mix", "output", "bypass", "autoGain",
-    "loss", "speed", "drop", "fill", "keep", "ear", "gate", "stereo", "lowCut", "highCut", "slope", "invert", "auto"
+    "loss", "speed", "drop", "fill", "keep", "ear", "gate", "stereo", "lowCut", "highCut", "slope", "invert", "auto",
+    "crushAmt", "lossAmt", "djFilter", "lossStyle"
 };
 
 static double testMs = 0;
@@ -80,20 +81,13 @@ static void set(Proc& p, const Settings& s)
     for (auto& [id, v] : s) set(p, id, v);
 }
 static float get(Proc& p, const juce::String& id) { return p.apvts.getRawParameterValue(id)->load(); }
-static const Settings cleanCrush { { "bits", 0 }, { "rate", 44100 }, { "approxOn", 0 } };
-static const Settings cleanPreset {
-    { "preamp", 0 }, { "bits", 0 }, { "rate", 44100 }, { "jitter", 0 }, { "dither", 0 },
-    { "approxOn", 1 }, { "approxDev", 0 }, { "imagesOn", 0 }, { "imagesShift", 0 },
-    { "loss", 0 }, { "speed", 100 }, { "drop", 0 }, { "lowCut", 20 }, { "highCut", 20000 },
-    { "reso", 0 }, { "mix", 100 }, { "output", 0 }, { "fType", 0 }, { "invert", 0 },
-    { "stereo", 0 }, { "ear", 0 }, { "fill", 0 }, { "keep", 0 }, { "slope", 3 },
+static const Settings cleanMacros {
+    { "preamp", 0 }, { "stereo", 0 }, { "crushAmt", 0 }, { "lossAmt", 0 },
+    { "lossStyle", 0 }, { "djFilter", 0 }, { "mix", 100 }, { "output", 0 },
 };
-static const Settings erodedPreset {
-    { "preamp", 34 }, { "bits", 3 }, { "rate", 920 }, { "jitter", 72 }, { "dither", 78 },
-    { "approxOn", 0 }, { "approxDev", 0 }, { "imagesOn", 1 }, { "imagesShift", 65 },
-    { "loss", 86 }, { "speed", 18 }, { "drop", 58 }, { "lowCut", 340 }, { "highCut", 1200 },
-    { "reso", 78 }, { "mix", 100 }, { "output", -4.0f }, { "fType", 0 }, { "invert", 0 },
-    { "stereo", 0 }, { "ear", 0 }, { "fill", 0 }, { "keep", 0 }, { "slope", 4 },
+static const Settings erodedMacros {
+    { "preamp", 34 }, { "stereo", 0 }, { "crushAmt", 92 }, { "lossAmt", 88 },
+    { "lossStyle", 0 }, { "djFilter", -52 }, { "mix", 100 }, { "output", -4.0f },
 };
 
 static bool defaults(Proc& p)
@@ -205,7 +199,7 @@ static void testIdentity()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType)) == "'aufx'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.rust");
     CHECK(juce::String(JucePlugin_Name) == "rust" && juce::String(JucePlugin_Manufacturer) == "daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString) == "0.1.2");
+    CHECK(juce::String(JucePlugin_VersionString) == "0.2.0");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && !JucePlugin_WantsMidiInput);
 
@@ -214,20 +208,116 @@ static void testIdentity()
     for (auto* param : p.getParameters())
     {
         auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(param);
-        CHECK(withId != nullptr && withId->getVersionHint() == (found.size() < 17 ? 1 : found.size() == 17 ? 2 : 3));
+        const int expectedHint = found.size() < 17 ? 1 : found.size() == 17 ? 2 : found.size() < 31 ? 3 : 4;
+        CHECK(withId != nullptr && withId->getVersionHint() == expectedHint);
         found.add(withId->paramID);
     }
-    CHECK(found == ids && found.size() == 31 && p.getName() == "rust");
+    CHECK(found == ids && found.size() == 35 && p.getName() == "rust");
     CHECK(p.getBypassParameter() == p.apvts.getParameter("bypass"));
-    // Exact Crumb 0.7.0 defaults
+    // Exact frozen legacy defaults + 0.2.0 macro defaults (transparent clean)
     CHECK(get(p, "preamp") == 0 && get(p, "bits") == 12 && get(p, "dcShift") == 0 && get(p, "dither") == 0 && get(p, "rate") == 26040
           && get(p, "jitter") == 0 && get(p, "approxOn") == 1 && get(p, "approxDev") == 0 && get(p, "imagesOn") == 0
           && get(p, "imagesShift") == 0 && get(p, "fType") == 0 && get(p, "fOrder") == 1 && get(p, "cutoff") == 20000 && get(p, "reso") == 0
           && get(p, "mix") == 100 && get(p, "output") == 0 && get(p, "bypass") == 0 && get(p, "autoGain") == 0);
     CHECK(get(p, "loss") == 0 && get(p, "speed") == 100 && get(p, "drop") == 0 && get(p, "fill") == 0 && get(p, "keep") == 0 && get(p, "ear") == 0
           && get(p, "gate") == -96 && get(p, "stereo") == 0 && get(p, "lowCut") == 20 && get(p, "highCut") == 20000 && get(p, "slope") == 3 && get(p, "invert") == 0 && get(p, "auto") == 100);
+    CHECK(get(p, "crushAmt") == 0 && get(p, "lossAmt") == 0 && get(p, "djFilter") == 0 && get(p, "lossStyle") == 0);
     CHECK(p.getNumPrograms() == 41 && p.getLatencySamples() == 0 && p.getTailLengthSeconds() == 0);
-    std::cout << "ok   identity (Rust / Dwks / com.dripworks.rust / 31 params / 41 presets)\n";
+    std::cout << "ok   identity (Rust / Dwks / com.dripworks.rust / 35 params v1-4 / 41 presets / 0.2.0)\n";
+}
+
+// ================================ 1b. C++ <-> JS Macro Mapping Golden Parity ================================
+static void testMappingVectors()
+{
+    const juce::File vecFile = juce::File(RUST_GOLDEN_DIR).getChildFile("mapping-vectors.json");
+    CHECK(vecFile.existsAsFile());
+    const auto parsed = juce::JSON::parse(vecFile);
+    CHECK(parsed.isObject());
+    CHECK(parsed.getProperty("version", "").toString() == "0.2.0");
+    const double tol = (double) parsed.getProperty("tolerance", 1e-6);
+
+    const auto* deriveArr = parsed.getProperty("derive", {}).getArray();
+    CHECK(deriveArr != nullptr && deriveArr->size() == 89);
+    const auto close = [tol](double a, double b) { return std::abs(a - b) <= tol; };
+    if (deriveArr != nullptr)
+    {
+        for (const auto& entry : *deriveArr)
+        {
+            const auto inObj = entry.getProperty("input", {});
+            const auto outObj = entry.getProperty("output", {});
+            rust::macros::MacroInput in;
+            in.preamp    = (double) inObj.getProperty("preamp", 0.0);
+            in.stereo    = (double) inObj.getProperty("stereo", 0.0);
+            in.crushAmt  = (double) inObj.getProperty("crushAmt", 0.0);
+            in.lossAmt   = (double) inObj.getProperty("lossAmt", 0.0);
+            in.lossStyle = (double) inObj.getProperty("lossStyle", 0.0);
+            in.djFilter  = (double) inObj.getProperty("djFilter", 0.0);
+            in.mix       = (double) inObj.getProperty("mix", 100.0);
+            in.output    = (double) inObj.getProperty("output", 0.0);
+
+            const auto d = rust::macros::deriveParams(in);
+            CHECK(close(d.preamp,      (double) outObj.getProperty("preamp", 0.0)));
+            CHECK(d.bits        == (int) outObj.getProperty("bits", 0));
+            CHECK(d.dcShift     == (int) outObj.getProperty("dcShift", 0));
+            CHECK(close(d.dither,      (double) outObj.getProperty("dither", 0.0)));
+            CHECK(close(d.rate,        (double) outObj.getProperty("rate", 44100.0)));
+            CHECK(close(d.jitter,      (double) outObj.getProperty("jitter", 0.0)));
+            CHECK(d.approxOn    == (int) outObj.getProperty("approxOn", 1));
+            CHECK(close(d.approxDev,   (double) outObj.getProperty("approxDev", 0.0)));
+            CHECK(d.imagesOn    == (int) outObj.getProperty("imagesOn", 0));
+            CHECK(close(d.imagesShift, (double) outObj.getProperty("imagesShift", 0.0)));
+            CHECK(d.fType       == (int) outObj.getProperty("fType", 0));
+            CHECK(d.fOrder      == (int) outObj.getProperty("fOrder", 1));
+            CHECK(close(d.cutoff,      (double) outObj.getProperty("cutoff", 20000.0)));
+            CHECK(close(d.reso,        (double) outObj.getProperty("reso", 0.0)));
+            CHECK(close(d.mix,         (double) outObj.getProperty("mix", 100.0)));
+            CHECK(close(d.output,      (double) outObj.getProperty("output", 0.0)));
+            CHECK(d.bypass      == (int) outObj.getProperty("bypass", 0));
+            CHECK(d.autoGain    == (int) outObj.getProperty("autoGain", 0));
+            CHECK(close(d.loss,        (double) outObj.getProperty("loss", 0.0)));
+            CHECK(close(d.speed,       (double) outObj.getProperty("speed", 100.0)));
+            CHECK(close(d.drop,        (double) outObj.getProperty("drop", 0.0)));
+            CHECK(d.fill        == (int) outObj.getProperty("fill", 1));
+            CHECK(d.keep        == (int) outObj.getProperty("keep", 0));
+            CHECK(d.ear         == (int) outObj.getProperty("ear", 0));
+            CHECK(close(d.gate,        (double) outObj.getProperty("gate", -96.0)));
+            CHECK(d.stereo      == (int) outObj.getProperty("stereo", 0));
+            CHECK(close(d.lowCut,      (double) outObj.getProperty("lowCut", 20.0)));
+            CHECK(close(d.highCut,     (double) outObj.getProperty("highCut", 20000.0)));
+            CHECK(d.slope       == (int) outObj.getProperty("slope", 3));
+            CHECK(d.invert      == (int) outObj.getProperty("invert", 0));
+            CHECK(close(d.autoAmt,     (double) outObj.getProperty("auto", 100.0)));
+            CHECK(juce::String(rust::macros::formatDjFilter(in.djFilter)) == entry.getProperty("filterText", "").toString());
+        }
+    }
+
+    const auto* migrateArr = parsed.getProperty("migrate", {}).getArray();
+    CHECK(migrateArr != nullptr && migrateArr->size() == 10);
+    if (migrateArr != nullptr)
+    {
+        for (const auto& entry : *migrateArr)
+        {
+            const auto inObj = entry.getProperty("input", {});
+            const auto outObj = entry.getProperty("output", {});
+            rust::macros::LegacyInput old;
+            old.bits    = (double) inObj.getProperty("bits", 0.0);
+            old.rate    = (double) inObj.getProperty("rate", 44100.0);
+            old.loss    = (double) inObj.getProperty("loss", 0.0);
+            old.speed   = (double) inObj.getProperty("speed", 100.0);
+            old.drop    = (double) inObj.getProperty("drop", 0.0);
+            old.fill    = (double) inObj.getProperty("fill", 0.0);
+            old.fType   = (double) inObj.getProperty("fType", 0.0);
+            old.cutoff  = (double) inObj.getProperty("cutoff", 20000.0);
+            old.lowCut  = (double) inObj.getProperty("lowCut", 20.0);
+            old.highCut = (double) inObj.getProperty("highCut", 20000.0);
+            const auto m = rust::macros::migrateLegacyParams(old);
+            CHECK(close(m.crushAmt, (double) outObj.getProperty("crushAmt", 0.0)));
+            CHECK(close(m.lossAmt,  (double) outObj.getProperty("lossAmt", 0.0)));
+            CHECK(m.lossStyle == (int) outObj.getProperty("lossStyle", 0));
+            CHECK(close(m.djFilter, (double) outObj.getProperty("djFilter", 0.0)));
+        }
+    }
+    std::cout << "ok   C++ mapping == mapping-vectors.json (89 derive + 10 migrate vectors within 1e-6)\n";
 }
 
 // ================================ 2. State & Crumb Cross-Load Isolation ================================
@@ -243,7 +333,7 @@ static void testState()
         juce::MemoryBlock m, m2;
         a.getStateInformation(m);
         auto xml = juce::AudioProcessor::getXmlFromBinary(m.getData(), (int) m.getSize());
-        CHECK(xml != nullptr && xml->hasTagName("RUST") && xml->getIntAttribute("stateVersion") == 1);
+        CHECK(xml != nullptr && xml->hasTagName("RUST") && xml->getIntAttribute("stateVersion") == 2);
         load(b, m);
         b.getStateInformation(m2);
         CHECK(m == m2);
@@ -257,14 +347,94 @@ static void testState()
         }
     }
 
+    // Legacy 0.1.x state (without macro IDs) loads cleanly and migrates best-effort
+    {
+        Proc m;
+        // 0.1.1 56k stream state (31 legacy params only, stateVersion="1")
+        const juce::String old56k =
+            R"(<RUST stateVersion="1" preset="28" slotA="0;0,0.5,0,0,0.5,0,1,0.5,0,0,0,1,1,0,1,0.6666667,0,0,1,0,0,0,0,0,0,0,1,0.4285714,0,1">)"
+            R"(<PARAM id="preamp" value="3"/><PARAM id="bits" value="16"/><PARAM id="rate" value="22000"/>)"
+            R"(<PARAM id="loss" value="70"/><PARAM id="speed" value="40"/><PARAM id="drop" value="6"/><PARAM id="fill" value="1"/>)"
+            R"(<PARAM id="lowCut" value="160"/><PARAM id="highCut" value="6300"/><PARAM id="stereo" value="0"/>)"
+            R"(<PARAM id="mix" value="100"/><PARAM id="output" value="2.6"/></RUST>)";
+        load(m, blob(old56k));
+        CHECK(std::abs(get(m, "preamp") - 3.0f) < 1e-5f && std::abs(get(m, "output") - 2.6f) < 1e-5f);
+        CHECK(std::abs(get(m, "crushAmt") - 23.1f) < 1e-5f);
+        CHECK(std::abs(get(m, "lossAmt") - 92.2f) < 1e-5f);
+        CHECK((int) get(m, "lossStyle") == 0);
+        CHECK(std::abs(get(m, "djFilter") - 33.6f) < 1e-5f);
+        CHECK(m.codecOn());
+        // Save -> reload after migration writes stateVersion="2" and is bit-exact
+        juce::MemoryBlock saved, resaved;
+        m.getStateInformation(saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), (int) saved.getSize());
+        CHECK(xml != nullptr && xml->getIntAttribute("stateVersion") == 2);
+        Proc m2;
+        load(m2, saved);
+        m2.getStateInformation(resaved);
+        CHECK(saved == resaved);
+
+        // Legacy slow smear detection (loss > 15, speed <= 20, drop <= 5 -> smear)
+        const juce::String oldSmear =
+            R"(<RUST stateVersion="1"><PARAM id="bits" value="0"/><PARAM id="rate" value="44100"/>)"
+            R"(<PARAM id="loss" value="62"/><PARAM id="speed" value="0"/><PARAM id="drop" value="0"/>)"
+            R"(<PARAM id="fill" value="0"/><PARAM id="lowCut" value="40"/><PARAM id="highCut" value="14000"/></RUST>)";
+        load(m, blob(oldSmear));
+        CHECK(get(m, "crushAmt") == 0.0f && std::abs(get(m, "lossAmt") - 66.2f) < 1e-5f
+              && (int) get(m, "lossStyle") == 2 && std::abs(get(m, "djFilter") - 9.3f) < 1e-5f);
+
+        // Legacy fType=1 (LP) migration
+        const juce::String oldLp =
+            R"(<RUST stateVersion="1"><PARAM id="bits" value="12"/><PARAM id="rate" value="26040"/>)"
+            R"(<PARAM id="fType" value="1"/><PARAM id="cutoff" value="4000"/></RUST>)";
+        load(m, blob(oldLp));
+        CHECK(std::abs(get(m, "crushAmt") - 32.9f) < 1e-5f && std::abs(get(m, "djFilter") - (-33.0f)) < 1e-5f);
+
+        // 0.2.0 state with macro IDs does NOT trigger legacy migration even if legacy params are non-default
+        const juce::String v2State =
+            R"(<RUST stateVersion="2"><PARAM id="bits" value="4"/><PARAM id="rate" value="2000"/><PARAM id="loss" value="90"/>)"
+            R"(<PARAM id="crushAmt" value="0"/><PARAM id="lossAmt" value="0"/><PARAM id="djFilter" value="0"/><PARAM id="lossStyle" value="2"/></RUST>)";
+        load(m, blob(v2State));
+        CHECK(get(m, "crushAmt") == 0.0f && get(m, "lossAmt") == 0.0f && get(m, "djFilter") == 0.0f && (int) get(m, "lossStyle") == 2);
+    }
+
+    // All 41 presets round-trip accurately and never write back to inert legacy params
+    {
+        Proc pr;
+        set(pr, { { "bits", 7 }, { "rate", 9200 }, { "loss", 55 } });
+        for (int idx = 0; idx < rust::numPresets; ++idx)
+        {
+            pr.setCurrentProgram(idx);
+            const auto& exp = rust::presets[idx];
+            CHECK(pr.getCurrentProgram() == idx && pr.presetName() == juce::String::fromUTF8(exp.name));
+            CHECK(std::abs(get(pr, "preamp") - exp.preamp) < 1e-5f);
+            CHECK(std::abs(get(pr, "stereo") - exp.stereo) < 1e-5f);
+            CHECK(std::abs(get(pr, "crushAmt") - exp.crushAmt) < 1e-5f);
+            CHECK(std::abs(get(pr, "lossAmt") - exp.lossAmt) < 1e-5f);
+            CHECK(std::abs(get(pr, "lossStyle") - exp.lossStyle) < 1e-5f);
+            CHECK(std::abs(get(pr, "djFilter") - exp.djFilter) < 1e-5f);
+            CHECK(std::abs(get(pr, "mix") - exp.mix) < 1e-5f);
+            CHECK(std::abs(get(pr, "output") - exp.output) < 1e-5f);
+            // Inert legacy params untouched (zero host automation churn)
+            CHECK(get(pr, "bits") == 7.0f && get(pr, "rate") == 9200.0f && get(pr, "loss") == 55.0f);
+
+            juce::MemoryBlock s1, s2;
+            pr.getStateInformation(s1);
+            Proc pr2;
+            load(pr2, s1);
+            pr2.getStateInformation(s2);
+            CHECK(s1 == s2 && pr2.getCurrentProgram() == idx);
+        }
+    }
+
     // Rust MUST reject Crumb <CRUMB> sessions and hostile/malformed XML so sessions never cross-load
     Proc p;
-    set(p, { { "bits", 7 }, { "preamp", 15.5f } });
+    set(p, { { "crushAmt", 42.5f }, { "preamp", 15.5f } });
     CHECK(!rust::isFlatRustXml(R"(<CRUMB stateVersion="4"><PARAM id="bits" value="3"/></CRUMB>)"));
     CHECK(!rust::isFlatRustXml(R"(<SNAP><PARAM id="bits" value="3"/></SNAP>)"));
-    CHECK(rust::isFlatRustXml(R"(<RUST stateVersion="1"><PARAM id="bits" value="3"/></RUST>)"));
-    load(p, blob(R"(<CRUMB stateVersion="4"><PARAM id="bits" value="3"/><PARAM id="preamp" value="0"/></CRUMB>)"));
-    CHECK(get(p, "bits") == 7 && get(p, "preamp") == 15.5f); // untouched!
+    CHECK(rust::isFlatRustXml(R"(<RUST stateVersion="2"><PARAM id="crushAmt" value="35"/></RUST>)"));
+    load(p, blob(R"(<CRUMB stateVersion="4"><PARAM id="crushAmt" value="10"/><PARAM id="preamp" value="0"/></CRUMB>)"));
+    CHECK(get(p, "crushAmt") == 42.5f && get(p, "preamp") == 15.5f); // untouched!
 
     for (auto* bad : { "<RUST>&#x", "<RUST><a></RUST>", "<RUST><PARAM id='bits' value='3'/></BROKEN>",
                        R"(<!DOCTYPE RUST [<!ENTITY a "x">]><RUST/>)", "<RUST/>trailing", "junk<RUST/>",
@@ -272,7 +442,7 @@ static void testState()
     {
         CHECK(!rust::isFlatRustXml(bad));
         load(p, blob(bad));
-        CHECK(get(p, "bits") == 7 && get(p, "preamp") == 15.5f);
+        CHECK(get(p, "crushAmt") == 42.5f && get(p, "preamp") == 15.5f);
     }
 
     // Truncated/fuzzed state never crashes
@@ -284,51 +454,31 @@ static void testState()
     for (size_t cut = 1; cut + 8 < good.getSize(); ++cut)
         g.setStateInformation(good.getData(), (int) cut);
     CHECK(defaults(g));
-    std::cout << "ok   state round-trip & <RUST> vs <CRUMB> isolation\n";
+    std::cout << "ok   state round-trip, 0.1.x migration, 41 presets round-trip & <RUST> isolation\n";
 }
 
-// ================================ 3. DSP Bit-Exact Parity with Crumb 0.7.0 ================================
-struct Baked { int program; float mix, output; };
-static constexpr Baked baked[] = {
-    { 1, 100, -1 }, { 2, 100, -2 }, { 3, 100, -4 }, { 5, 100, 0 }, { 6, 100, -6 }, { 7, 100, -4 },
-    { 8, 100, -1 }, { 9, 100, -3 }, { 10, 100, -6 }, { 11, 100, -2 }, { 12, 100, -3 }, { 13, 70, -2 },
-    { 14, 100, -2 }, { 15, 100, -3 }, { 16, 60, -2 }, { 17, 100, 0 }, { 18, 100, -2 }, { 19, 100, -1 },
-    { 21, 100, 0 }, { 23, 100, -8 }, { 24, 35, 0 },
-};
-static void sweep(Proc& p, int b)
-{
-    if (b % 8 != 0) return;
-    const double s = b / 8;
-    set(p, "rate", (float) (2000 * std::pow(20.0, 0.5 + 0.5 * std::sin(0.7 * s))));
-    set(p, "cutoff", (float) (200 * std::pow(100.0, 0.5 + 0.5 * std::cos(0.5 * s))));
-    set(p, "reso", (float) (50 + 50 * std::sin(0.9 * s)));
-    set(p, "approxDev", (float) (100 * std::sin(1.3 * s)));
-    set(p, "imagesShift", (float) (50 + 50 * std::sin(0.4 * s)));
-    set(p, "bits", (float) ((b / 8 * 7) % 25));
-    set(p, "jitter", b >= 96 && b < 192 ? 30.0f : 0.0f);
-}
-static juce::String renderAudio(int program, int channels)
+// ================================ 3. DSP Transparency, Macro Curves, Determinism & Safety ================================
+static juce::String renderMacroAudio(int program, int channels)
 {
     Proc p;
-    set(p, "autoGain", 0);
     if (program >= 0)
-    {
         p.setCurrentProgram(program);
-        for (auto& b : baked) if (b.program == program) set(p, { { "mix", b.mix }, { "output", b.output } });
-        if (program == 8 || program == 19) set(p, "dcShift", 1);
-        if (program == 16) set(p, "fOrder", 0);
-    }
     else
-        set(p, { { "preamp", 6.0f }, { "dither", 20.0f }, { "imagesOn", 1.0f }, { "fType", 1.0f } });
+        set(p, erodedMacros);
     prepare(p, 48000, 512, channels);
     juce::AudioBuffer<float> buffer(channels, 512);
     juce::MidiBuffer midi;
     juce::MemoryOutputStream bytes;
-    const bool swept = program == -1 || program == -2;
-    for (int b = 0; b < (swept ? 375 : 188); ++b)
+    const bool swept = program == -1;
+    for (int b = 0; b < (swept ? 120 : 60); ++b)
     {
-        if (swept) sweep(p, b);
-        if (program == -2 && b == 200) prepare(p, 96000, 512, channels);
+        if (swept && b % 4 == 0)
+        {
+            const double t = (double) b / 120.0;
+            set(p, "crushAmt", (float) (t * 100.0));
+            set(p, "lossAmt", (float) (t * 80.0));
+            set(p, "djFilter", (float) (-100.0 + 200.0 * t));
+        }
         for (int c = 0; c < channels; ++c)
             for (int i = 0; i < 512; ++i)
                 buffer.setSample(c, i, groove(b * 512 + i) * (c == 0 ? 1.0f : -0.7f));
@@ -341,19 +491,113 @@ static juce::String renderAudio(int program, int channels)
 
 static void testDsp()
 {
-    // Null test (cleanCrush + neutral filter + codec off at 44.1 kHz = bit-exact pass-through)
+    // Transparency & legacy inertness at defaults (crushAmt=0, lossAmt=0, djFilter=0) at 44.1 kHz:
+    // 1. Cranking inert legacy params produces bit-exact identical output to cleanMacros (0.0 diff) and 0 latency.
+    // 2. Passband magnitude is flat within < 0.001 dB (0.000 dB gain change at 44.1 kHz; approxOn=1 at 21.6 kHz matches CLEAN_PARAMS).
     {
-        Proc p;
-        set(p, cleanCrush), prepare(p, 44100, 256, 2);
-        const auto y = run(p, 256, 2, 4800, [](int i) { return signal(i, 44100); });
-        double err = 0;
-        for (size_t i = 0; i < y.size(); ++i) err = std::max(err, std::abs((double) y[i] - (double) signal((int) i, 44100)));
-        CHECK(err < 1e-6);
+        Proc cleanP, legacyP;
+        set(cleanP, cleanMacros);
+        set(legacyP, { { "bits", 2 }, { "rate", 400 }, { "jitter", 90 }, { "loss", 95 }, { "drop", 50 },
+                       { "lowCut", 4000 }, { "highCut", 300 }, { "fType", 1 }, { "cutoff", 500 } });
+        set(legacyP, cleanMacros);
+        prepare(cleanP, 44100, 256, 2), prepare(legacyP, 44100, 256, 2);
+        CHECK(cleanP.getLatencySamples() == 0 && legacyP.getLatencySamples() == 0);
+        const auto yClean = run(cleanP, 256, 2, 4800, [](int i) { return signal(i, 44100); });
+        const auto yLegacy = run(legacyP, 256, 2, 4800, [](int i) { return signal(i, 44100); });
+        CHECK(yClean == yLegacy);
+
+        // Passband 1 kHz sine transparency (< 0.001 dB RMS error after 100-sample settle)
+        Proc sineP;
+        set(sineP, cleanMacros);
+        prepare(sineP, 44100, 256, 2);
+        const auto sineIn = [](int i) { return (float) (0.5 * std::sin(2.0 * juce::MathConstants<double>::pi * 1000.0 * i / 44100.0)); };
+        const auto ySine = run(sineP, 256, 2, 4800, sineIn);
+        double inSq = 0.0, outSq = 0.0;
+        for (size_t i = 256; i < ySine.size(); ++i)
+        {
+            const double s = (double) sineIn((int) i);
+            inSq += s * s;
+            outSq += (double) ySine[i] * (double) ySine[i];
+        }
+        const double dbDiff = std::abs(10.0 * std::log10(outSq / inSq));
+        CHECK(dbDiff < 0.001);
+
+        // Filter dead zone (+-3%) produces bit-exact identical output to djFilter=0
+        Proc deadPos, deadNeg;
+        set(deadPos, cleanMacros), set(deadPos, "djFilter", 2.9f);
+        set(deadNeg, cleanMacros), set(deadNeg, "djFilter", -2.9f);
+        prepare(deadPos, 44100, 256, 2), prepare(deadNeg, 44100, 256, 2);
+        const auto yDeadPos = run(deadPos, 256, 2, 4800, [](int i) { return signal(i, 44100); });
+        const auto yDeadNeg = run(deadNeg, 256, 2, 4800, [](int i) { return signal(i, 44100); });
+        CHECK(yDeadPos == yClean && yDeadNeg == yClean);
     }
-    // Bounded output under NaN/Inf poison and extreme settings, zero allocations on audio thread
+
+    // LP (-100) cuts highs; HP (+100) cuts lows; centre sweep click-free
+    {
+        const auto rmsTone = [](float djFilter, double hz) {
+            Proc f;
+            set(f, cleanMacros);
+            set(f, "djFilter", djFilter);
+            prepare(f, 48000, 256, 2);
+            const auto out = run(f, 256, 2, 9600, [hz](int i) { return (float) (0.5 * std::sin(2.0 * juce::MathConstants<double>::pi * hz * i / 48000.0)); });
+            double sum = 0;
+            for (size_t i = 4800; i < out.size(); ++i) sum += (double) out[i] * (double) out[i];
+            return std::sqrt(sum / (double) (out.size() - 4800));
+        };
+        CHECK(rmsTone(-100.0f, 3000.0) < 0.01 && rmsTone(-100.0f, 80.0) > 0.25); // LP passes 80 Hz, kills 3 kHz
+        CHECK(rmsTone(100.0f, 80.0) < 0.005 && rmsTone(100.0f, 10000.0) > 0.25); // HP kills 80 Hz, passes 10 kHz
+
+        // Continuous centre-crossing sweep -30 -> +30 on 440 Hz sine produces no click
+        Proc sw;
+        set(sw, cleanMacros);
+        set(sw, "djFilter", -30.0f);
+        prepare(sw, 48000, 64, 2);
+        juce::AudioBuffer<float> buf(2, 64);
+        juce::MidiBuffer midi;
+        float prev = 0.0f, maxDelta = 0.0f;
+        const double w = 2.0 * juce::MathConstants<double>::pi * 440.0 / 48000.0;
+        const float dryMaxDelta = (float) (0.5 * w);
+        for (int b = 0; b < 400; ++b)
+        {
+            set(sw, "djFilter", -30.0f + 60.0f * (float) b / 399.0f);
+            for (int i = 0; i < 64; ++i)
+            {
+                const float s = (float) (0.5 * std::sin(w * (b * 64 + i)));
+                buf.setSample(0, i, s), buf.setSample(1, i, s);
+            }
+            sw.processBlock(buf, midi);
+            for (int i = 0; i < 64; ++i)
+            {
+                const float cur = buf.getSample(0, i);
+                if (b > 20) maxDelta = std::max(maxDelta, std::abs(cur - prev));
+                prev = cur;
+            }
+        }
+        CHECK(maxDelta < dryMaxDelta * 1.5f);
+    }
+
+    // Loss styles: repeat/silence/smear all engage codec (latency 2048) at lossAmt > 0 and return to 0 at lossAmt = 0
+    for (int style = 0; style < 3; ++style)
     {
         Proc p;
-        set(p, erodedPreset);
+        set(p, cleanMacros);
+        set(p, "lossStyle", (float) style);
+        prepare(p, 48000, 512, 2);
+        CHECK(p.getLatencySamples() == 0);
+        set(p, "lossAmt", 65.0f);
+        CHECK(p.getLatencySamples() == 2048);
+        const auto y = run(p, 512, 2, 12000, [](int i) { return groove(i); });
+        double energy = 0;
+        for (float v : y) { CHECK(std::isfinite(v)); energy += (double) v * (double) v; }
+        CHECK(energy > 1.0);
+        set(p, "lossAmt", 0.0f);
+        CHECK(p.getLatencySamples() == 0);
+    }
+
+    // Bounded output under NaN/Inf poison and extreme macro settings, zero allocations on audio thread
+    {
+        Proc p;
+        set(p, erodedMacros);
         prepare(p, 48000, 512, 2);
         CHECK(p.getLatencySamples() == 2048);
         audioAllocations = 0;
@@ -361,41 +605,12 @@ static void testDsp()
         CHECK(audioAllocations.load() == 0);
         for (float v : y) CHECK(std::isfinite(v) && std::abs(v) < 100.0f);
     }
-    // Bit-exact match against Crumb 0.7.0 golden audio hashes on matching Linux x86_64 glibc
-    CHECK(renderAudio(-1, 2) == renderAudio(-1, 2));
-#if JUCE_LINUX && JUCE_INTEL && JUCE_64BIT
-    juce::MemoryOutputStream math;
-    for (int i = 1; i <= 256; ++i)
-    {
-        volatile double input = i * 0.123456789;
-        const double x = input;
-        const double values[] = { std::sin(x), std::cos(x), std::tan(x), std::exp(-x), std::exp2(x),
-                                  std::log(x), std::log2(x), std::log1p(x), std::tanh(x), std::pow(x, 0.37) };
-        math.write(values, sizeof(values));
-    }
-    const bool matchingMath = sha(math) == "07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c";
-    const bool ci = std::getenv("GITHUB_ACTIONS") != nullptr;
-    if (matchingMath && !ci)
-    {
-        struct Golden { int program, channels; const char* hash; };
-        const Golden sounds[] = {
-            { -2, 2, "6b4a7e3db119bd7953b329a5a71f07bf5c5e02f5050930ea45c399f2cc6a9e7f" },
-            { -1, 2, "445d8085bf79a75d05fe72045b84b65e4c8aa564bd33a06d2f08e4b152a95311" },
-            {  0, 2, "9befbda2d1f1802ffc80fb83aa9b18bfaff9ff65a1f1b7d6eaee8e8045ff6f2e" },
-            {  3, 2, "0a5f81fb7826e543082c8481504d80d3aa7146abab6cbee700910980db691a6a" },
-            {  7, 2, "207c8748b4b37579268869a2ea55574577be87d247afa3a512db012432a77781" },
-            { 19, 2, "694c5e0dcc767629da7070f9b1ab69297537b1b92b728607603bcdaa85111f34" },
-            { 23, 2, "3dd38314799190f0b3a37c7cdacbc1465a9fc03864e2b7a1ba2d85def5c6e6e6" },
-        };
-        for (const auto& s : sounds)
-            CHECK(renderAudio(s.program, s.channels) == s.hash);
-        std::cout << "ok   DSP bit-exact parity with Crumb 0.7.0 (7 golden audio hashes verified)\n";
-    }
-    else
-        std::cout << "ok   DSP determinism, null, codec latency, poison, zero audio-thread allocs\n";
-#else
-    std::cout << "ok   DSP determinism, null, codec latency, poison, zero audio-thread allocs\n";
-#endif
+
+    // Determinism across repeated runs
+    CHECK(renderMacroAudio(-1, 2) == renderMacroAudio(-1, 2));
+    CHECK(renderMacroAudio(28, 2) == renderMacroAudio(28, 2));
+    CHECK(renderMacroAudio(30, 2) == renderMacroAudio(30, 2));
+    std::cout << "ok   DSP null/transparency, legacy inertness, DJ filter sweep, 3 loss styles, poison, zero audio-thread allocs\n";
 }
 
 // ================================ 4. o8 Visualizer Parity vs Reference PNGs ================================
@@ -577,7 +792,37 @@ static void testWagonParity()
         dryEroded.mix = 0;
         dryEroded.speed = 100;
         CHECK(countDiff(baseG, engine.frame(deriveEffects(dryEroded), 0.4)) == 0);
-        std::cout << "ok   all 15 knobs + selectors drive o8 visualizer & mix=0 returns clean\n";
+
+        // Verify all 6 macro controls + 2 steppers visibly drive the o8 visualizer via rust::macros::deriveParams
+        const auto macroRaw = [](rust::macros::MacroInput in) {
+            const auto m = rust::macros::deriveParams(in);
+            RawParams p;
+            p.preamp = m.preamp; p.bits = (double) m.bits; p.dither = m.dither; p.rate = m.rate;
+            p.jitter = m.jitter; p.approxOn = (double) m.approxOn; p.approxDev = m.approxDev;
+            p.imagesOn = (double) m.imagesOn; p.imagesShift = m.imagesShift; p.fType = (double) m.fType;
+            p.cutoff = m.cutoff; p.reso = m.reso; p.mix = m.mix; p.output = m.output;
+            p.loss = m.loss; p.speed = m.speed; p.drop = m.drop; p.fill = (double) m.fill;
+            p.keep = (double) m.keep; p.ear = (double) m.ear; p.stereo = (double) m.stereo;
+            p.lowCut = m.lowCut; p.highCut = m.highCut; p.slope = (double) m.slope;
+            return p;
+        };
+        const auto changedFromCleanMacro = [&](auto mutate) {
+            rust::macros::MacroInput in;
+            mutate(in);
+            return countDiff(baseG, engine.frame(deriveEffects(macroRaw(in)), 0.4));
+        };
+        CHECK(changedFromCleanMacro([](auto&) {}) == 0);
+        CHECK(changedFromCleanMacro([](auto& m) { m.preamp = 24; }) > 20);
+        CHECK(changedFromCleanMacro([](auto& m) { m.crushAmt = 75; }) > 100);
+        CHECK(changedFromCleanMacro([](auto& m) { m.lossAmt = 70; }) > 100);
+        CHECK(changedFromCleanMacro([](auto& m) { m.djFilter = -65; }) > 100);
+        CHECK(changedFromCleanMacro([](auto& m) { m.djFilter = 65; }) > 100);
+        CHECK(changedFromCleanMacro([](auto& m) { m.output = -12; }) > 500);
+        CHECK(changedFromCleanMacro([](auto& m) { m.stereo = 2; }) > 500);
+        const Grid repG = engine.frame(deriveEffects(macroRaw({ 0, 0, 0, 75, 0, 0, 100, 0 })), 0.4);
+        const Grid smearG = engine.frame(deriveEffects(macroRaw({ 0, 0, 0, 75, 2, 0, 100, 0 })), 0.4);
+        CHECK(countDiff(repG, smearG) > 50);
+        std::cout << "ok   all 6 macro knobs + 2 steppers & legacy signals drive o8 visualizer\n";
     }
 }
 
@@ -591,16 +836,18 @@ static void testEditor()
     auto& timer = dynamic_cast<juce::Timer&>(*e);
     timer.stopTimer();
 
-    CHECK(e->getWidth() == 1120 && e->getHeight() == 816 && e->isResizable());
+    CHECK(e->getWidth() == 1120 && e->getHeight() == 768 && e->isResizable());
     for (int pct : { 50, 150, 200, 100 })
     {
-        e->setSize(1120 * pct / 100, 816 * pct / 100);
-        CHECK(e->getWidth() == 1120 * pct / 100 && e->getHeight() == 816 * pct / 100 && p.editorWidth == e->getWidth());
+        e->setSize(1120 * pct / 100, 768 * pct / 100);
+        CHECK(e->getWidth() == 1120 * pct / 100 && e->getHeight() == 768 * pct / 100 && p.editorWidth == e->getWidth());
         CHECK(e->createComponentSnapshot(e->getLocalBounds()).isValid());
     }
 
-    // No A/B, randomize, play, join beta, or Crumb viz switcher
-    for (auto* gone : { "A", "B", "randomize", "viz-", "viz", "viz+", "play", "beta", "verb", "gate", "autoGain" })
+    // No A/B, randomize, play, join beta, Crumb viz switcher, or removed legacy bottom-deck controls
+    for (auto* gone : { "A", "B", "randomize", "viz-", "viz", "viz+", "play", "beta", "verb", "gate", "autoGain",
+                        "bits", "rate", "jitter", "dither", "approxDev", "imagesShift", "loss", "speed", "drop",
+                        "lowCut", "highCut", "reso", "ear-", "ear+", "fill-", "fill+", "keep-", "keep+", "slope-", "slope+" })
         CHECK(find(*e, gone) == nullptr);
 
     const auto cellsOf = [&](const juce::String& id) {
@@ -611,11 +858,19 @@ static void testEditor()
     CHECK(cellsOf("preset") == juce::Rectangle<int>(58, 1, 24, 1));
     CHECK(cellsOf("next") == juce::Rectangle<int>(82, 1, 3, 1));
 
+    // Symmetric 6-knob row (equal pitch 22, 14-cell width, 15-cell centres [15,37,59,81,103,125]) + 2 centred steppers
+    const juce::StringArray knobIds { "preamp", "crushAmt", "lossAmt", "djFilter", "mix", "output" };
+    for (int i = 0; i < knobIds.size(); ++i)
+        CHECK(cellsOf(knobIds[i]) == juce::Rectangle<int>(15 + 22 * i - 7, 33, 14, 8));
+    CHECK(cellsOf("stereo-") == juce::Rectangle<int>(9, 42, 3, 1));
+    CHECK(cellsOf("stereo+") == juce::Rectangle<int>(18, 42, 3, 1));
+    CHECK(cellsOf("lossStyle-") == juce::Rectangle<int>(53, 42, 3, 1));
+    CHECK(cellsOf("lossStyle+") == juce::Rectangle<int>(62, 42, 3, 1));
+
     const juce::StringArray allControls {
         "prev", "preset", "next",
-        "preamp", "bits", "rate", "jitter", "dither", "approxDev", "imagesShift",
-        "loss", "speed", "drop", "lowCut", "highCut", "reso", "mix", "output",
-        "stereo-", "stereo+", "ear-", "ear+", "fill-", "fill+", "keep-", "keep+", "slope-", "slope+"
+        "preamp", "crushAmt", "lossAmt", "djFilter", "mix", "output",
+        "stereo-", "stereo+", "lossStyle-", "lossStyle+"
     };
     for (int i = 0; i < allControls.size(); ++i)
     {
@@ -624,24 +879,36 @@ static void testEditor()
         for (int j = i + 1; j < allControls.size(); ++j)
             CHECK(!c->getBoundsInParent().intersects(find(*e, allControls[j])->getBoundsInParent()));
     }
-    CHECK(find(*e, "bits")->getParentComponent()->getNumChildComponents() == allControls.size() + 1); // + presetMenu
+    CHECK(find(*e, "crushAmt")->getParentComponent()->getNumChildComponents() == allControls.size() + 1); // + presetMenu
 
-    // Special knob mechanics: off positions & inverted rate dial
-    auto* bits = dynamic_cast<juce::Slider*>(find(*e, "bits"));
-    auto* approx = dynamic_cast<juce::Slider*>(find(*e, "approxDev"));
-    auto* images = dynamic_cast<juce::Slider*>(find(*e, "imagesShift"));
-    auto* rate = dynamic_cast<juce::Slider*>(find(*e, "rate"));
-    bits->setValue(1.06, juce::sendNotificationSync), CHECK(get(p, "bits") == 0 && bits->getTextFromValue(0) == "off");
-    bits->setValue(1.0, juce::sendNotificationSync), CHECK(get(p, "bits") == 24);
-    bits->setValue(0.0, juce::sendNotificationSync), CHECK(get(p, "bits") == 1);
-    approx->setValue(-0.06, juce::sendNotificationSync), CHECK(get(p, "approxOn") == 0 && approx->getTextFromValue(0) == "off");
-    approx->setValue(0.75, juce::sendNotificationSync), CHECK(get(p, "approxOn") == 1 && get(p, "approxDev") == 50);
-    images->setValue(0.0, juce::sendNotificationSync), CHECK(get(p, "imagesOn") == 1 && get(p, "imagesShift") == 0);
-    images->setValue(-0.06, juce::sendNotificationSync), CHECK(get(p, "imagesOn") == 0);
-    rate->setValue(0.0, juce::sendNotificationSync), CHECK(get(p, "rate") == 44100 && rate->getTextFromValue(0) == "44.1 kHz");
-    rate->setValue(1.0, juce::sendNotificationSync), CHECK(get(p, "rate") == 44 && rate->getTextFromValue(0) == "44 Hz");
-    rate->setValue(rate->getValueFromText("9.2k"), juce::sendNotificationSync), CHECK(get(p, "rate") == 9200);
-    rate->setValue(rate->getDoubleClickReturnValue(), juce::sendNotificationSync), CHECK(get(p, "rate") == 26040);
+    // Macro knob mechanics: crush, loss, bipolar DJ filter value formatting & text entry
+    auto* crush = dynamic_cast<juce::Slider*>(find(*e, "crushAmt"));
+    auto* loss = dynamic_cast<juce::Slider*>(find(*e, "lossAmt"));
+    auto* filter = dynamic_cast<juce::Slider*>(find(*e, "djFilter"));
+    crush->setValue(0.35, juce::sendNotificationSync);
+    CHECK(std::abs(get(p, "crushAmt") - 35.0f) < 1e-5f && crush->getTextFromValue(0) == "35%");
+    crush->setValue(crush->getDoubleClickReturnValue(), juce::sendNotificationSync);
+    CHECK(get(p, "crushAmt") == 0.0f && crush->getTextFromValue(0) == "0%");
+
+    loss->setValue(0.58, juce::sendNotificationSync);
+    CHECK(std::abs(get(p, "lossAmt") - 58.0f) < 1e-5f && loss->getTextFromValue(0) == "58%");
+    loss->setValue(loss->getDoubleClickReturnValue(), juce::sendNotificationSync);
+    CHECK(get(p, "lossAmt") == 0.0f);
+
+    filter->setValue(0.5, juce::sendNotificationSync);
+    CHECK(get(p, "djFilter") == 0.0f && filter->getTextFromValue(0) == "off");
+    filter->setValue(0.0, juce::sendNotificationSync);
+    CHECK(get(p, "djFilter") == -100.0f && filter->getTextFromValue(0) == "lp 180 Hz");
+    filter->setValue(1.0, juce::sendNotificationSync);
+    CHECK(get(p, "djFilter") == 100.0f && filter->getTextFromValue(0) == "hp 7.0 kHz");
+    filter->setValue(0.25, juce::sendNotificationSync);
+    CHECK(filter->getTextFromValue(0) == "lp 1.8 kHz");
+    filter->setValue(0.75, juce::sendNotificationSync);
+    CHECK(filter->getTextFromValue(0) == "hp 406 Hz");
+    filter->setValue(filter->getValueFromText("lp 180 Hz"), juce::sendNotificationSync);
+    CHECK(std::abs(get(p, "djFilter") - (-100.0f)) < 0.2f);
+    filter->setValue(filter->getValueFromText("off"), juce::sendNotificationSync);
+    CHECK(get(p, "djFilter") == 0.0f);
 
     // Preset menu: opens with 41 factory presets + save, clicks load and close
     auto* menu = find(*e, "presetMenu");
@@ -649,14 +916,16 @@ static void testEditor()
     dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick();
     CHECK(menu->isVisible() && menu->getNumChildComponents() == rust::numPresets + 1);
     dynamic_cast<juce::Button*>(find(*menu, "preset28"))->onClick();
-    CHECK(!menu->isVisible() && p.preset == 28 && p.presetName() == "56k stream");
+    CHECK(!menu->isVisible() && p.preset == 28 && p.presetName() == "56k stream"
+          && std::abs(get(p, "crushAmt") - 32.0f) < 1e-5f && std::abs(get(p, "lossAmt") - 58.0f) < 1e-5f
+          && std::abs(get(p, "djFilter") - (-24.0f)) < 1e-5f);
     dynamic_cast<juce::Button*>(find(*e, "next"))->onClick();
     CHECK(p.preset == 29);
     dynamic_cast<juce::Button*>(find(*e, "prev"))->onClick();
     CHECK(p.preset == 28);
 
-    // Selectors step and wrap
-    for (auto [id, count] : { std::pair { "stereo", 3 }, { "ear", 2 }, { "fill", 2 }, { "keep", 2 }, { "slope", 8 } })
+    // Selectors step and wrap (stereo: 3, lossStyle: 3)
+    for (auto [id, count] : { std::pair { "stereo", 3 }, { "lossStyle", 3 } })
     {
         set(p, id, 0);
         for (int k = 1; k <= count; ++k)
@@ -675,7 +944,7 @@ static void testEditor()
     {
         Proc mp;
         mp.scope.clock = testClock, testMs = 0;
-        set(mp, cleanPreset), prepare(mp, 48000, 512, 2);
+        set(mp, cleanMacros), prepare(mp, 48000, 512, 2);
         std::unique_ptr<juce::AudioProcessorEditor> me(mp.createEditor());
         auto& mt = dynamic_cast<juce::Timer&>(*me);
         mt.stopTimer();
@@ -691,7 +960,7 @@ static void testEditor()
         CHECK(allBg(restShot));
         CHECK(!allBg(me->createComponentSnapshot({ 3 * 8, 16, 6 * 8, 16 })));         // "Rust" title stays
         CHECK(!allBg(me->createComponentSnapshot({ 127 * 8, 16, 10 * 8, 16 })));      // "daveydidit" stays
-        CHECK(!allBg(me->createComponentSnapshot({ 128 * 8, 38 * 16, 11 * 8, 16 }))); // body output dB stays
+        CHECK(!allBg(me->createComponentSnapshot({ 118 * 8, 40 * 16, 14 * 8, 16 }))); // body output dB stays
         for (float gainDb : { 2.6f, -4.0f, 12.0f, -24.0f, 0.0f })
         {
             set(mp, "output", gainDb);
@@ -733,8 +1002,21 @@ static int renderShots(const juce::String& outDirPath, float scale)
         else std::cout << "Saved " << out.getFullPathName() << " (" << img.getWidth() << "x" << img.getHeight() << ")\n";
     };
 
-    snapState(cleanPreset,  "native-clean.png",  0.4, "clean");
-    snapState(erodedPreset, "native-eroded.png", 6.2, "eroded");
+    snapState(cleanMacros,  "native-clean.png",  0.4, "clean");
+    snapState(erodedMacros, "native-eroded.png", 6.2, "eroded");
+    {
+        Proc p;
+        p.setCurrentProgram(28); // 56k stream (site default live preset)
+        prepare(p, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        dynamic_cast<juce::Timer&>(*e).stopTimer();
+        rust::PictureHold h { 0.4, {} };
+        rust::holdPicture(*e, &h);
+        const auto img = e->createComponentSnapshot(e->getLocalBounds(), true, scale);
+        const auto out = dir.getChildFile("native-56k.png");
+        if (savePng(img, out) != 0) ++bad;
+        else std::cout << "Saved " << out.getFullPathName() << " (" << img.getWidth() << "x" << img.getHeight() << ")\n";
+    }
     return bad;
 }
 
@@ -764,6 +1046,7 @@ int main(int argc, char** argv)
     }
 
     testIdentity();
+    testMappingVectors();
     testState();
     testDsp();
     testWagonParity();

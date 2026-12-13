@@ -7,14 +7,18 @@ using namespace juce;
 namespace
 {
 // ============================ FROZEN — never rename/reorder semantics ============================
-// Exact parameter IDs, order, ranges, defaults, and DSP as Crumb 0.7.0.
+// Indices 0..30: frozen Crumb 0.7.0 / Rust 0.1.x parameter IDs (preserved for state compatibility;
+// inert for sound in 0.2.0 except preamp, mix, output, bypass, stereo — macros win without write-back).
+// Indices 31..34: Rust 0.2.0 macro parameters appended at end (ParameterID version hint 4).
 const char* const ids[] = { "preamp", "bits",     "dcShift", "dither", "rate",   "jitter", "approxOn", "approxDev", "imagesOn",
                             "imagesShift", "fType", "fOrder", "cutoff", "reso", "mix",    "output", "bypass", "autoGain",
                             "loss",   "speed",    "drop",    "fill",   "keep",   "ear",    "gate",     "stereo",    "lowCut",
-                            "highCut", "slope",   "invert",  "auto" };
+                            "highCut", "slope",   "invert",  "auto",
+                            "crushAmt", "lossAmt", "djFilter", "lossStyle" };
 // =================================================================================================
 enum { Preamp, Bits, DcShift, Dither, Rate, Jitter, ApproxOn, ApproxDev, ImagesOn, ImagesShift, FType, FOrder, Cutoff, Reso, Mix, Output, Bypass, AutoGain,
-       Loss, Speed, Drop, Fill, Keep, Ear, Gate, Stereo, LowCut, HighCut, Slope, Invert, Auto, numParams };
+       Loss, Speed, Drop, Fill, Keep, Ear, Gate, Stereo, LowCut, HighCut, Slope, Invert, Auto,
+       CrushAmt, LossAmt, DjFilter, LossStyle, numParams };
 static_assert(numParams == rust::numParams);
 constexpr int numSound = numParams - 1; // presets and A/B slots: every parameter but bypass, k -> ids[k < Bypass ? k : k + 1]
 int sound(int k) { return k < Bypass ? k : k + 1; }
@@ -42,6 +46,28 @@ AudioProcessorValueTreeState::ParameterLayout layout()
     };
     auto parse = [](const String& t) { return (float) (t.replace(CharPointer_UTF8("\xe2\x88\x92"), "-").retainCharacters("+-.0123456789").getDoubleValue() * (t.containsIgnoreCase("k") ? 1000 : 1)); };
     auto parseGate = [parse](const String& t) { return t.containsIgnoreCase("off") ? -96.0f : parse(t); };
+    auto parseDjFilter = [parse](const String& t) -> float {
+        const auto s = t.trim().toLowerCase();
+        if (s.isEmpty() || s == "off") return 0.0f;
+        using C = rust::macros::Curve;
+        if (s.startsWith("lp") || s.startsWith("hp"))
+        {
+            const bool lp = s.startsWith("lp");
+            const double hz = (double) parse(s.substring(2));
+            if (!(hz > 0.0)) return 0.0f;
+            if (lp)
+            {
+                const double clamped = jlimit(C::LP_MIN, C::LP_MAX, hz);
+                const double u = std::log(C::LP_MAX / clamped) / std::log(C::LP_MAX / C::LP_MIN);
+                return (float) -(C::FILTER_DEAD + (100.0 - C::FILTER_DEAD) * u);
+            }
+            const double clamped = jlimit(C::HP_MIN, C::HP_MAX, hz);
+            const double u = std::log(clamped / C::HP_MIN) / std::log(C::HP_MAX / C::HP_MIN);
+            return (float) (C::FILTER_DEAD + (100.0 - C::FILTER_DEAD) * u);
+        }
+        return jlimit(-100.0f, 100.0f, parse(t));
+    };
+    auto versionHint = [](int i) { return i <= Bypass ? 1 : i == AutoGain ? 2 : i < CrushAmt ? 3 : 4; };
     auto num = [&](int i, const char* name, float lo, float hi, float def, const char* unit, bool log = false) {
         NormalisableRange<float> r(lo, hi, nullptr, nullptr, snap);
         if (log)
@@ -49,16 +75,18 @@ AudioProcessorValueTreeState::ParameterLayout layout()
                                          [](float s, float e, float v) { return std::log(v / s) / std::log(e / s); }, snap);
         r.interval = log ? 0.0f : 0.1f;
         const bool gate = String(unit) == "gate";
-        return std::make_unique<AudioParameterFloat>(ParameterID { ids[i], i <= Bypass ? 1 : 3 }, name, r, def, AudioParameterFloatAttributes()
+        return std::make_unique<AudioParameterFloat>(ParameterID { ids[i], versionHint(i) }, name, r, def, AudioParameterFloatAttributes()
                                                                           .withLabel(gate ? String("dB") : String(unit).removeCharacters("+"))
                                                                           .withStringFromValueFunction(text(unit))
                                                                           .withValueFromStringFunction([gate, parse, parseGate](const String& t) { return gate ? parseGate(t) : parse(t); }));
     };
-    auto onOff = [](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], i <= Bypass ? 1 : 3 }, name, def); };
-    auto choice = [](int i, const char* name, StringArray items, int def) {
-        return std::make_unique<AudioParameterChoice>(ParameterID { ids[i], i <= Bypass ? 1 : 3 }, name, items, def);
+    auto onOff = [versionHint](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], versionHint(i) }, name, def); };
+    auto choice = [versionHint](int i, const char* name, StringArray items, int def) {
+        return std::make_unique<AudioParameterChoice>(ParameterID { ids[i], versionHint(i) }, name, items, def);
     };
     auto bitsText = AudioParameterIntAttributes().withStringFromValueFunction([](int v, int) { return v == 0 ? String("OFF") : String(v) + " bit"; });
+    NormalisableRange<float> filterRange(-100.0f, 100.0f, nullptr, nullptr, snap);
+    filterRange.interval = 0.1f;
     return { num(Preamp, "Drive", 0, 48, 0, "+dB"),
              std::make_unique<AudioParameterInt>(ParameterID { ids[Bits], 1 }, "Bits", 0, 24, 12, bitsText),
              onOff(DcShift, "DC Shift", false),
@@ -89,7 +117,13 @@ AudioProcessorValueTreeState::ParameterLayout layout()
              num(HighCut, "High Cut", 20, 20000, 20000, "Hz", true),
              choice(Slope, "Filter Slope", { "6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB", "72 dB", "96 dB" }, 3),
              onOff(Invert, "Filter Invert", false),
-             num(Auto, "Auto Gain Amount", 0, 100, 100, "%") };
+             num(Auto, "Auto Gain Amount", 0, 100, 100, "%"),
+             num(CrushAmt, "Crush", 0, 100, 0, "%"),
+             num(LossAmt, "Loss", 0, 100, 0, "%"),
+             std::make_unique<AudioParameterFloat>(ParameterID { ids[DjFilter], 4 }, "Filter", filterRange, 0.0f, AudioParameterFloatAttributes()
+                                                       .withStringFromValueFunction([](float v, int) { return String(rust::macros::formatDjFilter((double) v)); })
+                                                       .withValueFromStringFunction(parseDjFilter)),
+             choice(LossStyle, "Loss Style", { "repeat", "silence", "smear" }, 0) };
 }
 
 // Minimum-phase lowpass sampled `over` times per host sample over `taps` samples: its impulse (unit DC gain per host
@@ -316,34 +350,51 @@ struct RustProcessor::Dsp
         engageStep = 1 / (0.02 * fs);
         gateCoef = 1 - std::exp(-1 / (0.005 * fs)), gateAttack = 1 - std::exp(-1 / (0.001 * fs)), gateRelease = 1 - std::exp(-1 / (0.08 * fs));
     }
-    double param(int i) const { return (double) raw[(size_t) i]->load(); }
-    bool codecWanted() const { return param(Loss) > 0 || param(Drop) > 0; }
-    int bandConfig(bool pre) const
+    double param(int i) const noexcept { return (double) raw[(size_t) i]->load(); }
+    rust::macros::Derived derived() const noexcept
     {
-        return (param(FOrder) < 0.5) == pre ? rust::bandConfig(param(LowCut), param(HighCut), (int) param(Slope), param(Invert) > 0.5) : 0;
+        rust::macros::MacroInput in;
+        in.preamp = param(Preamp);
+        in.stereo = param(Stereo);
+        in.crushAmt = param(CrushAmt);
+        in.lossAmt = param(LossAmt);
+        in.lossStyle = param(LossStyle);
+        in.djFilter = param(DjFilter);
+        in.mix = param(Mix);
+        in.output = param(Output);
+        return rust::macros::deriveParams(in);
+    }
+    bool codecWanted() const noexcept
+    {
+        const auto m = derived();
+        return m.loss > 0.0 || m.drop > 0.0;
+    }
+    int bandConfig(bool pre, const rust::macros::Derived& m) const noexcept
+    {
+        return (m.fOrder == 0) == pre ? rust::bandConfig(m.lowCut, m.highCut, m.slope, m.invert != 0) : 0;
     }
     void reset()
     {
         coefValid = false;
+        const auto m = derived();
         for (uint32 c = 0; c < 2; ++c)
             ch[c] = Channel(), ch[c].seed = 0x9e3779b9u * (c + 1);
-        bandPre.reset(fs, bandConfig(true)), bandPost.reset(fs, bandConfig(false));
+        bandPre.reset(fs, bandConfig(true, m)), bandPost.reset(fs, bandConfig(false, m));
         codec.reset();
         for (auto& r : dryRing) std::fill(r.begin(), r.end(), 0.0f);
         for (auto* r : { &cutRing, &preRing, &heldRing }) std::fill(r->begin(), r->end(), 0.0f);
-        ringAt = 0, warm = 0, engaged = codecWanted() ? 1 : 0;
+        ringAt = 0, warm = 0, engaged = (m.loss > 0.0 || m.drop > 0.0) ? 1 : 0;
         gateEnv = 0, gateGain = 1;
-        targets(true);
+        targets(true, m);
     }
-    void targets(bool jump)
+    void targets(bool jump, const rust::macros::Derived& m)
     {
-        auto p = [this](int i) { return (double) raw[(size_t) i]->load(); };
-        const int type = (int) p(FType);
-        const double t[numSmoothed] = { Decibels::decibelsToGain(p(Preamp)), std::log2(p(Rate)), p(Dither) / 100, p(Jitter) / 100, p(ApproxOn),
-                                        p(ApproxDev) / 100, p(ImagesOn), p(ImagesShift) / 100, std::log2(p(Cutoff)), p(Reso) / 100, p(FOrder),
-                                        p(Mix) / 100, Decibels::decibelsToGain(p(Output)), p(Bypass), type == 0 ? 1.0 : 0.0,
-                                        type == 1 || type == 4 ? 1.0 : 0.0, type == 2 ? 1.0 : 0.0, type == 3 || type == 4 ? 1.0 : 0.0, clipOn, p(AutoGain) * (p(Auto) / 100),
-                                        p(Loss) / 100, p(Drop) / 100, p(Stereo) > 1.5 ? 1.0 : 0.0, std::log2(p(LowCut)), std::log2(p(HighCut)) };
+        const int type = m.fType;
+        const double t[numSmoothed] = { Decibels::decibelsToGain(m.preamp), std::log2(m.rate), m.dither / 100.0, m.jitter / 100.0, (double) m.approxOn,
+                                        m.approxDev / 100.0, (double) m.imagesOn, m.imagesShift / 100.0, std::log2(m.cutoff), m.reso / 100.0, (double) m.fOrder,
+                                        m.mix / 100.0, Decibels::decibelsToGain(m.output), param(Bypass), type == 0 ? 1.0 : 0.0,
+                                        type == 1 || type == 4 ? 1.0 : 0.0, type == 2 ? 1.0 : 0.0, type == 3 || type == 4 ? 1.0 : 0.0, clipOn, (double) m.autoGain * (m.autoAmt / 100.0),
+                                        m.loss / 100.0, m.drop / 100.0, m.stereo > 1 ? 1.0 : 0.0, std::log2(m.lowCut), std::log2(m.highCut) };
         for (int k = 0; k < numSmoothed; ++k)
             jump ? smooth[(size_t) k].setCurrentAndTargetValue(t[k]) : smooth[(size_t) k].setTargetValue(t[k]);
     }
@@ -376,17 +427,18 @@ struct RustProcessor::Dsp
     float run(float* const x[2], int channels, int n, bool driven, rust::Scope& scopeFeed, uint32_t w)
     {
         auto& d = *this;
-        d.targets(false);
+        const auto m = d.derived();
+        d.targets(false, m);
         Frame f;
-        f.bits = (int) d.raw[Bits]->load(), f.tread = d.raw[DcShift]->load() > 0.5f;
+        f.bits = m.bits, f.tread = m.dcShift != 0;
         if (f.bits > 0)
             f.lsb = std::ldexp(1.0, 1 - f.bits), f.half = std::ldexp(1.0, f.bits - 1), f.ladderBits = jmin(4, f.bits);
         f.jitCoef = d.jitCoef, f.jitNorm = d.jitNorm;
-        const bool codecWanted = d.codecWanted();
-        const int configPre = d.bandConfig(true), configPost = d.bandConfig(false), latency = d.codec.latency;
-        const double gateDb = d.param(Gate), gateOpen = gateDb <= -96 ? -1 : std::pow(10.0, gateDb / 10);
+        const bool codecWanted = m.loss > 0.0 || m.drop > 0.0;
+        const int configPre = d.bandConfig(true, m), configPost = d.bandConfig(false, m), latency = d.codec.latency;
+        const double gateDb = m.gate, gateOpen = gateDb <= -96 ? -1 : std::pow(10.0, gateDb / 10);
         rust::CodecSettings cs;
-        cs.speed = d.param(Speed) / 100, cs.hold = d.param(Fill) > 0.5, cs.kept = d.param(Keep) > 0.5, cs.flat = d.param(Ear) > 0.5, cs.stereo = (int) d.param(Stereo);
+        cs.speed = m.speed / 100.0, cs.hold = m.fill != 0, cs.kept = m.keep != 0, cs.flat = m.ear != 0, cs.stereo = m.stereo;
         float peak = 0;
         for (int i = 0; i < n && channels > 0; ++i)
         {
@@ -470,16 +522,17 @@ RustProcessor::RustProcessor(File directory)
 {
     for (int i = 0; i < numParams; ++i)
         dsp->raw[(size_t) i] = apvts.getRawParameterValue(ids[i]);
-    for (int i : { Loss, Drop }) apvts.addParameterListener(ids[i], this);
+    for (int i : { LossAmt }) apvts.addParameterListener(ids[i], this);
 }
 
 RustProcessor::~RustProcessor()
 {
-    for (int i : { Loss, Drop }) apvts.removeParameterListener(ids[i], this);
+    for (int i : { LossAmt }) apvts.removeParameterListener(ids[i], this);
     cancelPendingUpdate();
 }
 
 bool RustProcessor::codecOn() const { return dsp->codecWanted(); }
+rust::macros::Derived RustProcessor::derivedParams() const { return dsp->derived(); }
 void RustProcessor::values(float* to) const
 {
     for (int i = 0; i < numParams; ++i) to[i] = dsp->raw[(size_t) i]->load();
@@ -661,17 +714,57 @@ bool rust::isFlatRustXml(std::string_view xml)
 
 void RustProcessor::applyParams(const XmlElement& state, bool bypass)
 {
-    for (int i = 0; i < numParams; ++i)
+    const auto findParam = [&](const char* id) -> const XmlElement* {
+        for (auto* e : state.getChildWithTagNameIterator("PARAM"))
+            if (e->getStringAttribute("id") == id)
+                return e;
+        return nullptr;
+    };
+
+    bool hasMacros = false;
+    for (int i : { CrushAmt, LossAmt, DjFilter, LossStyle })
+        if (findParam(ids[i]) != nullptr)
+            hasMacros = true;
+
+    const int limit = hasMacros ? numParams : CrushAmt;
+    for (int i = 0; i < limit; ++i)
     {
         if (i == Bypass && !bypass)
             continue;
         auto* p = apvts.getParameter(ids[i]);
-        const XmlElement* c = nullptr;
-        for (auto* e : state.getChildWithTagNameIterator("PARAM"))
-            if (c == nullptr && e->getStringAttribute("id") == ids[i])
-                c = e;
+        const XmlElement* c = findParam(ids[i]);
         const auto v = number(c != nullptr ? c->getStringAttribute("value") : String());
-        p->setValueNotifyingHost(v ? p->convertTo0to1(p->getNormalisableRange().snapToLegalValue((float) *v)) : c == nullptr && i == AutoGain ? 0.0f : p->getDefaultValue());
+        p->setValueNotifyingHost(v ? p->convertTo0to1(p->getNormalisableRange().snapToLegalValue((float) *v))
+                                   : c == nullptr && i == AutoGain ? 0.0f : p->getDefaultValue());
+    }
+
+    // Legacy 0.1.x session migration: infer macro values from loaded legacy parameters.
+    if (!hasMacros)
+    {
+        auto read = [&](int i) { return (double) apvts.getRawParameterValue(ids[i])->load(); };
+        rust::macros::LegacyInput old;
+        old.bits = read(Bits);
+        old.rate = read(Rate);
+        old.loss = read(Loss);
+        old.speed = read(Speed);
+        old.drop = read(Drop);
+        old.fill = read(Fill);
+        old.fType = read(FType);
+        old.cutoff = read(Cutoff);
+        old.lowCut = read(LowCut);
+        old.highCut = read(HighCut);
+        const auto migrated = rust::macros::migrateLegacyParams(old);
+        const std::pair<int, float> targets[] {
+            { CrushAmt,  (float) migrated.crushAmt },
+            { LossAmt,   (float) migrated.lossAmt },
+            { DjFilter,  (float) migrated.djFilter },
+            { LossStyle, (float) migrated.lossStyle },
+        };
+        for (auto [i, val] : targets)
+        {
+            auto* p = apvts.getParameter(ids[i]);
+            p->setValueNotifyingHost(p->convertTo0to1(p->getNormalisableRange().snapToLegalValue(val)));
+        }
     }
 }
 
@@ -696,13 +789,13 @@ void RustProcessor::setStateInformation(const void* data, int size)
         const auto t = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
         slots[k].clear(), slotName[k] = tree->getStringAttribute(k == 0 ? "slotNameA" : "slotNameB");
         slotPreset[k] = (int) jlimit(-1.0, rust::numPresets - 1.0, number(t[0]).value_or(-1));
-        for (int i = 1; i < t.size() && (t.size() == 17 || t.size() == 18 || t.size() == numSound + 1); ++i)
+        for (int i = 1; i < t.size() && (t.size() == 17 || t.size() == 18 || t.size() == 31 || t.size() == numSound + 1); ++i)
             if (const auto v = number(t[i]); v && *v >= 0 && *v <= 1)
                 slots[k].push_back((float) *v);
         if (t.size() == 17 && slots[k].size() == 16)
             slots[k].push_back(0);
-        if ((t.size() == 17 || t.size() == 18) && slots[k].size() == 17)
-            for (int i = 17; i < numSound; ++i)
+        if ((t.size() == 17 || t.size() == 18 || t.size() == 31) && (slots[k].size() == 17 || slots[k].size() == 30))
+            for (int i = (int) slots[k].size(); i < numSound; ++i)
                 slots[k].push_back(apvts.getParameter(ids[sound(i)])->getDefaultValue());
         if (slots[k].size() != (size_t) numSound)
             slots[k].clear();
@@ -712,49 +805,51 @@ void RustProcessor::setStateInformation(const void* data, int size)
     setIdentity((int) jlimit(-1.0, rust::numPresets - 1.0, number(tree->getStringAttribute("preset")).value_or(-1)), tree->getStringAttribute("presetName"));
 }
 
-// ================================ Factory presets (exact Crumb 0.7.0) ================================
+// ================================ Factory presets (Rust 0.2.0 fitted macros, exact names/order/groups) ================================
+// Columns: { name, preamp, stereo, crushAmt, lossAmt, lossStyle, djFilter, mix, output }
+// Identical to site/public/js/rust-macros.js RUST_PRESETS and presets-fit.json.
 constexpr rust::Preset rust::presets[numPresets] = {
-    { "init", { 0, 12, 0, 0, 26040, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0 } },
-    { "12\xc2\xb7" "26k dusty", { 4, 12, 0, 0, 26040, 4, 1, 0, 1, 10, 1, 1, 11000, 8, 100, -5 } },
-    { "12\xc2\xb7" "40k warm", { 6, 12, 0, 0, 39062.5f, 2, 1, 0, 1, 0, 1, 1, 15000, 5, 100, -8 } },
-    { "8\xc2\xb7" "22k grit", { 9, 8, 0, 0, 22050, 6, 1, 0, 0, 0, 0, 1, 20000, 0, 100, -13 } },
-    { "16\xc2\xb7" "40k clean", { 0, 16, 0, 30, 40000, 0, 1, 0, 1, 20, 0, 1, 20000, 0, 100, 0 } },
-    { "10\xc2\xb7" "dark", { 3, 10, 0, 0, 16000, 3, 1, -30, 1, 0, 1, 1, 5500, 10, 100, -3 } },
-    { "12\xc2\xb7" "32k punch", { 12, 12, 0, 0, 31250, 2, 1, 0, 1, 15, 0, 1, 20000, 0, 100, -18 } },
-    { "8\xc2\xb7" "11k crunch", { 6, 8, 0, 0, 11025, 5, 0, 0, 0, 0, 0, 1, 20000, 0, 100, -10 } },
-    { "12\xc2\xb7" "26k tread", { 2, 12, 0, 0, 26040, 3, 1, 0, 1, 10, 1, 1, 12000, 0, 100, -3 } },
-    { "8\xc2\xb7" "16k fold", { 4, 8, 0, 0, 16000, 4, 1, 40, 0, 0, 0, 1, 20000, 0, 100, -7 } },
-    { "6\xc2\xb7" "8k toy", { 6, 6, 0, 0, 8000, 8, 0, 0, 0, 0, 0, 1, 20000, 0, 100, -12 } },
-    { "14\xc2\xb7" "44k glue", { 5, 14, 0, 40, 44100, 1, 1, 0, 1, 30, 0, 1, 20000, 0, 100, -7 } },
-    { "12\xc2\xb7" "20k thick", { 8, 12, 0, 0, 20000, 5, 1, -10, 1, 0, 1, 1, 9000, 15, 100, -11 } },
-    { "drums \xc2\xb7 crunch bus", { 10, 10, 0, 0, 22050, 3, 1, 0, 1, 10, 0, 1, 20000, 0, 42.5f, -8.7f } },
-    { "drums \xc2\xb7 break dust", { 6, 12, 0, 0, 26040, 6, 1, -10, 1, 0, 1, 1, 9500, 10, 100, -8 } },
-    { "bass \xc2\xb7 warm 12", { 8, 12, 0, 0, 26040, 0, 1, -20, 1, 0, 1, 1, 4000, 20, 100, -11 } },
-    { "bass \xc2\xb7 sub grit", { 14, 8, 0, 0, 12000, 2, 1, 0, 1, 0, 1, 1, 2500, 25, 23, -9.7f } },
-    { "keys \xc2\xb7 lo-fi", { 4, 10, 0, 30, 18000, 12, 1, -20, 1, 0, 1, 1, 6500, 5, 100, -4 } },
-    { "vocal \xc2\xb7 radio", { 10, 8, 0, 20, 11025, 0, 1, 0, 1, 0, 2, 1, 1800, 40, 100, -12 } },
-    { "vocal \xc2\xb7 phone", { 6, 8, 0, 0, 8000, 0, 1, 0, 1, 0, 2, 1, 1200, 55, 100, -7 } },
-    { "hats \xc2\xb7 sizzle", { 0, 6, 0, 0, 30000, 0, 0, 0, 0, 0, 3, 1, 5000, 0, 50, -2 } },
-    { "pad \xc2\xb7 drift", { 2, 12, 0, 20, 22050, 60, 1, -10, 1, 20, 1, 1, 8000, 0, 100, -2 } },
-    { "fx \xc2\xb7 alias sweep", { 0, 16, 0, 0, 6000, 0, 1, 100, 0, 0, 0, 1, 20000, 0, 100, -3 } },
-    { "fx \xc2\xb7 700 hz wreck", { 12, 4, 0, 0, 700, 30, 0, 0, 0, 0, 1, 1, 3000, 30, 100, -20 } },
-    { "mix \xc2\xb7 parallel crush", { 12, 8, 0, 0, 16000, 4, 1, 0, 1, 0, 0, 1, 20000, 0, 11.9f, -2.6f } },
-    { "256k stream", { 0, 16, 0, 0, 44100, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0 }, { 4, 25, 0, 0, 0, 0, -96, 0, 20, 19000, 4, 0 } },
-    { "128k stream", { 0, 16, 0, 0, 44100, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0 }, { 10, 25, 0, 0, 0, 0, -96, 1, 20, 16000, 5, 0 } },
-    { "64k stream", { 0, 16, 0, 0, 32000, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0 }, { 28, 30, 0, 0, 0, 0, -96, 1, 20, 12500, 5, 0 } },
-    { "56k stream", { 3, 16, 0, 0, 22000, 4, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 2.6f }, { 70, 40, 6, 1, 0, 0, -96, 0, 160, 6300, 3, 0 } },
-    { "32k swirl", { 0, 16, 0, 0, 22050, 0, 1, 0, 1, 0, 0, 1, 20000, 0, 100, 0.3f }, { 55, 12, 0, 0, 0, 0, -96, 1, 20, 9000, 3, 0 } },
-    { "slow smear", { 0, 0, 0, 0, 44100, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0.5f }, { 62, 0, 0, 0, 0, 0, -96, 0, 40, 14000, 1, 0 } },
-    { "fast garble", { 4, 14, 0, 0, 26040, 12, 1, 0, 1, 10, 0, 1, 20000, 0, 100, 9.4f }, { 78, 100, 0, 0, 0, 0, -96, 0, 90, 9000, 1, 0 } },
-    { "bad line", { 2, 13, 0, 0, 16000, 0, 1, 0, 1, 0, 0, 1, 20000, 10, 100, -1.8f }, { 35, 50, 30, 0, 0, 0, -96, 2, 200, 3800, 5, 0 } },
-    { "stuck buffer", { 0, 16, 0, 0, 44100, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 0 }, { 12, 12, 45, 1, 0, 0, -96, 1, 20, 20000, 3, 0 } },
-    { "phone call", { 6, 12, 0, 0, 8000, 0, 1, 0, 1, 0, 0, 1, 20000, 15, 100, -1 }, { 45, 62, 4, 1, 0, 0, -96, 2, 400, 3150, 5, 0 } },
-    { "only the lost", { 0, 16, 0, 0, 44100, 0, 1, 0, 0, 0, 0, 1, 20000, 0, 100, 9.9f }, { 38, 25, 0, 0, 1, 0, -96, 0, 20, 20000, 3, 0 } },
-    { "flat codec", { 3, 14, 0, 0, 32000, 0, 1, 0, 1, 0, 0, 1, 20000, 0, 100, -3.8f }, { 66, 50, 0, 0, 0, 1, -96, 0, 20, 20000, 3, 0 } },
-    { "8 bit cast", { 8, 8, 0, 20, 22050, 5, 1, 0, 1, 0, 0, 1, 20000, 0, 100, -9.3f }, { 40, 38, 0, 0, 0, 0, -96, 1, 70, 8000, 3, 0 } },
-    { "torn tape", { 6, 10, 0, 0, 18000, 45, 1, -10, 1, 0, 0, 1, 20000, 0, 100, -7.9f }, { 30, 12, 22, 0, 0, 0, -96, 0, 60, 7000, 1, 0 } },
-    { "dial tone", { 18, 5, 0, 0, 6000, 8, 0, 0, 0, 0, 0, 1, 20000, 35, 100, -24 }, { 82, 75, 10, 1, 0, 1, -96, 2, 300, 3400, 4, 0 } },
-    { "hard crush", { 24, 3, 0, 0, 4000, 20, 0, 0, 0, 0, 0, 1, 20000, 0, 100, -24 }, { 60, 88, 8, 1, 0, 1, -96, 0, 60, 12000, 1, 0 } },
+    { "init", 0.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 100.0f, 0.0f },
+    { "12\xc2\xb7" "26k dusty", 4.0f, 0.0f, 24.0f, 0.0f, 0.0f, -14.1f, 100.0f, -5.0f },
+    { "12\xc2\xb7" "40k warm", 6.0f, 0.0f, 17.0f, 0.0f, 0.0f, -4.4f, 100.0f, -8.0f },
+    { "8\xc2\xb7" "22k grit", 9.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 100.0f, -13.0f },
+    { "16\xc2\xb7" "40k clean", 0.0f, 0.0f, 5.2f, 0.0f, 0.0f, 0.0f, 100.0f, 0.0f },
+    { "10\xc2\xb7" "dark", 3.0f, 0.0f, 28.0f, 0.0f, 0.0f, -31.0f, 100.0f, -3.0f },
+    { "12\xc2\xb7" "32k punch", 12.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 100.0f, -18.0f },
+    { "8\xc2\xb7" "11k crunch", 6.0f, 0.0f, 55.0f, 0.0f, 0.0f, 0.0f, 100.0f, -10.0f },
+    { "12\xc2\xb7" "26k tread", 2.0f, 0.0f, 24.0f, 0.0f, 0.0f, -15.0f, 100.0f, -3.0f },
+    { "8\xc2\xb7" "16k fold", 4.0f, 0.0f, 42.0f, 0.0f, 0.0f, 0.0f, 100.0f, -7.0f },
+    { "6\xc2\xb7" "8k toy", 6.0f, 0.0f, 76.9f, 0.0f, 0.0f, 0.0f, 100.0f, -12.0f },
+    { "14\xc2\xb7" "44k glue", 5.0f, 0.0f, 18.0f, 0.0f, 0.0f, 0.0f, 100.0f, -7.0f },
+    { "12\xc2\xb7" "20k thick", 8.0f, 0.0f, 27.0f, 0.0f, 0.0f, -20.0f, 100.0f, -11.0f },
+    { "drums \xc2\xb7" " crunch bus", 10.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 42.5f, -8.7f },
+    { "drums \xc2\xb7" " break dust", 6.0f, 0.0f, 25.0f, 0.0f, 0.0f, -16.3f, 100.0f, -8.0f },
+    { "bass \xc2\xb7" " warm 12", 8.0f, 0.0f, 8.0f, 0.0f, 0.0f, -28.0f, 100.0f, -11.0f },
+    { "bass \xc2\xb7" " sub grit", 14.0f, 0.0f, 39.0f, 0.0f, 0.0f, -39.1f, 23.0f, -9.7f },
+    { "keys \xc2\xb7" " lo-fi", 4.0f, 0.0f, 34.0f, 0.0f, 0.0f, -27.5f, 100.0f, -4.0f },
+    { "vocal \xc2\xb7" " radio", 10.0f, 0.0f, 38.0f, 0.0f, 0.0f, 63.0f, 100.0f, -12.0f },
+    { "vocal \xc2\xb7" " phone", 6.0f, 0.0f, 38.0f, 0.0f, 0.0f, 64.0f, 100.0f, -7.0f },
+    { "hats \xc2\xb7" " sizzle", 0.0f, 0.0f, 54.4f, 0.0f, 0.0f, 83.0f, 50.0f, -2.0f },
+    { "pad \xc2\xb7" " drift", 2.0f, 0.0f, 29.0f, 0.0f, 0.0f, -22.0f, 100.0f, -2.0f },
+    { "fx \xc2\xb7" " alias sweep", 0.0f, 0.0f, 77.0f, 0.0f, 0.0f, 0.0f, 100.0f, -3.0f },
+    { "fx \xc2\xb7" " 700 hz wreck", 12.0f, 0.0f, 99.0f, 0.0f, 0.0f, -33.0f, 100.0f, -20.0f },
+    { "mix \xc2\xb7" " parallel crush", 12.0f, 0.0f, 39.0f, 0.0f, 0.0f, 0.0f, 11.9f, -2.6f },
+    { "256k stream", 0.0f, 0.0f, 0.0f, 3.2f, 1.0f, 0.0f, 100.0f, 0.0f },
+    { "128k stream", 0.0f, 1.0f, 0.0f, 9.3f, 1.0f, 0.0f, 100.0f, 0.0f },
+    { "64k stream", 0.0f, 1.0f, 17.0f, 14.4f, 2.0f, -9.3f, 100.0f, 0.0f },
+    { "56k stream", 3.0f, 0.0f, 32.0f, 58.0f, 0.0f, -24.0f, 100.0f, 2.6f },
+    { "32k swirl", 0.0f, 1.0f, 45.0f, 57.5f, 2.0f, -17.4f, 100.0f, 0.3f },
+    { "slow smear", 0.0f, 0.0f, 0.0f, 66.2f, 2.0f, -10.0f, 100.0f, 0.5f },
+    { "fast garble", 4.0f, 0.0f, 25.0f, 96.0f, 0.0f, 22.5f, 100.0f, 9.4f },
+    { "bad line", 2.0f, 2.0f, 14.0f, 68.0f, 1.0f, 44.0f, 100.0f, -1.8f },
+    { "stuck buffer", 0.0f, 1.0f, 0.0f, 62.0f, 0.0f, 0.0f, 100.0f, 0.0f },
+    { "phone call", 6.0f, 2.0f, 45.5f, 56.8f, 0.0f, 55.0f, 100.0f, -1.0f },
+    { "only the lost", 0.0f, 0.0f, 46.0f, 66.9f, 1.0f, 0.0f, 100.0f, 9.9f },
+    { "flat codec", 3.0f, 0.0f, 41.0f, 44.0f, 2.0f, 0.0f, 100.0f, -3.8f },
+    { "8 bit cast", 8.0f, 1.0f, 29.0f, 52.7f, 2.0f, -21.0f, 100.0f, -9.3f },
+    { "torn tape", 6.0f, 0.0f, 55.0f, 43.0f, 2.0f, -22.9f, 100.0f, -7.9f },
+    { "dial tone", 18.0f, 2.0f, 25.0f, 68.0f, 2.0f, 46.7f, 100.0f, -24.0f },
+    { "hard crush", 24.0f, 0.0f, 100.0f, 72.9f, 2.0f, -24.0f, 100.0f, -24.0f },
 };
 constexpr int rust::presetOrder[numPresets] = { 0, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
 const std::vector<rust::PresetGroup>& rust::presetGroups()
@@ -782,18 +877,27 @@ void RustProcessor::setCurrentProgram(int index)
 {
     if (!isPositiveAndBelow(index, rust::numPresets))
         return;
-    const auto& v = rust::presets[index].v;
-    const auto& more = rust::presets[index].x;
-    float n[numSound];
-    for (int k = 0; k < numSound; ++k)
-    {
-        const int i = sound(k);
-        auto* p = apvts.getParameter(ids[i]);
-        n[k] = i == AutoGain ? 0.0f : i == Auto ? p->getDefaultValue() : p->convertTo0to1(i < Bypass ? v[i] : more[i - Loss]);
-    }
+    const auto& pr = rust::presets[index];
+    // Update only the 8 active controls (macros win; no write-back to inert legacy parameters).
+    const std::pair<int, float> active[] {
+        { Preamp,    pr.preamp },
+        { Stereo,    pr.stereo },
+        { CrushAmt,  pr.crushAmt },
+        { LossAmt,   pr.lossAmt },
+        { LossStyle, pr.lossStyle },
+        { DjFilter,  pr.djFilter },
+        { Mix,       pr.mix },
+        { Output,    pr.output },
+    };
     {
         const Transaction transaction(*this);
-        setAll(n);
+        for (auto [i, val] : active)
+        {
+            auto* p = apvts.getParameter(ids[i]);
+            const float norm = p->convertTo0to1(p->getNormalisableRange().snapToLegalValue(val));
+            if (std::abs(p->getValue() - norm) > 1e-7f)
+                p->beginChangeGesture(), p->setValueNotifyingHost(norm), p->endChangeGesture();
+        }
         setIdentity(index, {});
     }
     updateHostDisplay(ChangeDetails().withProgramChanged(true));
@@ -846,50 +950,31 @@ void RustProcessor::randomize(int64_t seed)
 {
     Random r(seed);
     r.nextInt();
-    float v[numParams];
-    for (int i = 0; i < numParams; ++i) v[i] = apvts.getParameter(ids[i])->convertFrom0to1(apvts.getParameter(ids[i])->getDefaultValue());
-    const auto log = [&](float lo, float hi) { return lo * std::pow(hi / lo, r.nextFloat()); };
-    v[Preamp] = r.nextFloat() < 0.5f ? 0.0f : r.nextFloat() * 9;
-    v[Bits] = r.nextFloat() < 0.2f ? 0.0f : (float) (3 + r.nextInt(14));
-    v[Rate] = r.nextFloat() < 0.2f ? 44100.0f : log(2500, 44100);
-    v[Jitter] = r.nextFloat() < 0.6f ? 0.0f : r.nextFloat() * 50;
-    v[ImagesOn] = (float) r.nextInt(2);
-    v[Loss] = r.nextFloat() < 0.2f ? 0.0f : r.nextFloat() * 90;
-    v[Speed] = r.nextFloat() * 100;
-    v[Drop] = r.nextFloat() < 0.6f ? 0.0f : r.nextFloat() * 35;
-    v[Fill] = (float) r.nextInt(2);
-    v[Ear] = r.nextFloat() < 0.75f ? 0.0f : 1.0f;
-    v[Stereo] = (float) r.nextInt(2);
-    v[LowCut] = r.nextFloat() < 0.5f ? 20.0f : log(40, 400);
-    v[HighCut] = r.nextFloat() < 0.5f ? 20000.0f : log(2500, 16000);
-    v[Slope] = (float) (1 + r.nextInt(5));
-    for (int i : { Mix, Output }) v[i] = apvts.getParameter(ids[i])->convertFrom0to1(apvts.getParameter(ids[i])->getValue());
-    float n[numSound];
-    for (int k = 0; k < numSound; ++k) n[k] = apvts.getParameter(ids[sound(k)])->convertTo0to1(v[sound(k)]);
+    const std::pair<int, float> active[] {
+        { Preamp,    r.nextFloat() < 0.5f ? 0.0f : r.nextFloat() * 12.0f },
+        { Stereo,    (float) r.nextInt(3) },
+        { CrushAmt,  r.nextFloat() < 0.2f ? 0.0f : r.nextFloat() * 90.0f },
+        { LossAmt,   r.nextFloat() < 0.2f ? 0.0f : r.nextFloat() * 90.0f },
+        { LossStyle, (float) r.nextInt(3) },
+        { DjFilter,  r.nextFloat() < 0.35f ? 0.0f : (r.nextFloat() * 2.0f - 1.0f) * 75.0f },
+    };
     const Transaction transaction(*this);
-    setAll(n);
+    for (auto [i, val] : active)
+    {
+        auto* p = apvts.getParameter(ids[i]);
+        const float norm = p->convertTo0to1(p->getNormalisableRange().snapToLegalValue(val));
+        if (std::abs(p->getValue() - norm) > 1e-7f)
+            p->beginChangeGesture(), p->setValueNotifyingHost(norm), p->endChangeGesture();
+    }
     setIdentity(-1, "random");
 }
 
 RustProcessor::BandView RustProcessor::band() const
 {
-    const auto p = [this](int i) { return apvts.getRawParameterValue(ids[i])->load(); };
-    const int type = (int) p(FType);
-    if (type == 0) return { p(LowCut), p(HighCut), p(Invert) > 0.5f, false };
-    return { type == 1 ? 20.0f : p(Cutoff), type == 3 ? 20000.0f : p(Cutoff), type == 4, true };
+    const auto m = derivedParams();
+    return { (float) m.lowCut, (float) m.highCut, false, false };
 }
-void RustProcessor::adoptBand()
-{
-    const auto b = band();
-    if (!b.legacy) return;
-    const Transaction transaction(*this);
-    const std::pair<int, float> to[] { { LowCut, b.low }, { HighCut, b.high }, { Invert, b.invert ? 1.0f : 0.0f }, { Slope, 1.0f }, { FType, 0.0f } };
-    for (auto [i, v] : to)
-    {
-        auto* p = apvts.getParameter(ids[i]);
-        p->beginChangeGesture(), p->setValueNotifyingHost(p->convertTo0to1(v)), p->endChangeGesture();
-    }
-}
+void RustProcessor::adoptBand() {}
 File RustProcessor::saveUserPreset()
 {
     const ScopedLock writer(txLock);

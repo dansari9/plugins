@@ -1,10 +1,10 @@
 // rust's editor: Option 8 ("Dusk Meadow Estate — Pure ASCII-Only", Wagon.h / Wagon.Paint.h) on top (1120 x 512,
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
-// grouped dropdown, daveydidit), 1120 x 240 Murmur big-knob control deck
-// (scale 0.50, 15 knobs across 5 riso-ink sections + 5 selectors, bottom hairline rule), and bottom name row
-// (Rust 0.1.2 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
-// Scaled 50-200 % with fixed aspect (1120 x 816 design px). Controls are invisible Sliders and Buttons on their hit
-// cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
+// grouped dropdown, daveydidit), 1120 x 192 single-row Murmur big-knob control deck
+// (scale 0.68, 6 equal knobs drive/crush/loss/filter/mix/output + 2 centred steppers, no section headers or dividers,
+// bottom hairline rule), and bottom name row (Rust 0.2.0 Bitcrusher with packet loss and filters.; no play/join-beta
+// buttons on native, no A/B, no randomize). Scaled 50-200 % with fixed aspect (1120 x 768 design px). Controls are
+// invisible Sliders and Buttons on their hit cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
 #include "BinaryData.h"
 #include "PresetMenu.h"
 #include "Rust.h"
@@ -21,7 +21,7 @@ using namespace juce;
 namespace
 {
 constexpr int W = rust::editorDesignWidth;   // 1120
-constexpr int H = rust::editorDesignHeight;  // 816
+constexpr int H = rust::editorDesignHeight;  // 768
 constexpr int VIZ_H = rust::vizDesignHeight; // 512
 constexpr float cw = 8.0f, ch = 16.0f;
 
@@ -32,9 +32,9 @@ constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell, m
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
 constexpr int makerRightX = 136;
 
-// Control deck + bottom name row sheet: rows 32..50 (y = 512..816), 140 cols x 19 rows.
+// Control deck + bottom name row sheet: rows 32..47 (y = 512..768), 140 cols x 16 rows.
 constexpr int deckTopRow = 32;
-constexpr int deckCols = 140, deckRows = 19, totalRows = H / (int) ch;
+constexpr int deckCols = 140, deckRows = 16, totalRows = H / (int) ch;
 
 const Colour page         { 0xff0d0d0d };
 const Colour primary      { 0xffececec };
@@ -66,80 +66,40 @@ Typeface::Ptr titleFace()
 }
 Font mono(float size, bool bold) { return Font(FontOptions(monoFace(bold)).withPointHeight(size)); }
 
-struct SectionSpec
-{
-    const char* name;
-    int x, w;
-    int centers[3];
-    Colour ink;
-};
-const SectionSpec sections[] = {
-    { "in",     3,   10, { 8, 0, 0 },       Colour(0xffff4f9a) },
-    { "crush",  16,  33, { 21, 32, 43 },    Colour(0xffff6054) },
-    { "loss",   52,  30, { 57, 67, 77 },    Colour(0xffff6a2f) },
-    { "filter", 86,  30, { 91, 101, 111 },  Colour(0xffff9a35) },
-    { "out",    119, 18, { 123, 133, 0 },   Colour(0xffffc83d) },
-};
-constexpr int dividers[] = { 14, 50, 84, 117 };
-
+// Six equal knobs centred symmetrically across 140 cols: equal pitch 22, 15 cells from each edge.
+// Matches site/public/js/rust-panel.js W layout identically (no section headers or vertical dividers).
 struct KnobSpec
 {
     const char* id;
     const char* name;
-    int section, slot, row;
+    int xc;
+    Colour ink;
     bool centred;
 };
 const KnobSpec knobSpecs[] = {
-    { "preamp",      "drive",       0, 0, 0, false },
-    { "bits",        "bits",        1, 0, 0, false },
-    { "rate",        "rate",        1, 1, 0, false },
-    { "jitter",      "jitter",      1, 2, 0, false },
-    { "dither",      "dither",      1, 0, 1, false },
-    { "approxDev",   "anti-alias",  1, 1, 1, true  },
-    { "imagesShift", "anti-image",  1, 2, 1, false },
-    { "loss",        "loss",        2, 0, 0, false },
-    { "speed",       "speed",       2, 1, 0, false },
-    { "drop",        "packet loss", 2, 2, 0, false },
-    { "lowCut",      "low cut",     3, 0, 0, false },
-    { "highCut",     "high cut",    3, 1, 0, false },
-    { "reso",        "resonance",   3, 2, 0, false },
-    { "mix",         "mix",         4, 0, 0, false },
-    { "output",      "output",      4, 1, 0, false },
+    { "preamp",   "drive",  15,  Colour(0xffff4f9a), false },
+    { "crushAmt", "crush",  37,  Colour(0xffff6054), false },
+    { "lossAmt",  "loss",   59,  Colour(0xffff6a2f), false },
+    { "djFilter", "filter", 81,  Colour(0xffff9a35), true  },
+    { "mix",      "mix",    103, Colour(0xffffc83d), false },
+    { "output",   "output", 125, Colour(0xffffc83d), false },
 };
 constexpr int numKnobs = (int) std::size(knobSpecs);
+constexpr int knobSpan = 14, knobHitH = 8, knobLabelY = 1, knobCyOffset = 18, knobValOffset = 7;
 
+// Two small steppers centred under Drive (xc = 15) and Loss (xc = 59)
 struct SelectorSpec
 {
     const char* id;
     const char* label;
     StringArray names;
-    int section, deckRow;
+    int xc, deckRow, slot;
 };
 const SelectorSpec selectorSpecs[] = {
-    { "stereo", "",          { "stereo", "joint", "mono" },                                          0, 10 },
-    { "ear",    "weighting", { "perceptual", "flat" },                                               2,  8 },
-    { "fill",   "packets",   { "drop", "repeat" },                                                   2, 10 },
-    { "keep",   "delta",     { "off", "on" },                                                        2, 12 },
-    { "slope",  "slope",     { "6 dB", "12 dB", "18 dB", "24 dB", "36 dB", "48 dB", "72 dB", "96 dB" }, 3, 10 },
+    { "stereo",    "stereo mode", { "stereo", "joint", "mono" },    15, 10, 12 },
+    { "lossStyle", "loss style",  { "repeat", "silence", "smear" }, 59, 10, 12 },
 };
 constexpr int numSelectors = (int) std::size(selectorSpecs);
-
-int slotWidth(const SelectorSpec& s)
-{
-    int longest = 0;
-    for (const auto& n : s.names) longest = jmax(longest, n.length());
-    return longest + 4;
-}
-std::pair<int, int> selectorX(const SelectorSpec& s) // { labelX, slotX }
-{
-    int label = 0, slot = 0;
-    for (const auto& o : selectorSpecs)
-        if (o.section == s.section)
-            label = jmax(label, (int) std::strlen(o.label)), slot = jmax(slot, slotWidth(o));
-    if (label > 0) ++label;
-    const int x = sections[s.section].x + (sections[s.section].w - label - slot) / 2;
-    return { x, x + label };
-}
 
 struct Dot
 {
@@ -221,15 +181,15 @@ struct Grid
     }
 };
 
-// Murmur's bigKnob dial (identical to /workspace/rust-viz/www/js/grid.js at scale 0.50).
+// Family bigKnob dial (identical to site/public/js/bigknob.js at scale 0.68).
 void bigKnob(Grid& g, int xc, int cy, double norm, bool centred, Colour ink, bool isOff)
 {
-    constexpr double k = 0.50;
+    constexpr double k = 0.68;
     const double cx = 2.0 * (double) xc - 0.5;
     const double v = jlimit(0.0, 1.0, norm);
     const Colour unlit = isOff ? rule : dim;
     const Colour lit = isOff ? dim : ink;
-    const Colour needle = isOff ? muted : cream;
+    const Colour needle = isOff ? muted : primary;
     const auto putDot = [&](int px, int py, Colour col, uint8 r) {
         g.dot(jsRound(cx + ((double) px - 19.5) * k), jsRound((double) cy + ((double) py - 20.0) * k), col, r);
     };
@@ -504,16 +464,14 @@ struct Editor : AudioProcessorEditor, Timer
         {
             auto& k = knobs[i];
             const auto& s = knobSpecs[i];
-            const int xc = sections[s.section].centers[s.slot];
-            const int topRow = deckTopRow + (s.row == 0 ? 1 : 8);
+            const int topRow = deckTopRow + knobLabelY;
 
             k.setSliderStyle(Slider::RotaryVerticalDrag);
-            k.setTextBoxStyle(Slider::TextBoxBelow, false, 80, 16);
+            k.setTextBoxStyle(Slider::TextBoxBelow, false, knobSpan * (int) cw, (int) ch);
             k.setTitle(s.name);
             k.setComponentID(s.id);
             k.setRepaintsOnMouseActivity(false);
-            const auto range = knobRange(i);
-            k.setRange(range.getStart(), range.getEnd(), 0);
+            k.setRange(0.0, 1.0, 0);
             k.textFromValueFunction = [this, i](double) { return knobText(i); };
             k.valueFromTextFunction = [this, i](const String& t) { return knobFromText(i, t); };
             k.setDoubleClickReturnValue(true, knobDefault(i));
@@ -521,7 +479,7 @@ struct Editor : AudioProcessorEditor, Timer
             k.onDragStart = [this, i] { gesture(i, true); };
             k.onDragEnd = [this, i] { gesture(i, false); };
             k.onValueChange = [this, i] { setKnob(i, knobs[i].getValue()); };
-            k.setBounds(cells(xc - 5, topRow, 10, 6));
+            k.setBounds(cells(s.xc - knobSpan / 2, topRow, knobSpan, knobHitH));
             layer.addAndMakeVisible(k);
         }
 
@@ -540,12 +498,11 @@ struct Editor : AudioProcessorEditor, Timer
             {
                 const auto& s = selectorSpecs[i];
                 auto* key = arrows.add(new Key(String(s.id) + (by < 0 ? "-" : "+")));
-                const int at = selectorX(s).second;
-                const int w = slotWidth(s);
-                key->setBounds(cells(by < 0 ? at : at + w - 2, deckTopRow + s.deckRow, 2, 1));
+                const int at = s.xc - s.slot / 2;
+                key->setBounds(cells(by < 0 ? at : at + s.slot - 3, deckTopRow + s.deckRow, 3, 1));
                 key->onClick = [this, i, by] { stepSelector(i, by); };
                 key->onStep = [this, i](int d) { stepSelector(i, d); };
-                key->setTitle(String(by < 0 ? "previous " : "next ") + (s.label[0] != 0 ? s.label : s.id));
+                key->setTitle(String(by < 0 ? "previous " : "next ") + s.label);
                 layer.addAndMakeVisible(key);
             }
 
@@ -570,7 +527,7 @@ struct Editor : AudioProcessorEditor, Timer
     }
     ~Editor() override { setLookAndFeel(nullptr); }
 
-    // ---- parameter helpers (identical mechanics to Crumb 0.7.0)
+    // ---- parameter helpers (Rust 0.2.0 6-knob + 2-stepper macro controls)
     float value(const char* id) const { return proc.apvts.getRawParameterValue(id)->load(); }
     int index(const char* id) const { return roundToInt(value(id)); }
     void setParam(const char* id, float v)
@@ -579,87 +536,24 @@ struct Editor : AudioProcessorEditor, Timer
         p->beginChangeGesture(), p->setValueNotifyingHost(p->convertTo0to1(v)), p->endChangeGesture();
     }
     static bool is(const KnobSpec& s, const char* id) { return std::strcmp(s.id, id) == 0; }
-    static constexpr double offAt = 0.06;
-    static Range<double> knobRange(int i)
-    {
-        const auto& s = knobSpecs[i];
-        return { is(s, "approxDev") || is(s, "imagesShift") ? -offAt : 0.0, is(s, "bits") ? 1.0 + offAt : 1.0 };
-    }
-    double knobValue(int i) const
-    {
-        const auto& s = knobSpecs[i];
-        const auto* p = proc.apvts.getParameter(s.id);
-        if (is(s, "bits")) return index("bits") == 0 ? 1.0 + offAt : (index("bits") - 1) / 23.0;
-        if (is(s, "approxDev")) return value("approxOn") > 0.5f ? (double) p->getValue() : -offAt;
-        if (is(s, "imagesShift")) return value("imagesOn") > 0.5f ? (double) p->getValue() : -offAt;
-        if (is(s, "lowCut")) return (double) p->convertTo0to1(proc.band().low);
-        if (is(s, "highCut")) return (double) p->convertTo0to1(proc.band().high);
-        return is(s, "rate") ? 1.0 - (double) p->getValue() : (double) p->getValue();
-    }
-    double knobDefault(int i) const
-    {
-        const auto& s = knobSpecs[i];
-        if (is(s, "bits")) return 11.0 / 23.0;
-        if (is(s, "imagesShift")) return -offAt;
-        if (is(s, "rate")) return 1.0 - (double) proc.apvts.getParameter(s.id)->getDefaultValue();
-        return (double) proc.apvts.getParameter(s.id)->getDefaultValue();
-    }
-    String knobText(int i) const
-    {
-        const auto& s = knobSpecs[i];
-        const auto* p = proc.apvts.getParameter(s.id);
-        if (is(s, "bits")) return index("bits") == 0 ? String("off") : String(index("bits"));
-        if ((is(s, "approxDev") && value("approxOn") < 0.5f) || (is(s, "imagesShift") && value("imagesOn") < 0.5f))
-            return "off";
-        if (is(s, "lowCut") || is(s, "highCut")) return minus(p->getText((float) knobValue(i), 0));
-        return minus(p->getCurrentValueAsText());
-    }
-    double knobFromText(int i, const String& t) const
-    {
-        const auto& s = knobSpecs[i];
-        const bool off = t.containsIgnoreCase("off");
-        if (is(s, "bits")) return off || t.getIntValue() == 0 ? 1.0 + offAt : (jlimit(1, 24, t.getIntValue()) - 1) / 23.0;
-        if (off && knobRange(i).getStart() < 0.0) return -offAt;
-        const float v = proc.apvts.getParameter(s.id)->getValueForText(t);
-        return is(s, "rate") ? 1.0 - (double) v : (double) v;
-    }
-    const char* switchOf(int i) const
-    {
-        return is(knobSpecs[i], "approxDev") ? "approxOn" : is(knobSpecs[i], "imagesShift") ? "imagesOn" : nullptr;
-    }
+    double knobValue(int i) const { return (double) proc.apvts.getParameter(knobSpecs[i].id)->getValue(); }
+    double knobDefault(int i) const { return (double) proc.apvts.getParameter(knobSpecs[i].id)->getDefaultValue(); }
+    String knobText(int i) const { return minus(proc.apvts.getParameter(knobSpecs[i].id)->getCurrentValueAsText()); }
+    double knobFromText(int i, const String& t) const { return (double) proc.apvts.getParameter(knobSpecs[i].id)->getValueForText(t); }
     void gesture(int i, bool begin)
     {
-        const auto& s = knobSpecs[i];
-        if (begin && (is(s, "lowCut") || is(s, "highCut"))) proc.adoptBand();
-        for (auto* id : { s.id, switchOf(i) })
-            if (id != nullptr)
-            {
-                auto* p = proc.apvts.getParameter(id);
-                begin ? p->beginChangeGesture() : p->endChangeGesture();
-            }
+        auto* p = proc.apvts.getParameter(knobSpecs[i].id);
+        begin ? p->beginChangeGesture() : p->endChangeGesture();
     }
     void setKnob(int i, double v)
     {
-        const auto& s = knobSpecs[i];
-        auto* p = proc.apvts.getParameter(s.id);
-        const auto put = [](RangedAudioParameter* q, float n) {
-            if (const float legal = q->convertTo0to1(q->convertFrom0to1(jlimit(0.0f, 1.0f, n))); std::abs(legal - q->getValue()) > 1e-7f)
-                q->setValueNotifyingHost(legal);
-        };
-        if (is(s, "bits"))
-            put(p, p->convertTo0to1(v > 1.0 + offAt / 2.0 ? 0.0f : (float) (1 + roundToInt(jmin(1.0, v) * 23.0))));
-        else
-        {
-            if (const auto* sw = switchOf(i))
-                put(proc.apvts.getParameter(sw), v < -offAt / 2.0 ? 0.0f : 1.0f);
-            if (v >= 0.0 || switchOf(i) == nullptr)
-                put(p, is(s, "rate") ? 1.0f - (float) v : (float) v);
-        }
+        auto* p = proc.apvts.getParameter(knobSpecs[i].id);
+        if (const float legal = p->convertTo0to1(p->convertFrom0to1(jlimit(0.0f, 1.0f, (float) v))); std::abs(legal - p->getValue()) > 1e-7f)
+            p->setValueNotifyingHost(legal);
     }
     void stepSelector(int i, int by)
     {
         const auto& s = selectorSpecs[i];
-        if (std::strcmp(s.id, "slope") == 0) proc.adoptBand();
         setParam(s.id, (float) ((index(s.id) + by + s.names.size()) % s.names.size()));
     }
 
@@ -697,31 +591,32 @@ struct Editor : AudioProcessorEditor, Timer
 
     rust::wagon::RawParams readWagonParams() const
     {
+        const auto m = proc.derivedParams();
         rust::wagon::RawParams p;
-        p.preamp      = value("preamp");
-        p.bits        = value("bits");
-        p.dither      = value("dither");
-        p.rate        = value("rate");
-        p.jitter      = value("jitter");
-        p.approxOn    = value("approxOn");
-        p.approxDev   = value("approxDev");
-        p.imagesOn    = value("imagesOn");
-        p.imagesShift = value("imagesShift");
-        p.fType       = value("fType");
-        p.cutoff      = value("cutoff");
-        p.reso        = value("reso");
-        p.mix         = value("mix");
-        p.output      = value("output");
-        p.loss        = value("loss");
-        p.speed       = value("speed");
-        p.drop        = value("drop");
-        p.fill        = value("fill");
-        p.keep        = value("keep");
-        p.ear         = value("ear");
-        p.stereo      = value("stereo");
-        p.lowCut      = value("lowCut");
-        p.highCut     = value("highCut");
-        p.slope       = value("slope");
+        p.preamp      = m.preamp;
+        p.bits        = (double) m.bits;
+        p.dither      = m.dither;
+        p.rate        = m.rate;
+        p.jitter      = m.jitter;
+        p.approxOn    = (double) m.approxOn;
+        p.approxDev   = m.approxDev;
+        p.imagesOn    = (double) m.imagesOn;
+        p.imagesShift = m.imagesShift;
+        p.fType       = (double) m.fType;
+        p.cutoff      = m.cutoff;
+        p.reso        = m.reso;
+        p.mix         = m.mix;
+        p.output      = m.output;
+        p.loss        = m.loss;
+        p.speed       = m.speed;
+        p.drop        = m.drop;
+        p.fill        = (double) m.fill;
+        p.keep        = (double) m.keep;
+        p.ear         = (double) m.ear;
+        p.stereo      = (double) m.stereo;
+        p.lowCut      = m.lowCut;
+        p.highCut     = m.highCut;
+        p.slope       = (double) m.slope;
         return p;
     }
 
@@ -797,62 +692,45 @@ struct Editor : AudioProcessorEditor, Timer
         hg.right(makerRightX - headX, 0, "daveydidit", dim);
         head.show(hg, *this, designToLocal(head.design));
 
-        // Deck + bottom name row (140 x 19)
+        // Deck + bottom name row (140 x 16): six equal big knobs in one symmetric row + 2 steppers
         Grid dg(deckCols, deckRows);
-        for (const auto& s : sections)
-        {
-            dg.put(s.x, 0, s.name, cream);
-            dg.hRule(s.x + (int) std::strlen(s.name) + 1, s.x + s.w, 0);
-        }
-        for (int dx : dividers)
-        {
-            dg.put(dx, 0, u("→"), muted);
-            for (int y = 1; y <= 13; ++y) dg.cell(dx, y).edge = 3;
-        }
-
+        constexpr int halfSpan = knobSpan / 2;
         for (int i = 0; i < numKnobs; ++i)
         {
             const auto& s = knobSpecs[i];
-            const auto& sec = sections[s.section];
-            const int xc = sec.centers[s.slot];
-            const int labelY = s.row == 0 ? 1 : 8;
-            const int cy = s.row == 0 ? 17 : 45;
-            const int valY = s.row == 0 ? 6 : 13;
+            const int labelY = knobLabelY;
+            const int cy = 4 * labelY + knobCyOffset;
+            const int valY = labelY + knobValOffset;
 
-            const bool isOff = (is(s, "bits") && index("bits") == 0)
-                || (is(s, "approxDev") && value("approxOn") < 0.5f)
-                || (is(s, "imagesShift") && value("imagesOn") < 0.5f);
             const double dialNorm = jlimit(0.0, 1.0, knobValue(i));
             const bool active = knobs[i].isMouseOver() || knobs[i].isMouseButtonDown();
+            const bool filterOff = is(s, "djFilter") && std::abs((double) value("djFilter")) <= rust::macros::Curve::FILTER_DEAD;
 
-            bigKnob(dg, xc, cy, dialNorm, s.centred, sec.ink, isOff);
+            bigKnob(dg, s.xc, cy, dialNorm, s.centred, s.ink, false);
 
-            const int span = 11;
-            const int x0 = jsRound((double) xc - (double) span * 0.5);
-            dg.centre(x0, span, labelY, s.name, active ? primary : muted, active);
-            dg.centre(x0, span, valY, knobText(i), isOff ? muted : cream, true);
+            const int x0 = s.xc - halfSpan;
+            dg.centre(x0, knobSpan, labelY, s.name, active ? primary : muted, active);
+            dg.centre(x0, knobSpan, valY, knobText(i), filterOff ? muted : cream, true);
         }
 
         for (int i = 0; i < numSelectors; ++i)
         {
             const auto& s = selectorSpecs[i];
-            const auto [x, at] = selectorX(s);
-            const int w = slotWidth(s);
+            const int at = s.xc - s.slot / 2;
             const int y = s.deckRow;
             const int chosen = jlimit(0, s.names.size() - 1, index(s.id));
-            if (s.label[0] != 0) dg.put(x, y, s.label, muted);
             dg.put(at, y, "<", arrows[2 * i]->isMouseOver() ? primary : muted);
-            dg.put(at + w - 1, y, ">", arrows[2 * i + 1]->isMouseOver() ? primary : muted);
-            dg.centre(at + 1, w - 2, y, s.names[chosen], cream, true);
+            dg.put(at + s.slot - 1, y, ">", arrows[2 * i + 1]->isMouseOver() ? primary : muted);
+            dg.centre(at + 1, s.slot - 2, y, s.names[chosen], cream, true);
         }
 
-        // Bottom hairline rule (deck row 14 = editor row 46)
-        dg.hRule(3, 137, 14);
+        // Bottom hairline rule (deck row 11 = editor row 43, matching site DECK_ROWS=12)
+        dg.hRule(3, 137, 11);
 
-        // Name row (deck row 16 = editor row 48): [Rust] [0.1.2] [Bitcrusher with packet loss and filters.]
-        dg.put(3, 16, "Rust", cream, true);
-        dg.put(8, 16, JucePlugin_VersionString, dim, false);
-        dg.put(15, 16, "Bitcrusher with packet loss and filters.", muted, false);
+        // Name row (deck row 13 = editor row 45): [Rust] [0.2.0] [Bitcrusher with packet loss and filters.]
+        dg.put(3, 13, "Rust", cream, true);
+        dg.put(8, 13, JucePlugin_VersionString, dim, false);
+        dg.put(15, 13, "Bitcrusher with packet loss and filters.", muted, false);
 
         deck.show(dg, *this, deckArea());
     }
