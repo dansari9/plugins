@@ -350,8 +350,11 @@ public:
         }
     }
 
-    Sway motion(const Plant& p, const Controls& v, double t, const Feel& feel) const
+    Sway motion(const Plant& p, const Controls& v, double t, const Feel& feel, double life = 1) const
     {
+        const auto softClip = [](double val, double limit) { return limit * std::tanh(val / limit); };
+        if (life <= 0) return { softClip(p.rest, 0.66), 0, 0 };
+
         const double delayN = v[delay] / 75;
         const double phaseN = v[phase] / 60;
         const double sideN = v[side] / 85;
@@ -400,12 +403,11 @@ public:
         const double flutter = wind * (0.24 + 0.76 * p.z) * (v[pitch] / 70) * (1 + 0.8 * feel.flutter)
                              * std::sin(t * 2.6 * p.rate + p.col * 1.7 + p.row * 0.8 + p.phase);
 
-        const auto softClip = [](double val, double limit) { return limit * std::tanh(val / limit); };
-        return { softClip(p.rest + dynBend, 0.66), softClip(0.48 * dynDepth, 0.32), flutter };
+        return { softClip(p.rest + life * dynBend, 0.66), softClip(life * 0.48 * dynDepth, 0.32), life * flutter };
     }
 
     // The whole bed into the grid; tips (optional) receives each headed reed's tip, as the site's onHead does.
-    void draw(Grid& g, const Controls& v, double t, const Feel& feel, std::vector<Tip>* tips = nullptr) const
+    void draw(Grid& g, const Controls& v, double t, const Feel& feel, double life = 1, std::vector<Tip>* tips = nullptr) const
     {
         const double wet = v[mix] / 100;
         for (const auto& w : water) g.dot(round(w.x), round(w.z), ink::rule, 10);
@@ -413,9 +415,9 @@ public:
         {
             const bool awake = wet > p.seed;
             const Ink stem = awake ? (p.z < .25 ? ink::dark : p.z < .65 ? ink::grey : ink::light) : (p.z > .5 ? ink::asleepNear : ink::asleepFar);
-            const Ink head = awake ? (p.z < .27 ? ink::rust : ink::red) : ink::ash;
-            const Ink accent = awake ? ink::rust : ink::ash;
-            drawReed(g, p, motion(p, v, t, feel), stem, head, accent, tips);
+            const Ink head = awake ? ink::dial : ink::ash;
+            const Ink accent = awake ? ink::dial : ink::ash;
+            drawReed(g, p, motion(p, v, t, feel, life), stem, head, accent, tips);
         }
     }
 
@@ -521,11 +523,11 @@ constexpr int titleX = 3, headerY = 1;
 constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell
 
 // One frame of the face, as the site panel composes it.
-inline void compose(Grid& g, const Reeds& reeds, double amount, double time, const Feel& feel)
+inline void compose(Grid& g, const Reeds& reeds, double amount, double time, const Feel& feel, double life = 1)
 {
     const double master = amount / 100;
     g.clear();
-    reeds.draw(g, bloom(amount), time, feel);
+    reeds.draw(g, bloom(amount), time, feel, life);
     drawDial(g, master);
     g.right(107, headerY, "0.0 dB", ink::light);
     g.right(128, headerY, "daveydidit", ink::dark);

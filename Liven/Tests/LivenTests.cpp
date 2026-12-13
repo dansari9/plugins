@@ -1058,7 +1058,7 @@ void testReeds()
             curve &= std::abs(values[i] - c.values[i]) < 1e-9;
         grid.clear();
         std::vector<face::Tip> tips;
-        reeds.draw(grid, values, c.time, goldenFeel(c), &tips);
+        reeds.draw(grid, values, c.time, goldenFeel(c), 1, &tips);
         face::drawDial(grid, c.amount / 100);
         tipsMatch &= int(tips.size()) == c.count;
         for (int k = 0; k < c.count && k < int(tips.size()); ++k)
@@ -1086,6 +1086,36 @@ void testReeds()
     check(curve, "the native bloom curve equals the site's");
     check(tipsMatch && worst < 1e-6, "every reed tip lands where the site's does");
     check(dotsMatch, "the reed bed and dial light the site's dots");
+
+    {
+        face::Grid restA, restB, fullDefault, fullOne, asleep;
+        const auto high = face::bloom(100);
+        reeds.draw(restA, high, 0.0, face::Feel {}, 0);
+        reeds.draw(restB, high, 12.34, goldenFeel(golden::cases[2]), 0);
+        reeds.draw(fullDefault, high, 12.34, goldenFeel(golden::cases[2]));
+        reeds.draw(fullOne, high, 12.34, goldenFeel(golden::cases[2]), 1);
+        reeds.draw(asleep, face::bloom(0), 12.34, goldenFeel(golden::cases[2]), 0);
+        auto sameDots = [](const face::Grid& a, const face::Grid& b)
+        {
+            for (std::size_t i = 0; i < a.dots.size(); ++i)
+                if (a.dots[i].ink != b.dots[i].ink || a.dots[i].radius != b.dots[i].radius)
+                    return false;
+            return true;
+        };
+        auto countInk = [](const face::Grid& g, face::Ink c)
+        {
+            int n = 0;
+            for (const auto& d : g.dots)
+                n += d.radius != 0 && d.ink == c;
+            return n;
+        };
+        check(sameDots(restA, restB) && !sameDots(restA, fullOne), "life = 0 holds the exact rest pose across time and feel");
+        check(sameDots(fullDefault, fullOne), "life = 1 is identical to default full motion");
+        check(countInk(fullOne, face::ink::dial) > 500 && countInk(fullOne, face::ink::red) == 0 && countInk(fullOne, face::ink::rust) == 0
+              && countInk(asleep, face::ink::dial) == 0 && countInk(asleep, face::ink::red) == 0 && countInk(asleep, face::ink::rust) == 0
+              && countInk(asleep, face::ink::ash) > 500,
+              "awake reed heads and accents use ink::dial while sleeping heads keep ink::ash");
+    }
 
     face::Feel feel;
     liven::Frame frame;
@@ -1226,17 +1256,17 @@ void testEditor()
               "the title reads Liven in Inter Medium on the header row, from the third column");
     }
 
-    const auto still = picture(*e);
+    const auto still = pixels(picture(*e));
     timer.timerCallback();
     testMs += 400;
     timer.timerCallback();
     testMs += 400;
     timer.timerCallback();
-    check(pixels(picture(*e)) != pixels(still), "the reeds sway with the clock");
+    check(pixels(picture(*e)) == still, "the reeds stay completely still while idle");
 
     // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
     const auto signal = noise(8192);
-    juce::String fed, silent, bypassed, again;
+    juce::String fed, silent, silentInitial, bypassed, bypassedInitial, again;
     // The former header meter's cells (109..115 on row 1) must stay blank on audio, silence and bypass.
     const auto meterDots = [](const juce::Image &image)
     {
@@ -1263,6 +1293,7 @@ void testEditor()
     {
         LivenProcessor a;
         auto ea = open(a, 100);
+        silentInitial = pixels(picture(*ea));
         feedEditor(a, *ea, signal, 300, 48000, true);
         silent = pixels(picture(*ea));
         silentMeter = meterDots(picture(*ea));
@@ -1271,6 +1302,7 @@ void testEditor()
         LivenProcessor a;
         auto ea = open(a, 100);
         a.getBypassParameter()->setValueNotifyingHost(1);
+        bypassedInitial = pixels(picture(*ea));
         feedEditor(a, *ea, signal, 300, 48000);
         bypassed = pixels(picture(*ea));
         bypassedMeter = meterDots(picture(*ea));
@@ -1280,8 +1312,122 @@ void testEditor()
     check(fedMeter == 0 && silentMeter == 0 && bypassedMeter == 0,
           "the header has no meter on audio, silence or bypass");
     check(fed == again, "the face is deterministic");
+    check(silent != silentInitial, "the reeds sway with the clock while active");
     check(fed != silent, "the meter feed moves the reeds");
-    check(bypassed == silent, "bypassed audio leaves only the wind");
+    check(bypassed == bypassedInitial && bypassed != silent, "bypassed audio holds the reeds completely still");
+
+    // Stillness and motion transitions at 50%, 0%, bypass parameter, processBlockBypassed, and idle timeout.
+    {
+        auto feedBypassed = [](LivenProcessor &proc, juce::Component &ed, const std::vector<Stereo> &in, int blocks, double fs)
+        {
+            juce::AudioBuffer<float> block(2, 128);
+            juce::MidiBuffer midi;
+            auto &t = dynamic_cast<juce::Timer &>(ed);
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < 128; ++i)
+                {
+                    const auto x = in[static_cast<std::size_t>(b * 128 + i) % in.size()];
+                    block.setSample(0, i, x.left);
+                    block.setSample(1, i, x.right);
+                }
+                testMs += 128000.0 / fs;
+                proc.processBlockBypassed(block, midi);
+                if (b % 6 == 5) t.timerCallback();
+            }
+            t.timerCallback();
+        };
+
+        LivenProcessor m;
+        auto em = open(m, 50);
+        auto &tm = dynamic_cast<juce::Timer &>(*em);
+        auto *dial = dynamic_cast<juce::Slider *>(find(*em, "bloom"));
+        const auto rest50 = pixels(picture(*em));
+
+        // Active at 50%: moves continuously.
+        feedEditor(m, *em, signal, 300, 48000, true);
+        const auto move50a = pixels(picture(*em));
+        feedEditor(m, *em, signal, 250, 48000, true);
+        const auto move50b = pixels(picture(*em));
+        check(move50a != rest50 && move50a != move50b, "active reeds move at 50%");
+
+        // Dial to 0%: settles to complete stillness even while audio keeps arriving.
+        dial->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
+        feedEditor(m, *em, signal, 400, 48000);
+        const auto zeroA = pixels(picture(*em));
+        feedEditor(m, *em, signal, 400, 48000);
+        const auto zeroB = pixels(picture(*em));
+        check(zeroA == zeroB, "reeds stay completely still at 0% after settling");
+
+        // Raise dial back to 50%: resumes moving.
+        const auto half = liven::face::bloom(50);
+        for (size_t i = 0; i < half.size(); ++i)
+            set(m, i, half[i] / 100);
+        feedEditor(m, *em, signal, 400, 48000, true);
+        const auto resume50a = pixels(picture(*em));
+        feedEditor(m, *em, signal, 250, 48000, true);
+        const auto resume50b = pixels(picture(*em));
+        check(resume50a != resume50b, "reeds resume moving when dial is raised from 0% to 50%");
+
+        // Bypass parameter ON: settles to the exact 50% rest pose and stays still.
+        m.getBypassParameter()->setValueNotifyingHost(1);
+        feedEditor(m, *em, signal, 400, 48000);
+        const auto bypA = pixels(picture(*em));
+        feedEditor(m, *em, signal, 400, 48000);
+        const auto bypB = pixels(picture(*em));
+        check(bypA == bypB && bypA == rest50, "reeds settle to exact rest pose when bypass parameter is on");
+
+        // Bypass parameter OFF: resumes moving.
+        m.getBypassParameter()->setValueNotifyingHost(0);
+        feedEditor(m, *em, signal, 400, 48000, true);
+        const auto unbypA = pixels(picture(*em));
+        feedEditor(m, *em, signal, 250, 48000, true);
+        const auto unbypB = pixels(picture(*em));
+        check(unbypA != unbypB, "reeds resume moving when bypass is turned off");
+
+        // Host processBlockBypassed: settles to exact 50% rest pose and stays still.
+        feedBypassed(m, *em, signal, 400, 48000);
+        const auto hostBypA = pixels(picture(*em));
+        feedBypassed(m, *em, signal, 400, 48000);
+        const auto hostBypB = pixels(picture(*em));
+        check(hostBypA == hostBypB && hostBypA == rest50, "reeds settle to exact rest pose on processBlockBypassed");
+
+        // Idle timeout (> 150 ms without processBlock): settles to exact 50% rest pose and stays still.
+        feedEditor(m, *em, signal, 400, 48000, true);
+        for (int k = 0; k < 30; ++k)
+        {
+            testMs += 40;
+            tm.timerCallback();
+        }
+        const auto idleA = pixels(picture(*em));
+        for (int k = 0; k < 25; ++k)
+        {
+            testMs += 40;
+            tm.timerCallback();
+        }
+        const auto idleB = pixels(picture(*em));
+        check(idleA == idleB && idleA == rest50, "reeds settle to exact rest pose when audio blocks stop");
+
+        // Opening editor while already active at 50% starts moving immediately; at 0% starts still immediately.
+        juce::AudioBuffer<float> silence(2, 128);
+        juce::MidiBuffer midi;
+        silence.clear();
+        testMs += 40;
+        m.processBlock(silence, midi);
+        std::unique_ptr<juce::AudioProcessorEditor> activeOpen(m.createEditor());
+        dynamic_cast<juce::Timer &>(*activeOpen).stopTimer();
+        check(pixels(picture(*activeOpen)) != rest50, "editor opened while active starts at full life");
+
+        for (size_t i = 0; i < half.size(); ++i)
+            set(m, i, 0);
+        testMs += 40;
+        m.processBlock(silence, midi);
+        std::unique_ptr<juce::AudioProcessorEditor> zeroOpen(m.createEditor());
+        dynamic_cast<juce::Timer &>(*zeroOpen).stopTimer();
+        const auto zeroOpenFirst = pixels(picture(*zeroOpen));
+        feedEditor(m, *zeroOpen, signal, 300, 48000);
+        check(pixels(picture(*zeroOpen)) == zeroOpenFirst, "editor opened at 0% while active starts at rest immediately");
+    }
 
     const int width = 792, height = juce::roundToInt(width * 752 / 1056.);
     e->setSize(width, height);
@@ -1297,15 +1443,18 @@ void testEditor()
           "reload reopens at the saved size");
     const auto idle = picture(*reopened);
     const auto page = juce::Colour(0xff0d0d0d);
-    int lit = 0, red = 0;
+    int lit = 0, dial = 0, oldHead = 0;
     for (int y = 0; y < idle.getHeight(); ++y)
         for (int x = 0; x < idle.getWidth(); ++x)
         {
             const auto c = idle.getPixelAt(x, y);
             lit += c != page;
-            red += c == juce::Colour(0xffff3d1f);
+            dial += c == juce::Colour(0xff000000u | liven::face::ink::dial);
+            oldHead += c == juce::Colour(0xff000000u | liven::face::ink::red)
+                    || c == juce::Colour(0xff000000u | liven::face::ink::rust);
         }
-    check(idle.getPixelAt(2, height - 2) == page && lit > 20000 && red > 2000, "the page is dark and the reed heads are red");
+    check(idle.getPixelAt(2, height - 2) == page && lit > 20000 && dial > 2000 && oldHead == 0,
+          "the page is dark and awake reed heads use the dial colour");
     std::cout << "Editor pixels (idle at full bloom): " << pixels(idle) << '\n';
 }
 
@@ -1358,10 +1507,16 @@ int shot(const juce::StringArray &args)
         set(p, i, values[i] / 100);
     auto e = makeEditor(p);
     auto &timer = dynamic_cast<juce::Timer &>(*e);
+    juce::AudioBuffer<float> silence(2, 128);
+    juce::MidiBuffer midi;
+    silence.clear();
+    if (seconds > 0)
+        p.processBlock(silence, midi);
     timer.timerCallback();
     for (int tick = 0; tick < juce::roundToInt(seconds * 25); ++tick)
     {
         testMs += 40;
+        p.processBlock(silence, midi);
         timer.timerCallback();
     }
     auto file = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
