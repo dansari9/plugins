@@ -259,7 +259,6 @@ void PitchProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
 
     d.core.process(io, channels, n);
 
-    float peak = 0.0f;
     for (int c = 0; c < channels; ++c)
     {
         float* x = io[c];
@@ -267,12 +266,8 @@ void PitchProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
         {
             if (!std::isfinite(x[i]))
                 x[i] = 0.0f;
-            peak = jmax(peak, std::abs(x[i]));
         }
     }
-
-    meter.blocks.fetch_add(1, std::memory_order_relaxed);
-    meter.loudest(peak);
 }
 
 void PitchProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuffer&)
@@ -322,8 +317,6 @@ void PitchProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuffer
                 if (!std::isfinite(x[i])) x[i] = 0.0f;
         }
     }
-
-    meter.blocks.fetch_add(1, std::memory_order_relaxed);
 }
 
 struct PitchProcessor::Transaction

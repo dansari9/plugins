@@ -37,24 +37,9 @@ extern const Preset presets[numPresets];
 struct PresetGroup { const char* name; std::vector<int> presets; };
 const std::vector<PresetGroup>& presetGroups();
 
-// Lock-free / allocation-free meter feed from the audio thread to the editor.
-struct MeterFeed
-{
-    std::atomic<uint32_t> blocks { 0 };
-    std::atomic<float> peak { 0.0f };
-    double (*clock)() = [] { return juce::Time::getMillisecondCounterHiRes(); }; // ms; tests substitute their own
-
-    void loudest(float p)
-    {
-        float cur = peak.load(std::memory_order_relaxed);
-        while (p > cur && !peak.compare_exchange_weak(cur, p, std::memory_order_relaxed)) {}
-    }
-};
-
-// Deterministic hold for editor screenshots & tests (meterLevel < 0 uses live peak; non-empty label overrides preset text).
+// Deterministic hold for editor screenshots & tests (non-empty label overrides preset text).
 struct PictureHold
 {
-    double meterLevel = -1.0;
     juce::String customLabel;
 };
 void holdPicture(juce::AudioProcessorEditor& editor, const PictureHold* hold);
@@ -97,7 +82,6 @@ public:
     void setStateInformation(const void*, int) override;
 
     juce::AudioProcessorValueTreeState apvts;
-    pitchplugin::MeterFeed meter;
     std::atomic<double> sampleRate { 48000.0 };
     std::atomic<int> editorWidth { 0 }; // 0 = never resized; saved as an additive root attribute
     std::atomic<int> preset { 0 };      // 0..15 factory preset, -1 custom
