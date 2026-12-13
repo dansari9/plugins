@@ -3,7 +3,7 @@
 // on the engine's curve over `< name >`, the name opening a grouped list over the cabin's foot) and six big dials
 // (murmur's dial at 0.68): drive, feedback, fat, tone, mix, output, evenly spaced across the strip. The standard header
 // stands on the cabin's top line (row 1, cols 3..136): the title "Arsonist" in Inter Medium, `< preset >` centred (the
-// name opening the grouped preset list below it), the output reading and a live 7-cell peak meter, and daveydidit. No
+// name opening the grouped preset list below it), the output reading, and daveydidit. No
 // A/B on the page. Controls are invisible Sliders and Buttons on their hit cells (drag, double-click = default, click
 // the value to type). Matches the site's public/js/arsonist-panel.js.
 #include "ArsonistEditor.h"
@@ -29,7 +29,7 @@ constexpr float cw = 8.0f, ch = 16.0f;
 // Header sheet: on the cabin's top line (y = 16..32 design px, cols 3..136).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
-constexpr int outRightX = 115, meterX = 117, meterW = 7, makerRightX = 136;
+constexpr int outRightX = 115, makerRightX = 136;
 
 // Strip sheet: half a row down into the 9-row strip (y = cabinH + 8 .. cabinH + 136, cols 5..134).
 constexpr int dialsX = 5, dialsY = cabinH + 8, dialsCols = 130, dialsRows = 8;
@@ -42,7 +42,7 @@ constexpr int dialX[numDials] { 28, 85, 123, 47, 66, 104 };
 constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix" };
 
 const Colour page { 0xff0d0d0d }, primary { 0xffececec }, light { 0xffbcbcbc }, muted { 0xff7a7a7a };
-const Colour dim { 0xff454545 }, rule { 0xff2c2c2c }, rule2 { 0xff2a2a2a }, accent { 0xffff3d1f };
+const Colour dim { 0xff454545 }, rule2 { 0xff2a2a2a }, accent { 0xffff3d1f };
 const Colour faceHi { 0xff2d2c30 }, faceLo { 0xff201f23 };
 
 String u(const char* s) { return String::fromUTF8(s); }
@@ -114,23 +114,6 @@ struct Grid
                 if (isPositiveAndBelow(x + k, cols) && isPositiveAndBelow(y, rows))
                     cell(x + k, y) = { k < s.length() ? s[k] : ' ', fg, {}, bold, k > 0 ? s[k - 1] : ' ', {} };
     }
-    void braille(int x, int y, int w, int h, const Dots& pts, Colour fg, Mode mode = merge)
-    {
-        std::vector<uint8> bits((size_t) (w * h));
-        for (auto [dx, dy] : pts)
-            if (isPositiveAndBelow(dx, 2 * w) && isPositiveAndBelow(dy, 4 * h))
-                bits[(size_t) (dy / 4 * w + dx / 2)] |= brailleBit(dx % 2, dy % 4);
-        for (int j = 0; j < h; ++j)
-            for (int i = 0; i < w; ++i)
-                if (int v = bits[(size_t) (j * w + i)]; v != 0 && isPositiveAndBelow(x + i, cols) && isPositiveAndBelow(y + j, rows))
-                {
-                    auto& dst = cell(x + i, y + j);
-                    const bool old = dst.c >= 0x2800 && dst.c <= 0x28ff;
-                    if (old && mode == under)
-                        continue;
-                    dst = { (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) dst.c - 0x2800 : 0))), fg, {}, false, 0, {} };
-                }
-    }
     void dot(int dx, int dy, Colour fg, uint8 radius = 12, Mode mode = over)
     {
         if (!isPositiveAndBelow(dx, 2 * cols) || !isPositiveAndBelow(dy, 4 * rows))
@@ -141,16 +124,6 @@ struct Grid
         auto& d = dst.dots[(size_t) ((dy & 3) * 2 + (dx & 1))];
         if (d.radius == 0 || mode == over)
             d = { fg, radius };
-    }
-    void meter(int x, int y, int w, int h, int from, int to, double fraction, Colour on)
-    {
-        const int lit = jsRound(jlimit(0.0, 1.0, fraction) * (double) (2 * w));
-        Dots off, lights;
-        for (int k = 0; k < 2 * w; ++k)
-            for (int t = from; t < to; ++t)
-                (k < lit ? lights : off).push_back({ k, t });
-        braille(x, y, w, h, off, rule);
-        braille(x, y, w, h, lights, on, over);
     }
 };
 
@@ -374,8 +347,7 @@ struct Editor : AudioProcessorEditor, Timer
     bool held = false, started = false;
     double tickAt = 0, heardAt = -1e9;
     uint32_t seenBlocks = 0;
-    float blockPeak = 0;
-    double riderLevel = 0, meterLevel = 0;
+    double riderLevel = 0;
 
     // the two cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
@@ -496,21 +468,18 @@ struct Editor : AudioProcessorEditor, Timer
                                                   roundToInt((float) d.getRight() * sx), roundToInt((float) d.getBottom() * sy));
     }
 
-    // ---- the picture, riders and live peak meter
+    // ---- the picture and riders
     void hold(const arsonist::Picture* p)
     {
         held = p != nullptr;
         if (held)
-            picture = *p, riderLevel = p->level, meterLevel = 0.0, blockPeak = 0.0f;
+            picture = *p, riderLevel = p->level;
         timerCallback();
     }
     void advance(double seconds, double now)
     {
         if (const auto blocks = proc.blocks.load(std::memory_order_relaxed); blocks != seenBlocks)
-        {
             seenBlocks = blocks, heardAt = now;
-            blockPeak = proc.feed.peak.exchange(0.0f, std::memory_order_relaxed);
-        }
         const bool live = now - heardAt < 150 && !proc.bypassed.load(std::memory_order_relaxed);
         const double energy = live ? (double) proc.feed.energy.load(std::memory_order_relaxed) : 0.0;
         const double onset = live ? (double) proc.feed.hit.load(std::memory_order_relaxed) : 0.0;
@@ -544,12 +513,6 @@ struct Editor : AudioProcessorEditor, Timer
         riderLevel += (rideTo - riderLevel) * (1.0 - std::exp(-seconds / (rideTo > riderLevel ? 0.02 : 0.15)));
         if (riderLevel < 1e-4 && rideTo <= 0.0)
             riderLevel = 0.0;
-
-        // Output meter: murmur's mapping (sqrt(peak), eased 10/s).
-        const double meterTo = live ? jlimit(0.0, 1.0, std::sqrt((double) jmax(0.0f, blockPeak))) : 0.0;
-        meterLevel += (meterTo - meterLevel) * (1.0 - std::exp(-10.0 * seconds));
-        if (meterLevel < 1e-4 && meterTo <= 0.0)
-            meterLevel = 0.0;
 
         started = true;
     }
@@ -592,7 +555,6 @@ struct Editor : AudioProcessorEditor, Timer
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
         const auto* outParam = proc.apvts.getParameter(arsonist::ids[arsonist::Output]);
         hg.right(outRightX - headX, 0, minus(outParam->getCurrentValueAsText()), light);
-        hg.meter(meterX - headX, 0, meterW, 1, 1, 3, meterLevel, accent);
         hg.right(makerRightX - headX, 0, "daveydidit", dim);
         head.show(hg, *this, designToLocal(head.design));
 
