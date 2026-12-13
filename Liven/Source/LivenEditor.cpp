@@ -77,8 +77,8 @@ struct Dial : Slider
     bool dragging = false;
 };
 
-// Rasterises the grid as the site's Painter.drawCell does: the page, the rules, Geist Mono per cell, the dots
-// as hard-edged pixel discs and the meter's braille as round dots; then the title, in Inter Medium.
+// Rasterises the grid as the site's Painter.drawCell does: the page, the rules, Geist Mono per cell and the dots
+// as hard-edged pixel discs; then the title, in Inter Medium.
 class Painter
 {
   public:
@@ -150,17 +150,6 @@ class Painter
                                  float(roundToInt(t.y * h) + (h - 1.3 * size) / 2 + 1.005 * size));
             g.setColour(Colour(0xff000000u | t.ink));
             glyphs.draw(g);
-        }
-        // Braille as the site draws it: dots of radius 0.15 w at 0.3 and 0.7 across the cell, eighths down it.
-        for (const auto &b : grid.braille)
-        {
-            const int x0 = roundToInt(b.x * w), y0 = roundToInt(b.y * h), x1 = roundToInt((b.x + 1) * w), y1 = roundToInt((b.y + 1) * h);
-            const float r = float(.15 * w);
-            g.setColour(Colour(0xff000000u | b.ink));
-            for (int dx = 0; dx < 2; ++dx)
-                for (int dy = 0; dy < 4; ++dy)
-                    if ((b.bits >> (dy + 4 * dx)) & 1)
-                        g.fillEllipse(float(x0 + (x1 - x0) * (.3 + .4 * dx)) - r, float(y0 + (y1 - y0) * (.125 + .25 * dy)) - r, 2 * r, 2 * r);
         }
         // The title, where the site lays its own over the panel: 1.8 cells of Inter Medium on the header row, the
         // line box one row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in it).
@@ -250,21 +239,10 @@ class Editor final : public AudioProcessorEditor, public Timer
         {
             proc.feed.discard();
             metered = false;
-            level = 0;
         }
         else
-        {
-            double loudest = -1;
             for (unsigned i = 0; i < liven::Feed::capacity && proc.feed.pop(meter); ++i)
-            {
                 metered = true; // the newest frame; it holds while the transport runs
-                loudest = jmax(loudest, meter.leftEnergy, meter.rightEnergy);
-            }
-            // The header's meter: the louder output channel's level over the frames since the last tick, on the
-            // square-root scale of the site's meters.
-            if (loudest >= 0)
-                level = jmin(1., std::sqrt(std::sqrt(loudest)));
-        }
         const bool audible = metered && meter.midEnergy + meter.leftEnergy + meter.rightEnergy > 1e-8;
         feel.update(audible ? &meter : nullptr, dt);
         compose();
@@ -300,7 +278,7 @@ class Editor final : public AudioProcessorEditor, public Timer
     }
     void compose()
     {
-        face::compose(grid, reeds, macro.getValue(), time, feel, level);
+        face::compose(grid, reeds, macro.getValue(), time, feel);
         stale = true;
         repaint();
     }
@@ -326,7 +304,7 @@ class Editor final : public AudioProcessorEditor, public Timer
     liven::Frame meter;
     Painter painter;
     Image picture;
-    double time = 0, last = -1, level = 0;
+    double time = 0, last = -1;
     bool inGesture = false, metered = false, stale = true;
 };
 } // namespace
