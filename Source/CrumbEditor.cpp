@@ -2,7 +2,7 @@
 // scaled with the window (50-200 %, fixed aspect), as gulp's and silt's: text is Geist Mono in its cells; braille, shade,
 // rules, dots and markers are vectors per cell. 0.7.0: standard header (Inter Medium "Crumb", centred < preset >, output
 // level, daveydidit; no header rule, A/B or randomize) and murmur's big dial at scale 0.46 (bigknob.js). 0.7.1: no header
-// meter (its cells stay blank).
+// meter (its cells stay blank). 0.7.2: no header output dB readout either (its cells stay blank too).
 // The page is the riso paper, the accent prints in its ink ramp and the picture's neutrals in its shadow inks, from plates
 // built once per image size (the same plates the site's skin uses).
 // At 30 Hz the editor takes the samples the audio thread wrote (Wave.h draws them, nothing else moves) and rebuilds the
@@ -25,7 +25,7 @@ constexpr int C = 132, R = 41, W = 1056, H = 656, AX = 3, AT = 5, AW = crumb::Wa
 constexpr int vizY = 4, titleY = 22, knobY = 25, lowerY = 32; // the picture's stepper over it; two rows of dials, the selectors beside the lower
 constexpr int vizSlot = 12; // `< spectrum >`
 constexpr float cw = 8, ch = 16;
-const Colour page { 0xff0d0d0d }, primary { 0xffececec }, light { 0xffbcbcbc }, muted { 0xff7a7a7a }, rule { 0xff2a2a2a }, line { 0xff2c2c2c }, dim { 0xff454545 }, accent { 0xffff3d1f }, kick { 0xff5a5a5a }, hot { 0xffff2424 }; // hot: clipping, printed as it is
+const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, rule { 0xff2a2a2a }, line { 0xff2c2c2c }, dim { 0xff454545 }, accent { 0xffff3d1f }, kick { 0xff5a5a5a }, hot { 0xffff2424 }; // hot: clipping, printed as it is
 const Colour cobalt { 0xff5b7cff }, lilac { 0xffa98bff }, sun { 0xffffc83d }, tang { 0xffff6a2f }, pink { 0xffff4f9a }, cream { 0xffefe6d2 }; // riso inks
 const Colour dialHi { 0xff2d2c30 }, dialLo { 0xff201f23 }; // big dial halftone face
 String u(const char* s) { return String::fromUTF8(s); }
@@ -778,9 +778,8 @@ struct Editor : AudioProcessorEditor, Timer
     {
         auto& g = work;
         g.clear();
-        // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, output dB, daveydidit (no meter).
+        // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, daveydidit (no meter, no dB readout).
         g.put(52, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(54, 24, 1, proc.presetName(), primary, true), g.put(79, 1, ">", next.isMouseOver() ? primary : muted);
-        g.right(107, 1, minus(proc.apvts.getParameter("output")->getCurrentValueAsText()), light);
         g.right(C - 4, 1, "daveydidit", dim);
 
         // What the picture shows, on its corner; the picture.
