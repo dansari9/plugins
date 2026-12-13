@@ -1,4 +1,4 @@
-# Liven 0.4.1
+# Liven 0.4.2
 
 Stereo movement for background parts. Five lanes add the same signal to the left and subtract it from the right, leaving the mono sum dry. Accepts mono or stereo input with stereo output. Reports zero latency.
 

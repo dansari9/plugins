@@ -7,7 +7,8 @@ const dir = path.resolve(process.argv[2]);
 const load = (f) => import(pathToFileURL(path.join(dir, f)).href);
 const { Grid, drawDial } = await load('ascii.js');
 const o11 = await load('options/o11.js');
-const { curves } = await load('macro.js');
+const macro = await load('macro.js').catch(() => load('../macro.js'));
+const bloom = macro.curves ? (t) => macro.curves.bloom.at(t) : macro.bloom;
 export const cases = [
   { amount: 0, time: 0, feel: {} },
   { amount: 50, time: 3.7, feel: { flutter: .2, pan: -.3, depth: .1, twist: .05 } },
@@ -17,8 +18,8 @@ const hex = (c) => parseInt(c.slice(1), 16);
 function run(c) {
   const feel = { flutter: 0, pan: 0, depth: 0, twist: 0, twistLR: 0, haze: 0, pulse: 0, activity: 0, env: 0, ...c.feel };
   const g = new Grid(132, 47), tips = [];
-  const values = curves.bloom.at(c.amount / 100);
-  o11.draw(g, { values, time: c.time, feel, onHead: (i, dx, dy) => tips.push([i, dx, dy]) });
+  const values = bloom(c.amount / 100);
+  o11.draw(g, { values, time: c.time, feel, life: 1, onHead: (i, dx, dy) => tips.push([i, dx, dy]) });
   const reedsOnly = [];
   const collect = (out) => g.dots.forEach((d, cell) => d && d.forEach((x, q) => x && out.push([2 * (cell % 132) + (q & 1), 4 * Math.floor(cell / 132) + (q >> 1), hex(x[0]), x[1]])));
   collect(reedsOnly);

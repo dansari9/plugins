@@ -218,6 +218,7 @@ class Editor final : public AudioProcessorEditor, public Timer
         setSize(width, roundToInt(width * double(H) / W));
         proc.feed.discard();
         sync();
+        life = !isIdle(proc.clockMs()) && macro.getValue() > 0 ? 1. : 0.;
         compose();
         startTimerHz(25); // the site redraws every 40 ms
     }
@@ -233,8 +234,7 @@ class Editor final : public AudioProcessorEditor, public Timer
         const double now = proc.clockMs(), dt = last < 0 ? 0 : jlimit(0., .1, (now - last) / 1000);
         last = now;
         time += dt;
-        const bool idle = now - proc.feed.lastBlockMs.load(std::memory_order_acquire) > 150 ||
-                          proc.feed.bypassed.load(std::memory_order_acquire) || proc.getBypassParameter()->getValue() > .5f;
+        const bool idle = isIdle(now);
         if (idle)
         {
             proc.feed.discard();
@@ -245,10 +245,19 @@ class Editor final : public AudioProcessorEditor, public Timer
                 metered = true; // the newest frame; it holds while the transport runs
         const bool audible = metered && meter.midEnergy + meter.leftEnergy + meter.rightEnergy > 1e-8;
         feel.update(audible ? &meter : nullptr, dt);
+        const double target = !idle && macro.getValue() > 0 ? 1. : 0.;
+        life += (target - life) * (1 - std::exp(-dt / 0.08));
+        if (std::abs(target - life) < 1e-3)
+            life = target;
         compose();
     }
 
   private:
+    bool isIdle(double now) const
+    {
+        return now - proc.feed.lastBlockMs.load(std::memory_order_acquire) > 150 ||
+               proc.feed.bypassed.load(std::memory_order_acquire) || proc.getBypassParameter()->getValue() > .5f;
+    }
     RangedAudioParameter *parameter(size_t i) { return proc.apvts.getParameter(liven::ids[i]); }
     // The dial shows the bloom amount closest to the six values, until the user moves it.
     void sync()
@@ -278,7 +287,7 @@ class Editor final : public AudioProcessorEditor, public Timer
     }
     void compose()
     {
-        face::compose(grid, reeds, macro.getValue(), time, feel);
+        face::compose(grid, reeds, macro.getValue(), time, feel, life);
         stale = true;
         repaint();
     }
@@ -304,7 +313,7 @@ class Editor final : public AudioProcessorEditor, public Timer
     liven::Frame meter;
     Painter painter;
     Image picture;
-    double time = 0, last = -1;
+    double time = 0, last = -1, life = 0;
     bool inGesture = false, metered = false, stale = true;
 };
 } // namespace
