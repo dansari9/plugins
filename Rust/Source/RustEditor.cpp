@@ -1,8 +1,8 @@
 // rust's editor: Option 8 ("Dusk Meadow Estate — Pure ASCII-Only", Wagon.h / Wagon.Paint.h) on top (1120 x 512,
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
-// grouped dropdown, output dB, daveydidit), 1120 x 240 Murmur big-knob control deck
+// grouped dropdown, daveydidit), 1120 x 240 Murmur big-knob control deck
 // (scale 0.50, 15 knobs across 5 riso-ink sections + 5 selectors, bottom hairline rule), and bottom name row
-// (Rust 0.1.1 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
+// (Rust 0.1.2 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
 // Scaled 50-200 % with fixed aspect (1120 x 816 design px). Controls are invisible Sliders and Buttons on their hit
 // cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
 #include "BinaryData.h"
@@ -27,17 +27,18 @@ constexpr float cw = 8.0f, ch = 16.0f;
 
 // Header sheet: row 1 (y = 16..32), cols 3..136, sitting inside o7's pure #0d0d0d upper margin (y = 0..34).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
+constexpr int titleX = 3, headerY = 1;
+constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell, matching Liven
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
-constexpr int outRightX = 116, makerRightX = 136;
+constexpr int makerRightX = 136;
 
 // Control deck + bottom name row sheet: rows 32..50 (y = 512..816), 140 cols x 19 rows.
 constexpr int deckTopRow = 32;
-constexpr int deckCols = 140, deckRows = 19;
+constexpr int deckCols = 140, deckRows = 19, totalRows = H / (int) ch;
 
 const Colour page         { 0xff0d0d0d };
 const Colour primary      { 0xffececec };
 const Colour cream        { 0xffefe6d2 };
-const Colour light        { 0xffbcbcbc };
 const Colour muted        { 0xff7a7a7a };
 const Colour dim          { 0xff454545 };
 const Colour rule         { 0xff2a2a2a };
@@ -793,8 +794,6 @@ struct Editor : AudioProcessorEditor, Timer
         const String presetLabel = (held && holdState.customLabel.isNotEmpty()) ? holdState.customLabel : proc.presetName();
         hg.centre(slotX - headX, slotW, 0, presetLabel, primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        const auto* outParam = proc.apvts.getParameter("output");
-        hg.right(outRightX - headX, 0, minus(outParam->getCurrentValueAsText()), light);
         hg.right(makerRightX - headX, 0, "daveydidit", dim);
         head.show(hg, *this, designToLocal(head.design));
 
@@ -850,7 +849,7 @@ struct Editor : AudioProcessorEditor, Timer
         // Bottom hairline rule (deck row 14 = editor row 46)
         dg.hRule(3, 137, 14);
 
-        // Name row (deck row 16 = editor row 48): [Rust] [0.1.1] [Bitcrusher with packet loss and filters.]
+        // Name row (deck row 16 = editor row 48): [Rust] [0.1.2] [Bitcrusher with packet loss and filters.]
         dg.put(3, 16, "Rust", cream, true);
         dg.put(8, 16, JucePlugin_VersionString, dim, false);
         dg.put(15, 16, "Bitcrusher with packet loss and filters.", muted, false);
@@ -863,11 +862,18 @@ struct Editor : AudioProcessorEditor, Timer
         wagonPainter.paint(g, vizArea(), *drawnWagon);
         const auto headLocal = designToLocal(head.design);
         head.paint(g, headLocal);
+        // Header title matching Liven (LivenEditor.cpp / Reeds.h): 1.8 cells of Inter Medium at col 3, row 1,
+        // vertically centred in one row using CSS Inter Medium metrics (ascent 0.96875 em + descent 0.2412109375 em).
         {
-            const float cellW = (float) headLocal.getWidth() / (float) headCols;
+            const double w = (double) getWidth() / (double) deckCols;
+            const double h = (double) getHeight() / (double) totalRows;
+            const double em = titleSize * w;
+            GlyphArrangement glyphs;
+            glyphs.addLineOfText(Font(FontOptions(titleFace()).withPointHeight((float) em)), "Rust",
+                                 (float) (titleX * w),
+                                 (float) (headerY * h + (h - (0.96875 + 0.2412109375) * em) / 2.0 + 0.96875 * em));
             g.setColour(primary);
-            g.setFont(Font(FontOptions(titleFace()).withPointHeight(1.8f * cellW)));
-            g.drawText("Rust", headLocal, Justification::centredLeft, false);
+            glyphs.draw(g);
         }
         deck.paint(g, deckArea());
     }

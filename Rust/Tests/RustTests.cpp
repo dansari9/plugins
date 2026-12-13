@@ -205,7 +205,7 @@ static void testIdentity()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType)) == "'aufx'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.rust");
     CHECK(juce::String(JucePlugin_Name) == "rust" && juce::String(JucePlugin_Manufacturer) == "daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString) == "0.1.1");
+    CHECK(juce::String(JucePlugin_VersionString) == "0.1.2");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && !JucePlugin_WantsMidiInput);
 
@@ -668,7 +668,10 @@ static void testEditor()
         CHECK((int) get(p, id) == count - 1);
     }
 
-    // Former header meter cells (cols 118..124, row 1) stay blank #0d0d0d at rest and under audio; output dB and maker stay
+    // Header gap between preset stepper '>' (col 83) and "daveydidit" (col 127) — covering both the
+    // former numeric output dB readout (cols 108..116) and former meter (cols 118..124) — stays pure
+    // #0d0d0d at rest, across output gain changes, and under loud audio; "daveydidit" and body output
+    // knob readout stay drawn.
     {
         Proc mp;
         mp.scope.clock = testClock, testMs = 0;
@@ -676,7 +679,7 @@ static void testEditor()
         std::unique_ptr<juce::AudioProcessorEditor> me(mp.createEditor());
         auto& mt = dynamic_cast<juce::Timer&>(*me);
         mt.stopTimer();
-        const juce::Rectangle<int> meterBox(118 * 8, 16, 7 * 8, 16);
+        const juce::Rectangle<int> headerGapBox(84 * 8, 16, (127 - 84) * 8, 16);
         const auto allBg = [](const juce::Image& img) {
             for (int y = 0; y < img.getHeight(); ++y)
                 for (int x = 0; x < img.getWidth(); ++x)
@@ -684,22 +687,29 @@ static void testEditor()
             return true;
         };
         mt.timerCallback();
-        const auto restShot = me->createComponentSnapshot(meterBox);
+        const auto restShot = me->createComponentSnapshot(headerGapBox);
         CHECK(allBg(restShot));
-        CHECK(!allBg(me->createComponentSnapshot({ 111 * 8, 16, 6 * 8, 16 })));   // numeric output dB stays
-        CHECK(!allBg(me->createComponentSnapshot({ 127 * 8, 16, 10 * 8, 16 })));  // "daveydidit" stays
+        CHECK(!allBg(me->createComponentSnapshot({ 3 * 8, 16, 6 * 8, 16 })));         // "Rust" title stays
+        CHECK(!allBg(me->createComponentSnapshot({ 127 * 8, 16, 10 * 8, 16 })));      // "daveydidit" stays
+        CHECK(!allBg(me->createComponentSnapshot({ 128 * 8, 38 * 16, 11 * 8, 16 }))); // body output dB stays
+        for (float gainDb : { 2.6f, -4.0f, 12.0f, -24.0f, 0.0f })
+        {
+            set(mp, "output", gainDb);
+            mt.timerCallback();
+            CHECK(allBg(me->createComponentSnapshot(headerGapBox)));
+        }
         for (int f = 0; f < 6; ++f)
         {
             run(mp, 512, 2, 1600, [](int i) { return 0.8f * (float) std::sin(i * 0.05); });
             testMs += 1000.0 / 30.0;
             mt.timerCallback();
         }
-        const auto audioShot = me->createComponentSnapshot(meterBox);
+        const auto audioShot = me->createComponentSnapshot(headerGapBox);
         CHECK(allBg(audioShot) && pixels(audioShot) == pixels(restShot));
     }
 
     folder.deleteRecursively();
-    std::cout << "ok   editor layout, resize, knobs, selectors, preset menu, header meter absent\n";
+    std::cout << "ok   editor layout, resize, knobs, selectors, preset menu, header dB & meter absent\n";
 }
 
 // ================================ CLI: Native Editor Screenshots ================================
