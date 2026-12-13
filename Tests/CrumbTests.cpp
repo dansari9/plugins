@@ -2289,7 +2289,7 @@ static void testLegacyEditor()
 }
 
 // The editor draws the audio: the output's peak and the clip meters read what left the plug-in, the picture changes with the
-// sound and only with it, and nothing is lit once it stops.
+// sound and only with it, and nothing is lit once it stops. The header has no meter (0.7.1): its cells stay as they were.
 static void testMeter()
 {
     const juce::Colour hot(0xffff2424);
@@ -2321,8 +2321,8 @@ static void testMeter()
     timer.timerCallback();
     const auto flat = shot(picture), idleHeader = shot(headerMeter), zeroDb = shot(headerDb);
     CHECK(lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
-    play({}, 0.8f); // under full scale: nothing clips, header meter lights
-    CHECK(shot(picture) != flat && shot(headerMeter) != idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
+    play({}, 0.8f); // under full scale: nothing clips; the header's former meter cells stay blank
+    CHECK(shot(picture) != flat && shot(headerMeter) == idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0);
     play({ { "preamp", 6 } }, 0.8f); // 1.6 x full scale: 4.2 dB off: the drive's meter and the crests
     CHECK(lit(picture) > 4 && lit(light) == 1 && lit(drive) == 4 && lit(output) == 0);
     play({ { "preamp", 48 } }, 0.8f);
@@ -2333,7 +2333,7 @@ static void testMeter()
     play({}, 0.5f, 6), CHECK(shot(headerDb) == zeroDb && lit(output) >= 2 && lit(light) == 1);
     play({}, 0.5f, 20), CHECK(lit(output) == 0 && lit(light) == 0);
     play({ { "output", 12 }, { "preamp", 12 } }, 0.8f);
-    CHECK(lit(drive) > 0 && lit(output) > 0);
+    CHECK(lit(drive) > 0 && lit(output) > 0 && shot(headerMeter) == idleHeader);
     stop();
     CHECK(shot(picture) == flat && shot(headerMeter) == idleHeader && lit(picture) == 0 && lit(light) == 0 && lit(drive) == 0 && lit(output) == 0); // stopped: the flat line, nothing lit
     const auto inf = shot(peak);
@@ -2660,18 +2660,18 @@ struct Golden { int program, channels; const char* hash; };
     { 23, 2, "3dd38314799190f0b3a37c7cdacbc1465a9fc03864e2b7a1ba2d85def5c6e6e6" },
     { 24, 2, "4a59ca93339bccf65af8b3c5d2fead29d818041909037212529c3291d908666e" },
 };
-// Editor snapshots of the 0.7.0 UI, same environment gate as the audio.
+// Editor snapshots of the 0.7.1 UI, same environment gate as the audio.
 struct Shot { Variant variant; int percent; const char* hash; };
 [[maybe_unused]] static const Shot shots[] = {
-    { mainPage, 100, "ebf06534bdcd2f99978cb8ece554c30fd5ea91998fe13147eecba1db2dcd7588" },
-    { mainPage, 50, "877a99cebbdf6785777b01df47817f98ee2e53550fea4df1fbdd09a3f4f31e07" },
-    { mainPage, 200, "80e707c3c92e50372ec2d6e1e55f09531d69dc301b079fe6b09d29368fc2995e" },
-    { clipping, 100, "4648bdc1f9d878d8922cae3619818611ef3bfb7ba9525df2e04a2b8c1fa288e6" },
-    { quiet, 100, "ff3d4049f40a05284d33bd776c08ec8cc70e521fdc5fc92f1093add6c14b87d8" },
-    { spectrumOf, 100, "6fed9afc91721eeefa3847c128f46a3403769d5c7875c49ff30d8cfa652cb50f" },
-    { stepsOf, 100, "3ccc5671e7b327f2e25fd3b8647d0165e76da2f66ee5612e5af555dd2badea1b" },
-    { packetsOf, 100, "4272e9d2cbc8456dd4e8d0bb8171c26275e43ccf017021ba86d15238160c8af4" },
-    { crush, 100, "4f9bf417ddf041cddb16fa10e738f2435258797ad4c63ff7c92d6bc0976c2455" },
+    { mainPage, 100, "cf760385be10680473066e931f878927f9da1e8e4e28a6194aa677322ac54da2" },
+    { mainPage, 50, "9870c7806a68658a8e097d16afce12d4b4241bff1b397dcc21511038975b1802" },
+    { mainPage, 200, "29bab05f64c5d19ba5dee6ff44150298c07ba5de5a2d50eb0127c0ddce9c7eb3" },
+    { clipping, 100, "751745b30e2fd4ef33efe4f81e9b48820caaddc4fed171e8b2138ba2cf7d4230" },
+    { quiet, 100, "5de7164dfdbb403775d20aeca26cc7ff6eab21b9f9bbed9cc873b6705897933d" },
+    { spectrumOf, 100, "f10aff2a6223bfce56aaba11a13438c69e8216f9959d2e2bdb18456bbf805e6b" },
+    { stepsOf, 100, "9cd703da5ad72bf8b97f4cdee37b8be71b16880d76f113d295725b6ece633bf1" },
+    { packetsOf, 100, "df050e114314e3bd930d5b42a7b29daef8ae56c3c78f626a32a6e6930f97b4f9" },
+    { crush, 100, "78f006811dbcafdf6475ccab534027534d5a4380891fcf2b986e563f321eadf8" },
 };
 static void testGoldens()
 {
@@ -2731,7 +2731,7 @@ static void testGoldens()
     std::cout << "Environment fingerprints: " << sha(math) << " / " << pixels(probe) << "\nChecked "
               << (matchingMath && !ci ? std::size(sounds) : 0) << " audio hashes and "
               << (matchingMath && matchingRenderer && !ci ? std::size(shots) : 0)
-              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.7.0)"
+              << " pixel hashes (audio from 81593d3 and 0.2.0 through 0.5.0, editor from 0.7.1)"
               << (ci ? " (skipped on GitHub Actions)\n" : " (matching environments only)\n");
 #endif
 }

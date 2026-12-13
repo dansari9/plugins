@@ -1,7 +1,8 @@
 // crumb's editor: design round 4, "wave" (crumb-options/round4/opt2.js without the verb section). One 132 x 41 cell grid
 // scaled with the window (50-200 %, fixed aspect), as gulp's and silt's: text is Geist Mono in its cells; braille, shade,
 // rules, dots and markers are vectors per cell. 0.7.0: standard header (Inter Medium "Crumb", centred < preset >, output
-// level and 7-cell meter, daveydidit; no header rule, A/B or randomize) and murmur's big dial at scale 0.46 (bigknob.js).
+// level, daveydidit; no header rule, A/B or randomize) and murmur's big dial at scale 0.46 (bigknob.js). 0.7.1: no header
+// meter (its cells stay blank).
 // The page is the riso paper, the accent prints in its ink ramp and the picture's neutrals in its shadow inks, from plates
 // built once per image size (the same plates the site's skin uses).
 // At 30 Hz the editor takes the samples the audio thread wrote (Wave.h draws them, nothing else moves) and rebuilds the
@@ -162,16 +163,6 @@ struct Grid
                     if (old && mode == under) continue;
                     cell = { (juce_wchar) (0x2800 + (v | (old && mode == merge ? (int) cell.c - 0x2800 : 0))), fg, {}, false, cell.edge };
                 }
-    }
-    void meter(int x, int y, int w, int h, int from, int to, float fraction, Colour on)
-    {
-        const int lit = jsRound((double) jlimit(0.0f, 1.0f, fraction) * (double) (2 * w));
-        Dots off, lights;
-        for (int k = 0; k < 2 * w; ++k)
-            for (int t = from; t < to; ++t)
-                (k < lit ? lights : off).push_back({ k, t });
-        braille(x, y, w, h, off, line);
-        braille(x, y, w, h, lights, on, over);
     }
 };
 
@@ -337,7 +328,7 @@ struct Editor : AudioProcessorEditor, Timer
     Grid shown, work;
     std::vector<float> drawnFrom; // what the shown grid was built from: the same again means idle, nothing to rebuild
     String drawnName;
-    std::array<int, 4> drawnMeters {};
+    std::array<int, 3> drawnMeters {};
     Image image, inkPlate, tintPlate, paperPlate; // the shown grid and the plates, in device pixels
     std::vector<uint8> dotMasks[4]; // coverage of one cell's eight dots and the shade's four, per cell size (w, h each one of two)
     Font fonts[2] { mono(1, false), mono(1, true) };
@@ -613,7 +604,7 @@ struct Editor : AudioProcessorEditor, Timer
         if (!flat && mode == crumb::vizWave)
             for (const auto& c : wave.column) now.insert(now.end(), { c.dry.lo, c.dry.hi, c.wet.lo, c.wet.hi, c.gone.lo, c.gone.hi, c.cut.lo, c.cut.hi, c.over.lo, c.over.hi, (float) c.mark });
         now.push_back(flat ? 0 : wave.peak);
-        const std::array<int, 4> meters { meter(driveClip), meter(outClip), roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)), headerMeterLit() };
+        const std::array<int, 3> meters { meter(driveClip), meter(outClip), roundToInt(10 * Decibels::gainToDecibels(outPeak, -100.0f)) };
         const bool same = now == drawnFrom && proc.presetName() == drawnName;
         if (!same)
         {
@@ -628,8 +619,6 @@ struct Editor : AudioProcessorEditor, Timer
             drawMeters(work);
             const auto& out = sections[4];
             show(work, { out.x, lowerY, out.w, 5 });
-            drawHeaderMeter(work);
-            show(work, { headerMeterX, 1, headerMeterW, 1 });
         }
         drawnMeters = meters;
         if (deepNow && (deepAll || !same || !flat || !deep.idle())) showDepth(mode, t); // (silent and settled: nothing moves)
@@ -783,18 +772,15 @@ struct Editor : AudioProcessorEditor, Timer
         g.centre(x - 3, 14, y - 1, label, muted), g.centre(x - 3, 14, y + 4, text, primary, true);
     }
     // A clip meter's lit cells: one a dB, at least one while it clips.
-    static constexpr int meterCells = 10, headerMeterX = 109, headerMeterW = 7;
+    static constexpr int meterCells = 10;
     static int meter(const Held& h) { return h.db > 0 ? jlimit(1, meterCells, (int) std::floor(h.db + 0.5f)) : 0; }
-    int headerMeterLit() const { return jsRound((double) jlimit(0.0f, 1.0f, std::sqrt(jmax(0.0f, outPeak))) * (double) (2 * headerMeterW)); }
-    void drawHeaderMeter(Grid& g) const { g.meter(headerMeterX, 1, headerMeterW, 1, 1, 3, std::sqrt(jmax(0.0f, outPeak)), accent); }
     void refresh()
     {
         auto& g = work;
         g.clear();
-        // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, output dB + 7-cell meter, daveydidit.
+        // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, output dB, daveydidit (no meter).
         g.put(52, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(54, 24, 1, proc.presetName(), primary, true), g.put(79, 1, ">", next.isMouseOver() ? primary : muted);
         g.right(107, 1, minus(proc.apvts.getParameter("output")->getCurrentValueAsText()), light);
-        drawHeaderMeter(g);
         g.right(C - 4, 1, "daveydidit", dim);
 
         // What the picture shows, on its corner; the picture.
