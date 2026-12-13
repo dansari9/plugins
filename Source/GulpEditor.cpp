@@ -12,6 +12,7 @@
 // murmur's big dial at 0.6 (bigknob.js): a halftone face, a ring of dots in the value's arc, ticks and a needle of dots.
 // 0.5.1 (Dec 13): the header's output meter is gone; its cells stay blank and nothing else moves.
 // 0.5.2 (Dec 13): the header's output dB readout is gone too (the output knob keeps its value); its cells stay blank.
+// The title "Gulp" takes Liven's size, weight, font and offset (14.4 px Inter Medium at 24 px on a 16 px row, at 100 %).
 #include "BinaryData.h"
 #include "Gulp.h"
 #include "PresetMenu.h"
@@ -621,11 +622,16 @@ struct Editor : AudioProcessorEditor, Timer
             reinkArea(image.getBounds());
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
-        // The title, as the site sets it (js/main.js panelTitle): Inter Medium at 1.8 cells, column 3 on row 1's baseline,
-        // unprinted white (#ececec).
-        const float w = (float) getWidth() / C, h = (float) getHeight() / R, size = w / 0.6f;
-        g.setColour(white), g.setFont(inter(1.8f * w));
-        g.drawSingleLineText("Gulp", roundToInt(3.0f * w), roundToInt(h + (h - 1.3f * size) / 2 + 1.005f * size));
+        // The title, exactly as Liven sets it (0.5.2, LivenEditor.cpp / Reeds.h, and the site's panelTitle at 1920): Inter
+        // Medium at 1.8 of Liven's 8 px cells (14.4 px at 100 %), column 3 (24 px) on its 16 px header row, the line box one
+        // row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in it), unprinted white (#ececec).
+        {
+            const double s = (double) getWidth() / W, em = 1.8 * 8 * s, row = 16 * s;
+            GlyphArrangement title;
+            title.addLineOfText(inter((float) em), "Gulp", float(3 * 8 * s), float(row + (row - (.96875 + .2412109375) * em) / 2 + .96875 * em));
+            g.setColour(white);
+            title.draw(g);
+        }
     }
     // family.py's gulp() plates for this image size, in its pixels (the editor at 2x, 2048 x 1152): accents pink, the
     // plot's curve heating pink -> tang -> sun across the beat, the band row tang, the bottom row tang -> pink -> sun, the

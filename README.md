@@ -18,6 +18,9 @@ shape crossfade over 20 ms to avoid automation steps; soothe at zero preserves t
 - The header's output dB readout (the output's value, e.g. "0.0 dB") is gone (Dec 13); its cells stay blank. The output
   dial keeps its value under it, and settings v, daveydidit and everything else stay where they were. Same parameters, IDs,
   codes and saved state; the sound is unchanged (bit-exact).
+- The title **Gulp** now has exactly Liven's size and place in the plug-in: Inter Medium, 14.4 px (1.8 of Liven's 8 px
+  cells) at 24 px from the left on the 16 px header row, at 100 % (it was 1.8 of gulp's own 8.53 px cells, so a little
+  larger and further in).
 
 ## 0.5.1
 
