@@ -1101,7 +1101,7 @@ static void testTelemetry()
         return v;
     };
     const auto before = controls();
-    const juce::Rectangle<int> scMeter = cellArea(30, 29, 10, 1), outMeter = cellArea(101, 29, 16, 2), headMeter = cellArea(97, 1, 7, 1);
+    const juce::Rectangle<int> scMeter = cellArea(30, 29, 10, 1), outMeter = cellArea(101, 29, 16, 2), headMeter = cellArea(97, 1, 7, 1); // where 0.5.0's header meter was
     int offset = 0;
     const auto frame = [&] {
         r.offset = offset, offset += 24000, run(p, 24000, 512, r);
@@ -1114,7 +1114,8 @@ static void testTelemetry()
     in = 0.1f;
     const auto quiet = frame();
     const float out1 = p.feed.outLevel;
-    CHECK(out0 > 0.3f && out1 < 0.5f * out0 && look(quiet, outMeter) != look(loud, outMeter) && look(quiet, headMeter) != look(loud, headMeter));
+    CHECK(out0 > 0.3f && out1 < 0.5f * out0 && look(quiet, outMeter) != look(loud, outMeter)
+          && look(quiet, headMeter) == look(loud, headMeter)); // 0.5.1: no header meter, its cells stay blank
     set(p, "output", -12);
     const auto trimmed = frame();
     CHECK(p.feed.outLevel < 0.5f * out1 && look(trimmed, outMeter) != look(quiet, outMeter));
@@ -1544,10 +1545,10 @@ static const Golden sounds[] = {
     { 0, 6, "03605e6dfe815adbeedede492bfc2cfe1c00a676c6571bcc58ebd23c2e0c87a3" },
     { 0, 7, "f3ef30e486df5dfa2c033e2e2bb9cc182a3cf82a373247bb2527928ee56863f7" },
 };
-struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.0 (standard header, settings list, big dials at 0.6)
-static const Shot shots[] = { { 100, "8b52b51365fa1fab7c7606bc1e3bcfbab510d1c29829e6280a0404fe18462e3e" },
-                              { 50, "6e87576c1423ba320fc477647c3689cce4950e10fbe562c0764d8afd67c1c297" },
-                              { 200, "3bbadacaf4a1b0bf1571f40602f8de8f886d9b0c9640d391125be156bd85a7a5" } };
+struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.1 (0.5.0's, with the header meter's cells blank)
+static const Shot shots[] = { { 100, "7a4440e0bb4c91c100d82956259ff839d3e7d3c326d1c43a529b0932006d0cf5" },
+                              { 50, "f328c8da003184d2ccd32b8491c7905bcc33ed34603c1484f817604aa7d95436" },
+                              { 200, "69b829c053d091d8e752a8517afb9a618120410dc7de99f2dc284eb5b71f9715" } };
 static void testGoldens()
 {
     CHECK(render(0, 0) == render(0, 0) && pixels(snapshot(100)) == pixels(snapshot(100)));
