@@ -1,6 +1,6 @@
 # arsonist
 
-Distortion, by daveydidit. Version 0.3.1. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
+Distortion, by daveydidit. Version 0.3.2. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
 Linux, AU and VST3 on macOS.
 
 Seven controls: **type** (seven curves: soft, tube, hard, fuzz, fold, rectify, crush, grouped smooth / sharp / strange),
@@ -14,12 +14,12 @@ groups (warm, crunch, burn).
 0.1.0 (the same arithmetic: equal to the last bits, 290 dB under the signal or exactly, by compiler), and those are the
 values a 0.1.0 session opens with, so old sessions sound as they did. 0.2.1 calls the fuel dial **fat** (on the page
 and in the host's parameter list); its id is still `fuel`, and nothing else changed. 0.3.0 adds **type** (index 6,
-ParameterID version 3): at type 0 (`soft`) the output is 0.2.1's bit for bit (and 0.1.0/0.2.x sessions open at `soft`). 0.3.1 removes the header peak meter.
+ParameterID version 3): at type 0 (`soft`) the output is 0.2.1's bit for bit (and 0.1.0/0.2.x sessions open at `soft`). 0.3.1 removes the header peak meter. 0.3.2 removes the header output dB readout.
 
 The editor (`Source/ArsonistEditor.cpp`, 1120 x 886, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from
 the six continuous parameters and what the input is doing: feedback stands a column of sparks on the flue, fuel makes the
 building smoke, mix fades between the dry cabin and the burning one) with the standard header on its top line (title
-"Arsonist" in Inter Medium, centred `< preset >` whose name opens the preset list below it, the output reading and
+"Arsonist" in Inter Medium, centred `< preset >` whose name opens the preset list below it, and
 `daveydidit`; no A/B on the page) over one nine-row strip: the type's curve window over `< type >` (the
 name opens the grouped types list on the cabin's foot) and six big dials (drag, double-click for the default, click the
 value to type). The site's panel (`public/js/arsonist-panel.js`) is the same page.
