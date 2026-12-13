@@ -1,8 +1,8 @@
-// RustTests: drives the real RustProcessor, o7 Wagon visualizer parity, and RustEditor without a host.
+// RustTests: drives the real RustProcessor, o8 Wagon visualizer parity, and RustEditor without a host.
 // Exit code 1 on failure.
-//   RustTests                                  run full unit, DSP parity, o7 visualizer parity, and editor tests
+//   RustTests                                  run full unit, DSP parity, o8 visualizer parity, and editor tests
 //   RustTests --shots <dir> [scale]            render native-clean.png and native-eroded.png (default scale 2.0)
-//   RustTests --parity                         run o7 visualizer parity test only
+//   RustTests --parity                         run o8 visualizer parity test only
 #include "BinaryData.h"
 #include "Rust.h"
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wshadow", "-Wconversion", "-Wfloat-conversion", "-Wimplicit-int-conversion", "-Wshorten-64-to-32")
@@ -398,7 +398,7 @@ static void testDsp()
 #endif
 }
 
-// ================================ 4. o7 Visualizer Parity vs Reference PNGs ================================
+// ================================ 4. o8 Visualizer Parity vs Reference PNGs ================================
 static rust::wagon::RawParams makeCleanParams()
 {
     rust::wagon::RawParams p;
@@ -439,11 +439,11 @@ static void testWagonParity()
 
     struct Case { const char* file; RawParams params; double t; int scale; };
     const Case cases[] = {
-        { "o7-clean-1x.png",  makeCleanParams(),  0.4, 1 },
-        { "o7-eroded-1x.png", makeErodedParams(), 6.2, 1 },
-        { "o7-clean-2x.png",  makeCleanParams(),  0.4, 2 },
-        { "o7-eroded-2x.png", makeErodedParams(), 6.2, 2 },
-        { "o7-alt-1x.png",    makeAltParams(),    3.1, 1 },
+        { "o8-clean-1x.png",  makeCleanParams(),  0.4, 1 },
+        { "o8-eroded-1x.png", makeErodedParams(), 6.2, 1 },
+        { "o8-clean-2x.png",  makeCleanParams(),  0.4, 2 },
+        { "o8-eroded-2x.png", makeErodedParams(), 6.2, 2 },
+        { "o8-alt-1x.png",    makeAltParams(),    3.1, 1 },
     };
 
     for (const auto& c : cases)
@@ -485,6 +485,36 @@ static void testWagonParity()
                     c.file, w, h, diffExact, total, pctExact, diffGt2, pctGt2, maxErr);
         // Allow tiny libm 1-ULP variance on non-glibc platforms (e.g. macOS arm64), while requiring near-0 parity.
         CHECK(pctExact < 0.25 && pctGt2 < 0.05);
+
+        // Pure-ASCII o8 invariant: zero halftone underlays or cell fills (>=45% exact #0d0d0d per cell at 2x)
+        if (c.scale == 2)
+        {
+            const double cw = (double) w / (double) COLS;
+            const double ch = (double) h / (double) ROWS;
+            int filledCells = 0;
+            double minBgPct = 100.0;
+            for (int r = 0; r < ROWS; ++r)
+            {
+                const int ya = detail::jsRound(r * ch), yb = detail::jsRound((r + 1) * ch);
+                for (int col = 0; col < COLS; ++col)
+                {
+                    const int xa = detail::jsRound(col * cw), xb = detail::jsRound((col + 1) * cw);
+                    int bg = 0, cellTotal = 0;
+                    for (int y = ya; y < yb; ++y)
+                        for (int x = xa; x < xb; ++x, ++cellTotal)
+                        {
+                            const auto px = renData.getPixelColour(x, y);
+                            if (px.getRed() == 13 && px.getGreen() == 13 && px.getBlue() == 13) ++bg;
+                        }
+                    const double bgPct = 100.0 * (double) bg / (double) std::max(1, cellTotal);
+                    if (bgPct < minBgPct) minBgPct = bgPct;
+                    if (bgPct < 45.0) ++filledCells;
+                }
+            }
+            std::printf("ascii  %-17s: filled_cells(<45%% bg)=%d/%d, min_cell_bg=%.2f%%\n",
+                        c.file, filledCells, CELLS, minBgPct);
+            CHECK(filledCells == 0 && minBgPct >= 45.0);
+        }
     }
 
     // Dynamic host-rasterized scale (75 % = 840x384): exercises JUCE Geist Mono SemiBold fallback & incremental dirty rects
@@ -515,9 +545,8 @@ static void testWagonParity()
         const auto countDiff = [](const Grid& a, const Grid& b) {
             int n = 0;
             for (int i = 0; i < CELLS; ++i)
-                n += (a.glyph[i] != b.glyph[i] || a.dotStep[i] != b.dotStep[i] || a.dotShape[i] != b.dotShape[i]
-                      || std::memcmp(a.ink + i * 3, b.ink + i * 3, 3) != 0
-                      || std::memcmp(a.dot + i * 3, b.dot + i * 3, 3) != 0);
+                n += (a.glyph[i] != b.glyph[i]
+                      || std::memcmp(a.ink + i * 3, b.ink + i * 3, 3) != 0);
             return n;
         };
         const auto baseP = makeCleanParams();
@@ -548,7 +577,7 @@ static void testWagonParity()
         dryEroded.mix = 0;
         dryEroded.speed = 100;
         CHECK(countDiff(baseG, engine.frame(deriveEffects(dryEroded), 0.4)) == 0);
-        std::cout << "ok   all 15 knobs + selectors drive o7 visualizer & mix=0 returns clean\n";
+        std::cout << "ok   all 15 knobs + selectors drive o8 visualizer & mix=0 returns clean\n";
     }
 }
 

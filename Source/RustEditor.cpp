@@ -1,5 +1,5 @@
-// rust's editor: Option 7 ("Dusk Meadow Estate", Wagon.h / Wagon.Paint.h) on top (1120 x 512, 176 x 44 ASCII-riso +
-// dual-subdot halftone blend), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
+// rust's editor: Option 8 ("Dusk Meadow Estate — Pure ASCII-Only", Wagon.h / Wagon.Paint.h) on top (1120 x 512,
+// 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
 // grouped dropdown, output dB + live 7-cell braille meter, daveydidit), 1120 x 240 Murmur big-knob control deck
 // (scale 0.50, 15 knobs across 5 riso-ink sections + 5 selectors, bottom hairline rule), and bottom name row
 // (Rust 0.1.0 Bitcrusher with packet loss and filters.; no play/join-beta buttons on native, no A/B, no randomize).
@@ -811,7 +811,7 @@ struct Editor : AudioProcessorEditor, Timer
         else
             simTime += dt;
 
-        // Update o7 wagon grid and repaint changed rows only
+        // Update o8 pure-ASCII wagon grid and repaint changed rows only
         const auto fx = rust::wagon::deriveEffects(readWagonParams());
         const auto& g = wagon.frame(fx, simTime);
         int top = rust::wagon::ROWS, bottom = -1;
@@ -827,10 +827,7 @@ struct Editor : AudioProcessorEditor, Timer
             for (int r = 0; r < rust::wagon::ROWS; ++r)
             {
                 if (std::memcmp(g.glyph + r * cols, drawnWagon->glyph + r * cols, (size_t) cols) != 0
-                    || std::memcmp(g.dotStep + r * cols, drawnWagon->dotStep + r * cols, (size_t) cols) != 0
-                    || std::memcmp(g.dotShape + r * cols, drawnWagon->dotShape + r * cols, (size_t) cols) != 0
-                    || std::memcmp(g.ink + 3 * r * cols, drawnWagon->ink + 3 * r * cols, (size_t) (3 * cols)) != 0
-                    || std::memcmp(g.dot + 3 * r * cols, drawnWagon->dot + 3 * r * cols, (size_t) (3 * cols)) != 0)
+                    || std::memcmp(g.ink + 3 * r * cols, drawnWagon->ink + 3 * r * cols, (size_t) (3 * cols)) != 0)
                 {
                     top = jmin(top, r);
                     bottom = r;

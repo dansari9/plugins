@@ -1,5 +1,6 @@
-// Direct line-by-line C++17 port of Option 7 ("Dusk Meadow Estate — ASCII-Riso Halftone Blend",
-// /workspace/rust-viz/www/js/options/o7.js) and deriveEffects (/workspace/rust-viz/www/js/crumb-data.js).
+// Direct line-by-line C++17 port of Option 8 ("Dusk Meadow Estate — Pure ASCII-Only Edition",
+// /workspace/rust-viz/www/js/options/o8.js) and deriveEffects (/workspace/rust-viz/www/js/crumb-data.js).
+// Pure Geist Mono ASCII glyphs on plain #0d0d0d background: zero halftone dot underlays, zero cell fills.
 // Plain C++, zero JUCE dependency: exact constants, seeds, palette, glyph ramps, timing, and param->decay mappings.
 #pragma once
 #include "Wagon.Data.h"
@@ -23,7 +24,6 @@ inline constexpr int BCELLS = BW * BH;
 inline constexpr int COLS = 176;
 inline constexpr int ROWS = 44;
 inline constexpr int CELLS = COLS * ROWS;
-inline constexpr int DOT_STEPS = 12;
 
 inline constexpr double PI = 3.14159265358979323846;
 inline constexpr double OMEGA = (PI * 2.0) / 8.0; // Exact 8.0 s seamless loop base frequency
@@ -85,15 +85,16 @@ inline constexpr std::uint8_t CH_LPAR   = 19;
 inline constexpr std::uint8_t CH_RPAR   = 20;
 inline constexpr std::uint8_t CH_SEMI   = 21;
 
-inline constexpr std::uint8_t SKY_RAMP[11]    = { 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 13 };
-inline constexpr std::uint8_t SUN_RAMP[8]     = { 0, 8, 9, 10, 12, 13, 14, 15 };
-inline constexpr std::uint8_t GROUND_RAMP[11] = { 0, 1, 2, 3, 4, 6, 7, 8, 11, 9, 13 };
-inline constexpr std::uint8_t BODY_RAMP[15]   = { 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
-inline constexpr std::uint8_t CHROME_RAMP[11] = { 0, 1, 3, 4, 7, 8, 9, 12, 13, 14, 15 };
-inline constexpr std::uint8_t GLASS_RAMP[11]  = { 0, 1, 2, 3, 4, 6, 7, 8, 9, 12, 13 };
-inline constexpr std::uint8_t RUST_RAMP[11]   = { 0, 1, 3, 21, 8, 7, 11, 9, 12, 13, 15 };
-inline constexpr std::uint8_t MOSS_RAMP[12]   = { 0, 1, 2, 3, 22, 21, 8, 9, 11, 12, 13, 15 };
-inline constexpr std::uint8_t MIST_RAMP[4]    = { 0, 1, 2, 3 };
+// Material-specific ASCII density ramps from o8.js
+inline constexpr std::uint8_t SKY_RAMP[9]     = { 1, 2, 3, 4, 6, 7, 8, 9, 10 };                 // '·.:-~=+*o'
+inline constexpr std::uint8_t SUN_RAMP[7]     = { 8, 9, 10, 12, 13, 14, 15 };                   // '+*o#%$@'
+inline constexpr std::uint8_t GROUND_RAMP[10] = { 1, 2, 3, 4, 6, 7, 8, 11, 9, 13 };             // '·.:-~=+x*%'
+inline constexpr std::uint8_t BODY_RAMP[12]   = { 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };   // ':-~=+*ox#%$@'
+inline constexpr std::uint8_t CHROME_RAMP[9]  = { 3, 4, 7, 8, 9, 12, 13, 14, 15 };              // ':-=+*#%$@'
+inline constexpr std::uint8_t GLASS_RAMP[8]   = { 1, 2, 3, 4, 6, 7, 8, 9 };                     // '·.:-~=+*'
+inline constexpr std::uint8_t RUST_RAMP[9]    = { 3, 21, 8, 7, 11, 9, 12, 13, 15 };             // ':;+=x*#%@'
+inline constexpr std::uint8_t MOSS_RAMP[10]   = { 2, 3, 22, 21, 8, 9, 11, 12, 13, 15 };         // '.:,;+*x#%@'
+inline constexpr std::uint8_t MIST_RAMP[3]    = { 1, 2, 3 };                                    // '·.:'
 
 inline constexpr float BAYER4[16] = {
     0.5f / 16.0f,  8.5f / 16.0f,  2.5f / 16.0f, 10.5f / 16.0f,
@@ -153,18 +154,12 @@ inline double smoothstep(double a, double b, double x)
     return u * u * (3.0 - 2.0 * u);
 }
 inline int jsRound(double x) { return (int) std::floor(x + 0.5); }
-inline std::uint8_t toByteTrunc(double v)
+// Clamp truncated value to [13, 255] so no glyph stroke ever dips darker than #0d0d0d paper (o8.js setCell)
+inline std::uint8_t toInkByte(double v)
 {
-    if (!(v > 0.0)) return 0;
+    if (!(v > 13.0)) return 13;
     if (v >= 255.0) return 255;
     return (std::uint8_t) (int) v;
-}
-inline std::uint8_t toByteRound(double v)
-{
-    const double r = std::floor(v + 0.5);
-    if (!(r > 0.0)) return 0;
-    if (r >= 255.0) return 255;
-    return (std::uint8_t) (int) r;
 }
 
 inline double hash2(std::int32_t ix, std::int32_t iy)
@@ -926,9 +921,6 @@ struct Grid
 {
     std::uint8_t glyph[CELLS] {};
     std::uint8_t ink[CELLS * 3] {};
-    std::uint8_t dot[CELLS * 3] {};
-    std::uint8_t dotStep[CELLS] {};
-    std::uint8_t dotShape[CELLS] {};
 };
 
 class Engine
@@ -951,10 +943,7 @@ public:
         constexpr double cellH = 512.0 / ROWS;
 
         std::memset(grid.glyph, 0, sizeof(grid.glyph));
-        std::memset(grid.ink, 0, sizeof(grid.ink));
-        std::memset(grid.dot, 0, sizeof(grid.dot));
-        std::memset(grid.dotStep, 0, sizeof(grid.dotStep));
-        std::memset(grid.dotShape, 0, sizeof(grid.dotShape));
+        std::memset(grid.ink, 13, sizeof(grid.ink));
         std::memset(gIsCar, 0, sizeof(gIsCar));
         std::memset(gCarProtect, 0, sizeof(gCarProtect));
 
@@ -971,7 +960,7 @@ public:
 
         const double vx0 = 0.19, vy0 = 0.03, vz0 = -0.98;
 
-        // PASS 1: Dusk Sky, Sun & Meadow Floor
+        // PASS 1: Pure-ASCII Dusk Sky, Sun Disc & Meadow Floor
         for (int r = 0; r < ROWS; ++r)
         {
             const double sy = (r + 0.5) * cellH;
@@ -999,46 +988,48 @@ public:
                 lum = clamp(lum * exposure * hdrGate);
 
                 const double bayer = (double) BAYER4[bRow + (c & 3)];
-                const double ditherSpread = 0.11 + 0.28 * dither;
+                const double ditherSpread = 0.12 + 0.28 * dither;
                 const double dotL = clamp(lum + (bayer - 0.5) * ditherSpread);
-                if (dotL < 0.042) continue;
+                const double minThresh = isSky ? 0.055 : (0.068 + lowCut * 0.085);
+                if (sunCore <= 0.18 && dotL < minThresh) continue;
 
-                const double inkBoost = 1.12 + 0.24 * (1.0 - dotL);
-                double ir = clamp(13.0 + (rC - 13.0) * inkBoost, 0.0, 255.0);
-                double ig = clamp(13.0 + (gC - 13.0) * inkBoost, 0.0, 255.0);
-                double ib = clamp(13.0 + (bC - 13.0) * inkBoost, 0.0, 255.0);
+                const double softScale = 1.0 - 0.06 * aliasSoft;
+                const double inkBoost = (isSky ? 1.24 + 0.30 * (1.0 - dotL) : 1.18 + 0.22 * (1.0 - dotL)) * softScale;
+                double ir = clamp(13.0 + (rC - 13.0) * inkBoost, 13.0, 255.0);
+                double ig = clamp(13.0 + (gC - 13.0) * inkBoost, 13.0, 255.0);
+                double ib = clamp(13.0 + (bC - 13.0) * inkBoost, 13.0, 255.0);
 
-                if (sunCore > 0.20)
+                if (sunCore > 0.18)
                 {
-                    ir = mix(ir, 252.0 * exposure, sunCore * 0.65);
-                    ig = mix(ig, 238.0 * exposure, sunCore * 0.65);
-                    ib = mix(ib, 196.0 * exposure, sunCore * 0.58);
+                    ir = mix(ir, 255.0 * exposure, sunCore * 0.72);
+                    ig = mix(ig, 240.0 * exposure, sunCore * 0.70);
+                    ib = mix(ib, 198.0 * exposure, sunCore * 0.62);
                 }
 
-                const double dotGain = sunCore > 0.22 ? 0.56 : (isSky ? 0.39 : 0.30);
-                const double dr = 13.0 + (ir - 13.0) * dotGain;
-                const double dg = 13.0 + (ig - 13.0) * dotGain;
-                const double db = 13.0 + (ib - 13.0) * dotGain;
-                const double dotRadNorm = clamp((0.24 + std::pow(dotL, 0.72) * 0.76) * (1.0 - 0.08 * aliasSoft));
-                const int dotStep = jsRound(dotRadNorm * (DOT_STEPS - 1));
-
                 std::uint8_t glyph;
-                if (sunCore > 0.22)
-                    glyph = rampIdx(SUN_RAMP, clamp(0.32 + sunCore * 0.68));
+                if (sunCore > 0.18)
+                    glyph = rampIdx(SUN_RAMP, clamp(0.18 + sunCore * 0.82));
                 else if (isSky)
-                    glyph = rampIdx(SKY_RAMP, clamp(dotL * 0.88));
+                {
+                    const double skyNorm = clamp((dotL - minThresh) / (1.0 - minThresh));
+                    glyph = rampIdx(SKY_RAMP, clamp(std::pow(skyNorm, 0.92) * 0.92));
+                }
                 else
-                    glyph = rampIdx(GROUND_RAMP, clamp(dotL * 0.88));
+                {
+                    const double gndNorm = clamp((dotL - minThresh) / (1.0 - minThresh));
+                    const double gndPow = 1.18 + lowCut * 0.42;
+                    glyph = rampIdx(GROUND_RAMP, clamp(std::pow(gndNorm, gndPow) * (0.90 - lowCut * 0.18)));
+                }
 
-                setCell(idx, glyph, ir, ig, ib, dr, dg, db, dotStep, 0);
+                setCell(idx, glyph, ir, ig, ib);
             }
         }
 
         // PASS 1.5: Back-Layer Meadow Clumps
         const double windPhase = t * OMEGA;
-        const double backDark[3] = { (double) jsRound(20.0 * exposure), (double) jsRound(26.0 * exposure), (double) jsRound(16.0 * exposure) };
-        const double backMid[3]  = { (double) jsRound((46.0 + 22.0 * loss) * exposure), (double) jsRound((56.0 + 28.0 * loss) * exposure), (double) jsRound(28.0 * exposure) };
-        const double backRim[3]  = { (double) jsRound((168.0 + 48.0 * reso) * exposure), (double) jsRound((122.0 + 36.0 * reso) * exposure), (double) jsRound(46.0 * exposure) };
+        const double backDark[3] = { (double) jsRound(34.0 * exposure), (double) jsRound(44.0 * exposure), (double) jsRound(24.0 * exposure) };
+        const double backMid[3]  = { (double) jsRound((56.0 + 26.0 * loss) * exposure), (double) jsRound((68.0 + 34.0 * loss) * exposure), (double) jsRound(32.0 * exposure) };
+        const double backRim[3]  = { (double) jsRound((186.0 + 52.0 * reso) * exposure), (double) jsRound((136.0 + 40.0 * reso) * exposure), (double) jsRound(52.0 * exposure) };
 
         for (const auto& bl : meadow.backBlades)
         {
@@ -1049,10 +1040,10 @@ public:
             const double y1 = bl.yBase - h;
             const double xc = bl.x + bl.lean * 0.42 + sway * 0.4;
             const double yc = bl.yBase - h * 0.62;
-            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, backDark, backMid, backRim, true, bl.plume, false, false, dither);
+            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, backDark, backMid, backRim, true, bl.plume, false, dither);
         }
 
-        // PASS 2: Anti-Image Misregistered Risograph Ghost Plate
+        // PASS 2: Anti-Image Misregistered ASCII Ghost Plate
         if (image > 0.08)
         {
             const double ghostShiftX = -(6.0 + image * 22.0);
@@ -1062,12 +1053,10 @@ public:
             const int r0 = std::max(3, (int) std::floor(130.0 / cellH));
             const int r1 = std::min(ROWS - 1, (int) std::ceil(425.0 / cellH));
 
-            const double gIr = clamp((double) jsRound((224.0 + 30.0 * drive) * exposure), 0.0, 255.0);
-            const double gIg = clamp((double) jsRound(86.0 * exposure), 0.0, 255.0);
-            const double gIb = clamp((double) jsRound(126.0 * exposure), 0.0, 255.0);
-            const double gDr = 13.0 + (gIr - 13.0) * 0.28;
-            const double gDg = 13.0 + (gIg - 13.0) * 0.28;
-            const double gDb = 13.0 + (gIb - 13.0) * 0.28;
+            const double ghostExp = std::max(exposure, 0.72 * exposure + 0.24);
+            const double gIr = clamp((double) jsRound((238.0 + 17.0 * drive) * ghostExp), 13.0, 255.0);
+            const double gIg = clamp((double) jsRound(98.0 * ghostExp), 13.0, 255.0);
+            const double gIb = clamp((double) jsRound(138.0 * ghostExp), 13.0, 255.0);
 
             for (int r = r0; r <= r1; ++r)
             {
@@ -1084,22 +1073,20 @@ public:
                     const size_t bi = (size_t) (by * BW + bx);
                     if ((scene.mat[bi] == 0 || scene.mat[bi] == MAT_WELL) && scene.glassBay[bi] == 0) continue;
 
-                    const double pulse = 0.68 + 0.32 * std::sin(t * OMEGA * 2.0 + r * 0.45);
+                    const double pulse = 0.72 + 0.28 * std::sin(t * OMEGA * 2.0 + r * 0.45);
                     const bool isEdgeHit = scene.isEdge[bi] == 1;
                     if (!isEdgeHit && ((c + r) & 1)) continue;
-                    const double str = clamp(image * (isEdgeHit ? 1.0 : 0.48) * pulse);
+                    const double str = clamp(image * (isEdgeHit ? 1.05 : 0.56) * pulse);
                     if (str < 0.16) continue;
-                    const std::uint8_t glyph = isEdgeHit ? (str > 0.58 ? CH_PCT : CH_PLUS) : CH_COLON;
-                    const int dotStep = jsRound(clamp(0.35 + str * 0.55) * (DOT_STEPS - 1));
-                    setCell(rowOff + c, glyph, gIr * str, gIg * str, gIb * str, gDr * str, gDg * str, gDb * str, dotStep, 0);
+                    const std::uint8_t glyph = isEdgeHit ? (str > 0.54 ? CH_PCT : CH_PLUS) : CH_COLON;
+                    setCell(rowOff + c, glyph, 13.0 + (gIr - 13.0) * str, 13.0 + (gIg - 13.0) * str, 13.0 + (gIb - 13.0) * str);
                 }
             }
         }
 
-        // PASS 3: 3D Estate Wagon
+        // PASS 3: 3D Estate Wagon Pure-ASCII Pass
         const int blockX = rate > 0.14 ? std::max(1, jsRound(1.0 + std::pow(rate, 1.35) * 1.8)) : 1;
         const int blockY = rate > 0.82 ? 2 : 1;
-        const std::uint8_t cShape = alias > 0.45 ? 1 : (rate > 0.64 ? 2 : 0);
         const int quantSteps = bits > 0.04 ? std::max(3, jsRound(18.0 - bits * 14.5)) : 0;
 
         const double wheelSinkY = jitter * 3.8 + loss * 2.5;
@@ -1197,7 +1184,7 @@ public:
 
                 if (m == MAT_WELL)
                 {
-                    setCell(idx, CH_SPACE, 13, 13, 13, 13, 13, 13, 0, cShape);
+                    setCell(idx, CH_SPACE, 13, 13, 13);
                     gCarProtect[idx] = 2;
                     continue;
                 }
@@ -1252,9 +1239,9 @@ public:
                 {
                     const bool holeRim = ((c + r) % 3 == 0) && scene.seam[(size_t) bi] > 0.10f;
                     if (holeRim)
-                        setCell(idx, CH_COLON, (double) jsRound(112.0 * exposure), (double) jsRound(52.0 * exposure), (double) jsRound(28.0 * exposure), 13, 13, 13, 0, cShape);
+                        setCell(idx, CH_COLON, (double) jsRound(142.0 * exposure), (double) jsRound(64.0 * exposure), (double) jsRound(34.0 * exposure));
                     else
-                        setCell(idx, CH_SPACE, 13, 13, 13, 13, 13, 13, 0, cShape);
+                        setCell(idx, CH_SPACE, 13, 13, 13);
                     continue;
                 }
 
@@ -1270,35 +1257,32 @@ public:
                     double skyR = 13.0, skyG = 13.0, skyB = 13.0, skyLum = 0.0, skySun = 0.0;
                     evalSky(rawSx, rawSy, sunX, sunY, fx, t, skyR, skyG, skyB, skyLum, skySun);
 
-                    double grR = mix(skyR * 0.86 + 24.0, 158.0, grime * 0.56) + glint * 108.0;
-                    double grG = mix(skyG * 0.82 + 30.0, 142.0, grime * 0.56) + glint * 98.0;
-                    double grB = mix(skyB * 0.78 + 38.0, 110.0, grime * 0.56) + glint * 76.0;
+                    double grR = mix(skyR * 0.88 + 26.0, 168.0, grime * 0.56) + glint * 116.0;
+                    double grG = mix(skyG * 0.84 + 34.0, 152.0, grime * 0.56) + glint * 106.0;
+                    double grB = mix(skyB * 0.80 + 42.0, 118.0, grime * 0.56) + glint * 84.0;
 
-                    const bool crackLine = drop > 0.15 && std::abs(std::sin(gu * 18.0 + gv * 22.0) + std::cos(gu * 11.0 - gv * 19.0)) < 0.16 * drop;
-                    if (crackLine) { grR = 250.0; grG = 234.0; grB = 198.0; }
+                    const bool crackLine = drop > 0.15 && std::abs(std::sin(gu * 18.0 + gv * 22.0) + std::cos(gu * 11.0 - gv * 19.0)) < 0.17 * drop;
+                    if (crackLine) { grR = 255.0; grG = 238.0; grB = 202.0; }
 
                     const double sillMoss = smoothstep(0.22, 0.0, gv) * loss;
                     if (sillMoss > 0.06)
                     {
-                        grR = mix(grR, 108.0, sillMoss * 0.72);
-                        grG = mix(grG, 148.0, sillMoss * 0.72);
-                        grB = mix(grB, 56.0, sillMoss * 0.72);
+                        grR = mix(grR, 122.0, sillMoss * 0.72);
+                        grG = mix(grG, 164.0, sillMoss * 0.72);
+                        grB = mix(grB, 64.0, sillMoss * 0.72);
                     }
 
                     if (keep == 1 && grime < 0.22 && !crackLine && sillMoss < 0.15) continue;
 
-                    grR = clamp(grR * exposure, 0.0, 255.0);
-                    grG = clamp(grG * exposure, 0.0, 255.0);
-                    grB = clamp(grB * exposure, 0.0, 255.0);
+                    const double glassExp = std::max(exposure, 0.74 * exposure + 0.26);
+                    grR = clamp(grR * glassExp, 13.0, 255.0);
+                    grG = clamp(grG * glassExp, 13.0, 255.0);
+                    grB = clamp(grB * glassExp, 13.0, 255.0);
                     const double dotL = clamp((0.299 * grR + 0.587 * grG + 0.114 * grB) / 235.0);
                     const std::uint8_t glyph = crackLine
                         ? (((c + r) & 1) ? CH_SLASH : CH_BSLASH)
-                        : rampIdx(GLASS_RAMP, clamp(dotL * (0.76 + grime * 0.22)));
-                    const double dotGain = 0.34 + grime * 0.10;
-                    const int dotStep = jsRound(clamp(0.32 + dotL * 0.60) * (DOT_STEPS - 1));
-                    setCell(idx, glyph, grR, grG, grB,
-                            13.0 + (grR - 13.0) * dotGain, 13.0 + (grG - 13.0) * dotGain, 13.0 + (grB - 13.0) * dotGain,
-                            dotStep, cShape);
+                        : rampIdx(GLASS_RAMP, clamp(dotL * (0.64 + grime * 0.22)));
+                    setCell(idx, glyph, grR, grG, grB);
                     continue;
                 }
 
@@ -1366,90 +1350,84 @@ public:
 
                 double ir = 0.0, ig = 0.0, ib = 0.0;
                 std::uint8_t glyph = CH_SPACE;
-                double dotGain = 0.28;
 
                 if (solidM == MAT_HEADLIGHT)
                 {
                     const double sputter = (drop > 0.18 && std::sin(t * OMEGA * 5.0 + 0.7) > (1.0 - drop * 0.72)) ? 0.22 : 1.0;
-                    const double hBright = clamp((1.0 - highCut * 0.40) * sputter * (0.90 + 0.10 * std::sin(t * OMEGA * 2.0)));
-                    ir = 255.0 * hBright; ig = 238.0 * hBright; ib = 166.0 * hBright;
-                    glyph = hBright > 0.45 ? CH_AT : CH_O;
-                    dotGain = 0.62;
+                    const double hBright = clamp((1.0 - highCut * 0.36) * sputter * (0.90 + 0.10 * std::sin(t * OMEGA * 2.0)));
+                    ir = 255.0 * hBright; ig = 242.0 * hBright; ib = 178.0 * hBright;
+                    glyph = hBright > 0.42 ? CH_AT : CH_DOLLAR;
                     gCarProtect[idx] = 2;
                 }
                 else if (solidM == MAT_TAILLIGHT)
                 {
-                    const double tBright = clamp((0.92 - highCut * 0.30 + drive * 0.22) * (0.92 + 0.08 * std::sin(t * OMEGA * 2.0 + 1.2)));
-                    ir = 255.0 * tBright; ig = 72.0 * tBright; ib = 60.0 * tBright;
-                    glyph = tBright > 0.5 ? CH_HASH : CH_PLUS;
-                    dotGain = 0.42;
+                    const double tBright = clamp((0.96 - highCut * 0.26 + drive * 0.22) * (0.92 + 0.08 * std::sin(t * OMEGA * 2.0 + 1.2)));
+                    ir = 255.0 * tBright; ig = 82.0 * tBright; ib = 68.0 * tBright;
+                    glyph = tBright > 0.45 ? CH_HASH : CH_PCT;
                     gCarProtect[idx] = 2;
                 }
                 else if (solidM == MAT_INTERIOR)
                 {
-                    const double intLum = clamp(0.20 + 0.42 * shade);
-                    ir = 56.0 + 64.0 * intLum; ig = 50.0 + 52.0 * intLum; ib = 46.0 + 44.0 * intLum;
+                    const double intLum = clamp(0.24 + 0.46 * shade);
+                    ir = 68.0 + 76.0 * intLum; ig = 62.0 + 64.0 * intLum; ib = 56.0 + 56.0 * intLum;
                     if (showGlass)
                     {
                         const double grime = clamp(highCut * 0.62 + loss * 0.28);
                         const double diag = std::sin((double) scene.glassU[(size_t) bi] * 6.5 - (double) scene.glassV[(size_t) bi] * 4.2 + 0.6);
                         const double glint = smoothstep(0.50, 0.92, diag) * (1.0 - highCut * 0.6);
-                        ir = mix(ir, 146.0, grime * 0.55) + glint * 92.0;
-                        ig = mix(ig, 134.0, grime * 0.55) + glint * 84.0;
-                        ib = mix(ib, 108.0, grime * 0.55) + glint * 66.0;
+                        ir = mix(ir, 158.0, grime * 0.55) + glint * 96.0;
+                        ig = mix(ig, 146.0, grime * 0.55) + glint * 88.0;
+                        ib = mix(ib, 118.0, grime * 0.55) + glint * 70.0;
                     }
-                    glyph = rampIdx(BODY_RAMP, clamp(0.22 + intLum * 0.55));
-                    dotGain = 0.22;
+                    glyph = rampIdx(BODY_RAMP, clamp(0.18 + intLum * 0.46));
                 }
                 else if (solidM == MAT_CHROME || solidM == MAT_ROOFRACK)
                 {
-                    const double cLum = clamp(0.42 + 0.56 * shade + spec * 0.85);
+                    const double cLum = clamp(0.46 + 0.56 * shade + spec * 0.85);
                     const double pit = clamp(rustAmt * 0.8 + bits * 0.32);
-                    ir = mix(240.0 * cLum + 22.0, 218.0 * cLum + 22.0, pit);
-                    ig = mix(226.0 * cLum + 18.0, 106.0 * cLum + 12.0, pit);
-                    ib = mix(196.0 * cLum + 16.0, 50.0 * cLum + 8.0, pit);
+                    ir = mix(248.0 * cLum + 26.0, 232.0 * cLum + 26.0, pit);
+                    ig = mix(234.0 * cLum + 22.0, 118.0 * cLum + 16.0, pit);
+                    ib = mix(206.0 * cLum + 20.0, 58.0 * cLum + 12.0, pit);
                     if (mossAmt > 0.14 && solidM == MAT_ROOFRACK)
                     {
-                        ir = mix(ir, 110.0 * (0.5 + 0.6 * shade), mossAmt * 0.68);
-                        ig = mix(ig, 152.0 * (0.5 + 0.6 * shade), mossAmt * 0.68);
-                        ib = mix(ib, 60.0 * (0.5 + 0.6 * shade), mossAmt * 0.68);
+                        ir = mix(ir, 124.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
+                        ig = mix(ig, 170.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
+                        ib = mix(ib, 70.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
                     }
                     glyph = solidM == MAT_ROOFRACK
-                        ? (cLum > 0.6 ? CH_EQ : CH_DASH)
-                        : rampIdx(CHROME_RAMP, clamp(0.32 + cLum * 0.68));
-                    dotGain = 0.30;
+                        ? (cLum > 0.52 ? CH_EQ : CH_DASH)
+                        : rampIdx(CHROME_RAMP, clamp(0.36 + cLum * 0.64));
                     if (pan == PAN_BUMPER || solidM == MAT_ROOFRACK) gCarProtect[idx] = 1;
                 }
                 else if (solidM == MAT_GRILLE || solidM == MAT_TRIM)
                 {
-                    const double gLum = clamp(0.22 + 0.48 * shade);
-                    ir = 74.0 * gLum + 22.0; ig = 70.0 * gLum + 20.0; ib = 66.0 * gLum + 18.0;
-                    glyph = solidM == MAT_GRILLE ? (((r & 1) == 0) ? CH_EQ : CH_DASH) : rampIdx(BODY_RAMP, gLum);
-                    dotGain = 0.24;
+                    const double gLum = clamp(0.28 + 0.52 * shade);
+                    ir = 92.0 * gLum + 32.0; ig = 88.0 * gLum + 30.0; ib = 82.0 * gLum + 26.0;
+                    glyph = solidM == MAT_GRILLE ? (((r & 1) == 0) ? CH_EQ : CH_DASH) : rampIdx(BODY_RAMP, clamp(0.24 + gLum * 0.56));
                 }
                 else
                 {
                     const double sunKiss = clamp(ndl * 0.88 + spec * 1.05 + creaseBand * 1.4) * (1.0 - highCut * 0.42);
-                    double pr = (52.0 + 126.0 * shade) + 92.0 * sunKiss;
-                    double pg = (84.0 + 124.0 * shade) + 58.0 * sunKiss;
-                    double pb = (92.0 + 116.0 * shade) - 14.0 * sunKiss;
+                    double pr = (64.0 + 136.0 * shade) + 96.0 * sunKiss;
+                    double pg = (98.0 + 134.0 * shade) + 64.0 * sunKiss;
+                    double pb = (108.0 + 124.0 * shade) - 12.0 * sunKiss;
 
-                    const double seamDark = 1.0 - seamVal * 0.48;
+                    const double seamDark = 1.0 - seamVal * 0.46;
                     pr *= seamDark; pg *= seamDark; pb *= seamDark;
 
                     if (bleachAmt > 0.01)
                     {
-                        const double chalkLum = 0.84 + 0.28 * shade;
-                        pr = mix(pr, 252.0 * chalkLum, bleachAmt * 0.94);
-                        pg = mix(pg, 242.0 * chalkLum, bleachAmt * 0.94);
-                        pb = mix(pb, 214.0 * chalkLum, bleachAmt * 0.94);
+                        const double chalkLum = 0.88 + 0.26 * shade;
+                        pr = mix(pr, 255.0 * chalkLum, bleachAmt * 0.94);
+                        pg = mix(pg, 246.0 * chalkLum, bleachAmt * 0.94);
+                        pb = mix(pb, 220.0 * chalkLum, bleachAmt * 0.94);
                     }
                     if (rustAmt > 0.01)
                     {
                         const double edgeHot = smoothstep(0.0, 0.42, rustAmt) * (1.0 - smoothstep(0.55, 1.0, rustAmt));
-                        const double rr = (206.0 + 64.0 * edgeHot) * (0.58 + 0.54 * shade) + 34.0;
-                        const double rg = (84.0 + 56.0 * edgeHot) * (0.58 + 0.54 * shade) + 18.0;
-                        const double rb = (30.0 + 22.0 * edgeHot) * (0.58 + 0.54 * shade) + 10.0;
+                        const double rr = (224.0 + 58.0 * edgeHot) * (0.64 + 0.50 * shade) + 38.0;
+                        const double rg = (96.0 + 56.0 * edgeHot) * (0.64 + 0.50 * shade) + 22.0;
+                        const double rb = (36.0 + 24.0 * edgeHot) * (0.64 + 0.50 * shade) + 14.0;
                         const double rMix = rustAmt * (0.92 - bleachAmt * 0.34);
                         pr = mix(pr, rr, rMix);
                         pg = mix(pg, rg, rMix);
@@ -1458,9 +1436,9 @@ public:
                     if (mossAmt > 0.01)
                     {
                         const double lichen = smoothstep(0.58, 0.88, (double) scene.mossN[(size_t) bi]);
-                        const double mr = mix(106.0, 182.0, lichen) * (0.58 + 0.56 * shade) + 22.0;
-                        const double mg = mix(168.0, 214.0, lichen) * (0.58 + 0.56 * shade) + 30.0;
-                        const double mb = mix(58.0, 90.0, lichen) * (0.58 + 0.56 * shade) + 14.0;
+                        const double mr = mix(118.0, 194.0, lichen) * (0.64 + 0.52 * shade) + 26.0;
+                        const double mg = mix(184.0, 228.0, lichen) * (0.64 + 0.52 * shade) + 34.0;
+                        const double mb = mix(66.0, 98.0, lichen) * (0.64 + 0.52 * shade) + 18.0;
                         pr = mix(pr, mr, mossAmt * 0.90);
                         pg = mix(pg, mg, mossAmt * 0.90);
                         pb = mix(pb, mb, mossAmt * 0.90);
@@ -1468,14 +1446,19 @@ public:
                     if (scorch > 0.02)
                     {
                         const double blister = smoothstep(0.26, 0.80, scorch);
-                        const double pulse = 0.88 + 0.12 * std::sin(t * OMEGA * 2.0 + hx * 4.0);
-                        pr = mix(pr * (1.0 - scorch * 0.36), 255.0 * pulse, blister * 0.86);
-                        pg = mix(pg * (1.0 - scorch * 0.52), 92.0 * pulse, blister * 0.76);
-                        pb = mix(pb * (1.0 - scorch * 0.46), 124.0 * pulse, blister * 0.60);
+                        const double pulse = 0.90 + 0.10 * std::sin(t * OMEGA * 2.0 + hx * 4.0);
+                        pr = mix(pr * (1.0 - scorch * 0.30), 255.0 * pulse, blister * 0.88);
+                        pg = mix(pg * (1.0 - scorch * 0.46), 102.0 * pulse, blister * 0.78);
+                        pb = mix(pb * (1.0 - scorch * 0.42), 132.0 * pulse, blister * 0.62);
+                    }
+                    if (pan == PAN_PILLAR || pan == PAN_ROOF)
+                    {
+                        pr = std::max(pr, 132.0);
+                        pg = std::max(pg, 122.0);
+                        pb = std::max(pb, 100.0);
                     }
                     ir = pr; ig = pg; ib = pb;
                     if (pan == PAN_PILLAR || pan == PAN_ROOF || nearArch) gCarProtect[idx] = 1;
-                    dotGain = 0.39 + 0.08 * shade;
                 }
 
                 const double bayer = (double) BAYER4[bRow + (c & 3)];
@@ -1484,20 +1467,20 @@ public:
                 if (dither > 0.05)
                 {
                     const double pit = hash2(c * 3 + 5, r * 5 + 7);
-                    if (pit < dither * 0.22)
+                    if (pit < dither * 0.18)
                     {
-                        ir = mix(ir, 232.0, 0.40 * dither);
-                        ig = mix(ig, 214.0, 0.40 * dither);
-                        ib = mix(ib, 176.0, 0.40 * dither);
+                        ir = mix(ir, 238.0, 0.42 * dither);
+                        ig = mix(ig, 220.0, 0.42 * dither);
+                        ib = mix(ib, 182.0, 0.42 * dither);
                         isPit = true;
                     }
                 }
 
                 if (alias > 0.22 && anyEdge)
                 {
-                    ir = std::min(255.0, ir + 58.0 * alias);
-                    ig = std::min(255.0, ig + 44.0 * alias);
-                    ib = std::min(255.0, ib + 26.0 * alias);
+                    ir = std::min(255.0, ir + 66.0 * alias);
+                    ig = std::min(255.0, ig + 52.0 * alias);
+                    ib = std::min(255.0, ib + 32.0 * alias);
                 }
 
                 double rimHit = 0.0;
@@ -1506,20 +1489,21 @@ public:
                     const double rim = clamp(fresnel * 1.15 + seamVal * 0.78 + (anyEdge ? 0.96 : 0.0)) * reso;
                     if (rim > 0.16)
                     {
-                        rimHit = clamp(rim * 0.88);
+                        rimHit = clamp(rim * 0.90);
                         ir = mix(ir, 255.0, rimHit);
-                        ig = mix(ig, 206.0, rimHit * 0.92);
-                        ib = mix(ib, 70.0, rimHit * 0.82);
+                        ig = mix(ig, 210.0, rimHit * 0.92);
+                        ib = mix(ib, 76.0, rimHit * 0.82);
                     }
                 }
 
                 if (highCut > 0.06)
                 {
                     const double slopeK = clamp(0.65 + slope * 0.16, 0.65, 1.35);
-                    const double topDim = smoothstep(0.50, 1.44, hy) * highCut * 0.24 * slopeK;
-                    ir = mix(ir, 92.0, topDim);
-                    ig = mix(ig, 84.0, topDim);
-                    ib = mix(ib, 72.0, topDim);
+                    const double frameGuard = (pan == PAN_ROOF || pan == PAN_PILLAR) ? 0.68 : 1.0;
+                    const double topDim = smoothstep(0.50, 1.44, hy) * highCut * 0.22 * slopeK * frameGuard;
+                    ir = mix(ir, 104.0, topDim);
+                    ig = mix(ig, 96.0, topDim);
+                    ib = mix(ib, 82.0, topDim);
                 }
 
                 if (lowCut > 0.05)
@@ -1528,9 +1512,9 @@ public:
                     const double lowVeil = clamp((0.32 + lowCut * 0.50 - hy) * 2.1 * slopeK) * lowCut;
                     if (lowVeil > 0.02)
                     {
-                        ir = mix(ir, 204.0, lowVeil * 0.56);
-                        ig = mix(ig, 196.0, lowVeil * 0.56);
-                        ib = mix(ib, 176.0, lowVeil * 0.56);
+                        ir = mix(ir, 212.0, lowVeil * 0.56);
+                        ig = mix(ig, 204.0, lowVeil * 0.56);
+                        ib = mix(ib, 184.0, lowVeil * 0.56);
                     }
                 }
 
@@ -1544,10 +1528,10 @@ public:
                     const double wearHere = clamp(rustAmt * 1.15 + mossAmt * 1.05 + bleachAmt * 0.85 + scorch + (isRepeatSlice ? 0.65 : 0.0));
                     if (wearHere < 0.24)
                     {
-                        setCell(idx, CH_SPACE, 13, 13, 13, 13, 13, 13, 0, cShape);
+                        setCell(idx, CH_SPACE, 13, 13, 13);
                         continue;
                     }
-                    ir = 255.0 * wearHere; ig = 132.0 * wearHere; ib = 62.0 * wearHere;
+                    ir = 255.0 * wearHere; ig = 138.0 * wearHere; ib = 68.0 * wearHere;
                 }
 
                 if (stereo == 2)
@@ -1561,35 +1545,36 @@ public:
                     ir = mix(ir, lumM * 1.14, 0.55); ig = mix(ig, lumM * 0.97, 0.55); ib = mix(ib, lumM * 0.78, 0.55);
                 }
 
-                const double carExp = std::max(exposure, 0.76 * exposure + 0.24);
-                ir = clamp(ir * carExp, 0.0, 255.0);
-                ig = clamp(ig * carExp, 0.0, 255.0);
-                ib = clamp(ib * carExp, 0.0, 255.0);
+                const double carExp = std::max(exposure, 0.70 * exposure + 0.30);
+                ir = clamp(ir * carExp, 13.0, 255.0);
+                ig = clamp(ig * carExp, 13.0, 255.0);
+                ib = clamp(ib * carExp, 13.0, 255.0);
 
                 double dotL = clamp((0.299 * ir + 0.587 * ig + 0.114 * ib) / 230.0 + ditherBias);
                 if (quantSteps > 0) dotL = (double) jsRound(dotL * quantSteps) / (double) quantSteps;
 
                 if (solidM == MAT_PAINT)
                 {
-                    const double gVal = clamp(0.28 + dotL * 0.72);
+                    double gVal = clamp(0.32 + dotL * 0.68);
+                    if (pan == PAN_PILLAR || pan == PAN_ROOF) gVal = std::max(gVal, 0.68);
+                    else if (isStructFrame || anyEdge) gVal = std::max(gVal, 0.56);
                     if (alias > 0.35 && anyEdge)
                         glyph = ((c + r) & 1) ? CH_HASH : CH_PCT;
-                    else if (isPit && !anyEdge && rimHit < 0.3)
-                        glyph = ((c + r) & 1) ? CH_COLON : CH_MIDDOT;
-                    else if (rainStreak > 0.44 && rustAmt > 0.25 && hy < 0.86)
+                    else if (isPit && !anyEdge && !isStructFrame && rimHit < 0.3)
+                        glyph = ((c + r) & 1) ? CH_COLON : CH_SEMI;
+                    else if (rainStreak > 0.46 && rustAmt > 0.28 && hy < 0.84 && !isStructFrame)
                         glyph = ((c + r) & 1) ? CH_PIPE : CH_SEMI;
                     else if (rustAmt > 0.38)
                         glyph = rampIdx(RUST_RAMP, gVal);
                     else if (mossAmt > 0.38)
                         glyph = rampIdx(MOSS_RAMP, gVal);
+                    else if (rate > 0.58 && !isStructFrame)
+                        glyph = gVal > 0.72 ? CH_AT : (gVal > 0.52 ? CH_PCT : (gVal > 0.36 ? CH_HASH : CH_EQ));
                     else
                         glyph = rampIdx(BODY_RAMP, gVal);
                 }
 
-                const int dotStep = jsRound(clamp(0.42 + std::pow(dotL, 0.62) * 0.56) * (DOT_STEPS - 1));
-                setCell(idx, glyph, ir, ig, ib,
-                        13.0 + (ir - 13.0) * dotGain, 13.0 + (ig - 13.0) * dotGain, 13.0 + (ib - 13.0) * dotGain,
-                        dotStep, cShape);
+                setCell(idx, glyph, ir, ig, ib);
             }
         }
 
@@ -1597,7 +1582,6 @@ public:
         for (int r = rMin; r <= rMax; ++r)
         {
             const int rowOff = r * COLS;
-            const int bRow = (r & 3) << 2;
             const double sy = (r + 0.5) * cellH;
 
             for (int c = cMin; c <= cMax; ++c)
@@ -1634,22 +1618,21 @@ public:
                 const double nnx = scene.wNx[(size_t) bestBi], nny = scene.wNy[(size_t) bestBi], nnz = scene.wNz[(size_t) bestBi];
                 const double ndl = std::max(0.0, nnx * lx + nny * ly + nnz * lz);
                 const double fillL = std::max(0.0, nnx * fLx + nny * fLy + nnz * fLz);
-                const double shade = clamp(0.20 + 0.72 * ndl + 0.24 * fillL);
+                const double shade = clamp(0.22 + 0.72 * ndl + 0.24 * fillL);
 
                 const double mossClimb = clamp((0.26 + loss * 0.28 - hy) * 4.2) * loss;
                 const double dirtMoss = (wm == MAT_HUBCAP ? 0.18 : wm == MAT_RIM ? 0.44 : 0.92)
                     * smoothstep(0.36, 0.74, fbm3(hx * 4.5, hy * 5.0, hz * 4.0) + mossClimb * 0.68) * loss;
 
-                double ir = 0.0, ig = 0.0, ib = 0.0, dotGain = 0.38;
+                double ir = 0.0, ig = 0.0, ib = 0.0;
                 std::uint8_t glyph = CH_SPACE;
                 if (wm == MAT_TIRE)
                 {
                     const double wCx = hx > 0.0 ? 1.38 : -1.24;
                     const double tread = 0.84 + 0.16 * std::sin(std::atan2(hy - 0.355, hx - wCx) * 20.0);
-                    const double lum = clamp((0.26 + 0.46 * shade) * tread);
-                    ir = 52.0 + 74.0 * lum; ig = 50.0 + 70.0 * lum; ib = 48.0 + 64.0 * lum;
-                    glyph = rampIdx(BODY_RAMP, clamp(0.28 + lum * 0.46));
-                    dotGain = 0.38;
+                    const double lum = clamp((0.28 + 0.48 * shade) * tread);
+                    ir = 72.0 + 94.0 * lum; ig = 68.0 + 88.0 * lum; ib = 64.0 + 82.0 * lum;
+                    glyph = rampIdx(BODY_RAMP, clamp(0.42 + lum * 0.44));
                     gCarProtect[idx] = hy > 0.16 ? 2 : 1;
                 }
                 else if (wm == MAT_RIM)
@@ -1658,38 +1641,36 @@ public:
                     const double ang = std::atan2(hy - 0.355, hx - wCx);
                     const double rad = std::hypot(hx - wCx, hy - 0.355);
                     const double slots = (std::cos(ang * 5.0) > 0.32 && rad > 0.13 && rad < 0.20) ? 0.28 : 1.0;
-                    const double lum = clamp((0.46 + 0.56 * shade) * slots);
+                    const double lum = clamp((0.48 + 0.56 * shade) * slots);
                     const double rOx = bits * 0.64;
-                    ir = mix(194.0 * lum + 24.0, 222.0 * lum + 24.0, rOx);
-                    ig = mix(188.0 * lum + 24.0, 102.0 * lum + 14.0, rOx);
-                    ib = mix(176.0 * lum + 22.0, 48.0 * lum + 10.0, rOx);
-                    glyph = slots < 0.5 ? CH_COLON : rampIdx(CHROME_RAMP, clamp(0.38 + lum * 0.62));
-                    dotGain = 0.42;
+                    ir = mix(210.0 * lum + 28.0, 234.0 * lum + 28.0, rOx);
+                    ig = mix(204.0 * lum + 28.0, 114.0 * lum + 18.0, rOx);
+                    ib = mix(190.0 * lum + 26.0, 56.0 * lum + 12.0, rOx);
+                    glyph = slots < 0.5 ? CH_COLON : rampIdx(CHROME_RAMP, clamp(0.42 + lum * 0.58));
                     gCarProtect[idx] = 2;
                 }
                 else
                 {
                     const double spec = std::pow(clamp(nnx * (lx + vx0) * 0.5 + nny * (ly + vy0) * 0.5 + nnz * (lz + vz0) * 0.5), 10.0);
-                    const double lum = clamp(0.56 + 0.46 * shade + spec * 0.68);
+                    const double lum = clamp(0.58 + 0.46 * shade + spec * 0.68);
                     const double rPit = bits * 0.48;
-                    ir = mix(250.0 * lum + 16.0, 228.0 * lum + 18.0, rPit);
-                    ig = mix(230.0 * lum + 14.0, 124.0 * lum + 14.0, rPit);
-                    ib = mix(196.0 * lum + 12.0, 62.0 * lum + 10.0, rPit);
-                    glyph = lum > 0.78 ? CH_AT : (lum > 0.55 ? CH_DOLLAR : CH_PCT);
-                    dotGain = 0.48;
+                    ir = mix(255.0 * lum + 16.0, 236.0 * lum + 20.0, rPit);
+                    ig = mix(236.0 * lum + 14.0, 134.0 * lum + 16.0, rPit);
+                    ib = mix(204.0 * lum + 12.0, 68.0 * lum + 12.0, rPit);
+                    glyph = lum > 0.74 ? CH_AT : (lum > 0.52 ? CH_DOLLAR : CH_PCT);
                     gCarProtect[idx] = 2;
                 }
 
                 if (dirtMoss > 0.08)
                 {
-                    ir = mix(ir, 102.0 * (0.5 + 0.6 * shade), dirtMoss * 0.72);
-                    ig = mix(ig, 142.0 * (0.5 + 0.6 * shade), dirtMoss * 0.72);
-                    ib = mix(ib, 54.0 * (0.5 + 0.6 * shade), dirtMoss * 0.72);
+                    ir = mix(ir, 116.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
+                    ig = mix(ig, 160.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
+                    ib = mix(ib, 62.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
                 }
                 if (lowCut > 0.05)
                 {
                     const double mAmt = clamp((0.36 + lowCut * 0.36 - hy) * 2.4) * lowCut;
-                    ir = mix(ir, 200.0, mAmt * 0.52); ig = mix(ig, 192.0, mAmt * 0.52); ib = mix(ib, 174.0, mAmt * 0.52);
+                    ir = mix(ir, 208.0, mAmt * 0.52); ig = mix(ig, 200.0, mAmt * 0.52); ib = mix(ib, 182.0, mAmt * 0.52);
                 }
                 if (keep == 1 && dirtMoss < 0.25 && bits < 0.3) continue;
 
@@ -1699,20 +1680,13 @@ public:
                     ir = lumM * 1.03; ig = lumM * 0.99; ib = lumM * 0.91;
                 }
 
-                const double wExp = std::max(exposure, 0.80 * exposure + 0.16);
-                ir = clamp(ir * wExp, 0.0, 255.0);
-                ig = clamp(ig * wExp, 0.0, 255.0);
-                ib = clamp(ib * wExp, 0.0, 255.0);
+                const double wExp = std::max(exposure, 0.74 * exposure + 0.26);
+                ir = clamp(ir * wExp, 13.0, 255.0);
+                ig = clamp(ig * wExp, 13.0, 255.0);
+                ib = clamp(ib * wExp, 13.0, 255.0);
 
-                const double bayer = (double) BAYER4[bRow + (c & 3)];
-                double dotL = clamp((0.299 * ir + 0.587 * ig + 0.114 * ib) / 235.0 + (bayer - 0.5) * 0.08);
-                if (quantSteps > 0) dotL = (double) jsRound(dotL * quantSteps) / (double) quantSteps;
-
-                const int dotStep = jsRound(clamp(0.36 + std::pow(dotL, 0.66) * 0.62) * (DOT_STEPS - 1));
                 gIsCar[idx] = 1;
-                setCell(idx, glyph, ir, ig, ib,
-                        13.0 + (ir - 13.0) * dotGain, 13.0 + (ig - 13.0) * dotGain, 13.0 + (ib - 13.0) * dotGain,
-                        dotStep, cShape);
+                setCell(idx, glyph, ir, ig, ib);
             }
         }
 
@@ -1723,8 +1697,9 @@ public:
             const double bend = jitter * 34.0 + std::sin(windPhase + 1.1) * (2.2 + jitter * 4.0);
             const double ax1 = scene.anchors.antennaTop[0] - bend;
             const double ay1 = scene.anchors.antennaTop[1] + bodySagBase + jitter * 16.0 + (580.0 - ax0) * bodyTiltSlope;
-            const double aCol[3]  = { (double) jsRound(228.0 * exposure), (double) jsRound(212.0 * exposure), (double) jsRound(186.0 * exposure) };
-            const double aDark[3] = { (double) jsRound(156.0 * exposure), (double) jsRound(142.0 * exposure), (double) jsRound(122.0 * exposure) };
+            const double aExp = std::max(exposure, 0.74 * exposure + 0.26);
+            const double aCol[3]  = { (double) jsRound(238.0 * aExp), (double) jsRound(222.0 * aExp), (double) jsRound(196.0 * aExp) };
+            const double aDark[3] = { (double) jsRound(172.0 * aExp), (double) jsRound(158.0 * aExp), (double) jsRound(136.0 * aExp) };
             drawAsciiAntenna(ax0, ay0, (ax0 + ax1) * 0.5 + bend * 0.25, (ay0 + ay1) * 0.5, ax1, ay1, aDark, aCol);
         }
 
@@ -1733,6 +1708,7 @@ public:
         {
             const double hX = scene.anchors.hoodMid[0];
             const double hY = scene.anchors.hoodMid[1] + bodySagBase;
+            const double pExp = std::max(exposure, 0.76 * exposure + 0.22);
             for (int s = 0; s < 3; ++s)
             {
                 const double baseOff = (s - 1) * 32.0;
@@ -1751,27 +1727,26 @@ public:
                     if (gIsCar[idx]) continue;
                     const double fade = std::sin(u * PI) * drive * (0.82 - 0.14 * std::abs(s - 1));
                     if (fade < 0.16) continue;
-                    const double ir = clamp((double) jsRound((234.0 * fade + 46.0) * exposure), 0.0, 255.0);
-                    const double ig = clamp((double) jsRound((108.0 * fade + 28.0) * exposure), 0.0, 255.0);
-                    const double ib = clamp((double) jsRound((84.0 * fade + 24.0) * exposure), 0.0, 255.0);
+                    const double ir = clamp((double) jsRound((244.0 * fade + 52.0) * pExp), 13.0, 255.0);
+                    const double ig = clamp((double) jsRound((118.0 * fade + 32.0) * pExp), 13.0, 255.0);
+                    const double ib = clamp((double) jsRound((92.0 * fade + 26.0) * pExp), 13.0, 255.0);
                     const std::uint8_t glyph = fade > 0.45 ? CH_TILDE : (fade > 0.28 ? CH_COLON : CH_MIDDOT);
-                    const int dotStep = jsRound(clamp(0.20 + fade * 0.45) * (DOT_STEPS - 1));
-                    setCell(idx, glyph, ir, ig, ib, 13.0 + (ir - 13.0) * 0.22, 13.0 + (ig - 13.0) * 0.22, 13.0 + (ib - 13.0) * 0.22, dotStep, 0);
+                    setCell(idx, glyph, ir, ig, ib);
                 }
             }
         }
 
         // PASS 6: Foreground Organic Tall Grass Clumps & Seed Plumes
-        const double fgDark[3] = { (double) jsRound(26.0 * exposure), (double) jsRound(34.0 * exposure), (double) jsRound(20.0 * exposure) };
+        const double fgDark[3] = { (double) jsRound(40.0 * exposure), (double) jsRound(52.0 * exposure), (double) jsRound(28.0 * exposure) };
         const double fgMid[3] = {
-            clamp((double) jsRound((46.0 + 24.0 * loss + 12.0 * lowCut) * exposure), 0.0, 255.0),
-            clamp((double) jsRound((62.0 + 34.0 * loss + 12.0 * lowCut) * exposure), 0.0, 255.0),
-            clamp((double) jsRound((28.0 + 14.0 * loss + 10.0 * lowCut) * exposure), 0.0, 255.0),
+            clamp((double) jsRound((58.0 + 26.0 * loss + 14.0 * lowCut) * exposure), 13.0, 255.0),
+            clamp((double) jsRound((76.0 + 38.0 * loss + 14.0 * lowCut) * exposure), 13.0, 255.0),
+            clamp((double) jsRound((34.0 + 16.0 * loss + 12.0 * lowCut) * exposure), 13.0, 255.0),
         };
         const double fgRim[3] = {
-            clamp((double) jsRound((192.0 + 54.0 * reso) * exposure), 0.0, 255.0),
-            clamp((double) jsRound((144.0 + 52.0 * reso) * exposure), 0.0, 255.0),
-            clamp((double) jsRound((52.0 + 20.0 * reso) * exposure), 0.0, 255.0),
+            clamp((double) jsRound((204.0 + 50.0 * reso) * exposure), 13.0, 255.0),
+            clamp((double) jsRound((156.0 + 48.0 * reso) * exposure), 13.0, 255.0),
+            clamp((double) jsRound((58.0 + 22.0 * reso) * exposure), 13.0, 255.0),
         };
 
         for (const auto& bl : meadow.fgBlades)
@@ -1794,12 +1769,12 @@ public:
             {
                 const double hlBoost = 1.0 - highCut * 0.55;
                 isLit = true;
-                hlRim[0] = clamp((double) jsRound((248.0 * hlBoost + 28.0) * exposure), 0.0, 255.0);
-                hlRim[1] = clamp((double) jsRound((202.0 * hlBoost + 22.0) * exposure), 0.0, 255.0);
-                hlRim[2] = clamp((double) jsRound((88.0 * hlBoost + 14.0) * exposure), 0.0, 255.0);
+                hlRim[0] = clamp((double) jsRound((252.0 * hlBoost + 32.0) * exposure), 13.0, 255.0);
+                hlRim[1] = clamp((double) jsRound((210.0 * hlBoost + 26.0) * exposure), 13.0, 255.0);
+                hlRim[2] = clamp((double) jsRound((96.0 * hlBoost + 16.0) * exposure), 13.0, 255.0);
                 rimCol = hlRim;
             }
-            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, fgDark, fgMid, rimCol, isLit, bl.plume, true, true, dither);
+            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, fgDark, fgMid, rimCol, isLit, bl.plume, true, dither);
         }
 
         // PASS 7: Drifting Backlit Dusk Dust & Spores
@@ -1816,16 +1791,15 @@ public:
             if (c < 0 || c >= COLS || r < 3 || r >= ROWS) continue;
             const int idx = r * COLS + c;
             if (gIsCar[idx]) continue;
-            const double twinkle = 0.54 + 0.46 * std::sin(t * OMEGA * 2.0 + mt.phase);
-            const double ir = mt.warm ? clamp((double) jsRound(250.0 * twinkle * exposure), 0.0, 255.0) : clamp((double) jsRound(224.0 * twinkle * exposure), 0.0, 255.0);
-            const double ig = mt.warm ? clamp((double) jsRound(200.0 * twinkle * exposure), 0.0, 255.0) : clamp((double) jsRound(216.0 * twinkle * exposure), 0.0, 255.0);
-            const double ib = mt.warm ? clamp((double) jsRound(96.0 * twinkle * exposure), 0.0, 255.0)  : clamp((double) jsRound(192.0 * twinkle * exposure), 0.0, 255.0);
+            const double twinkle = 0.58 + 0.42 * std::sin(t * OMEGA * 2.0 + mt.phase);
+            const double ir = mt.warm ? clamp((double) jsRound(252.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(230.0 * twinkle * exposure), 13.0, 255.0);
+            const double ig = mt.warm ? clamp((double) jsRound(206.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(222.0 * twinkle * exposure), 13.0, 255.0);
+            const double ib = mt.warm ? clamp((double) jsRound(104.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(198.0 * twinkle * exposure), 13.0, 255.0);
             const std::uint8_t glyph = (mt.size > 1.7 && twinkle > 0.78) ? CH_STAR : (k % 2 == 0 ? CH_MIDDOT : CH_DOT);
-            const int dotStep = jsRound(clamp(0.18 + twinkle * 0.30) * (DOT_STEPS - 1));
-            setCell(idx, glyph, ir, ig, ib, 13.0 + (ir - 13.0) * 0.20, 13.0 + (ig - 13.0) * 0.20, 13.0 + (ib - 13.0) * 0.20, dotStep, 0);
+            setCell(idx, glyph, ir, ig, ib);
         }
 
-        // PASS 8: Ground-Mist ASCII-Halftone Veil Over Grass Roots
+        // PASS 8: Pure-ASCII Ground-Mist Veil Over Grass Roots
         if (lowCut > 0.08)
         {
             const double slopeSharp = clamp(0.75 + slope * 0.25, 0.75, 1.6);
@@ -1851,23 +1825,28 @@ public:
                     if (mDens < 0.16) continue;
 
                     const int o3 = idx * 3;
-                    const double blend = clamp(mDens * (gIsCar[idx] ? 0.30 : 0.48));
-                    const double mR = 202.0 * exposure;
-                    const double mG = 194.0 * exposure;
-                    const double mB = 178.0 * exposure;
-
-                    const double ir = mix((double) grid.ink[o3], mR, blend);
-                    const double ig = mix((double) grid.ink[o3 + 1], mG, blend);
-                    const double ib = mix((double) grid.ink[o3 + 2], mB, blend);
-                    const double dr = mix((double) grid.dot[o3], 13.0 + (mR - 13.0) * 0.34, blend);
-                    const double dg = mix((double) grid.dot[o3 + 1], 13.0 + (mG - 13.0) * 0.34, blend);
-                    const double db = mix((double) grid.dot[o3 + 2], 13.0 + (mB - 13.0) * 0.34, blend);
+                    const double blend = clamp(mDens * (gIsCar[idx] ? 0.30 : 0.52));
+                    const double mR = 208.0 * exposure;
+                    const double mG = 200.0 * exposure;
+                    const double mB = 184.0 * exposure;
 
                     std::uint8_t glyph = grid.glyph[idx];
-                    if (glyph == CH_SPACE && (double) BAYER4[bRow + (c & 3)] < mDens * 0.72)
-                        glyph = rampIdx(MIST_RAMP, clamp(mDens * 0.80));
-                    const int dotStep = std::max((int) grid.dotStep[idx], jsRound(clamp(0.24 + mDens * 0.48) * (DOT_STEPS - 1)));
-                    setCell(idx, glyph, ir, ig, ib, dr, dg, db, dotStep, grid.dotShape[idx]);
+                    if (glyph == CH_SPACE)
+                    {
+                        if ((double) BAYER4[bRow + (c & 3)] < mDens * 0.48)
+                        {
+                            glyph = rampIdx(MIST_RAMP, clamp(mDens * 0.72));
+                            const double fogScale = clamp(0.38 + mDens * 0.48);
+                            setCell(idx, glyph, 13.0 + (mR - 13.0) * fogScale, 13.0 + (mG - 13.0) * fogScale, 13.0 + (mB - 13.0) * fogScale);
+                        }
+                    }
+                    else
+                    {
+                        const double ir = mix((double) grid.ink[o3], mR, blend * 0.85);
+                        const double ig = mix((double) grid.ink[o3 + 1], mG, blend * 0.85);
+                        const double ib = mix((double) grid.ink[o3 + 2], mB, blend * 0.85);
+                        setCell(idx, glyph, ir, ig, ib);
+                    }
                 }
             }
         }
@@ -2107,24 +2086,18 @@ private:
         outLum = clamp((0.299 * r + 0.587 * g + 0.114 * b - 13.0) / 210.0);
     }
 
-    void setCell(int idx, std::uint8_t glyph, double ir, double ig, double ib,
-                 double dr, double dg, double db, int dotStep, std::uint8_t dotShape)
+    void setCell(int idx, std::uint8_t glyph, double ir, double ig, double ib)
     {
         const int o3 = idx * 3;
         grid.glyph[idx] = glyph;
-        grid.ink[o3]     = detail::toByteTrunc(ir);
-        grid.ink[o3 + 1] = detail::toByteTrunc(ig);
-        grid.ink[o3 + 2] = detail::toByteTrunc(ib);
-        grid.dot[o3]     = detail::toByteTrunc(dr);
-        grid.dot[o3 + 1] = detail::toByteTrunc(dg);
-        grid.dot[o3 + 2] = detail::toByteTrunc(db);
-        grid.dotStep[idx] = (std::uint8_t) (dotStep < 0 ? 0 : dotStep >= DOT_STEPS ? DOT_STEPS - 1 : dotStep);
-        grid.dotShape[idx] = dotShape;
+        grid.ink[o3]     = detail::toInkByte(ir);
+        grid.ink[o3 + 1] = detail::toInkByte(ig);
+        grid.ink[o3 + 2] = detail::toInkByte(ib);
     }
 
     void drawAsciiBlade(double x0, double y0, double xCtrl, double yCtrl, double x1, double y1,
                         const double colDark[3], const double colMid[3], const double colRim[3],
-                        bool isLit, bool hasPlume, bool isForeground, bool protectCar, double ditherAmt)
+                        bool isLit, bool hasPlume, bool protectCar, double ditherAmt)
     {
         constexpr double cellW = 1120.0 / COLS;
         constexpr double cellH = 512.0 / ROWS;
@@ -2181,11 +2154,7 @@ private:
             else
                 rgb = colDark;
 
-            const double dotR = 13.0 + ((rgb[0] - 13.0) * (isForeground ? 0.24 : 0.18));
-            const double dotG = 13.0 + ((rgb[1] - 13.0) * (isForeground ? 0.26 : 0.20));
-            const double dotB = 13.0 + ((rgb[2] - 13.0) * (isForeground ? 0.22 : 0.16));
-            const int dotStep = isForeground ? (gIsCar[idx] ? 3 : 5) : 3;
-            setCell(idx, glyph, rgb[0], rgb[1], rgb[2], dotR, dotG, dotB, dotStep, 0);
+            setCell(idx, glyph, rgb[0], rgb[1], rgb[2]);
         }
     }
 
@@ -2213,8 +2182,7 @@ private:
             const double slopeX = tx / std::max(1e-3, -ty);
             const std::uint8_t glyph = slopeX < -0.22 ? CH_BSLASH : (slopeX > 0.22 ? CH_SLASH : CH_PIPE);
             const double* rgb = u > 0.35 ? colLit : colDark;
-            setCell(r * COLS + c, glyph, rgb[0], rgb[1], rgb[2],
-                    13.0 + (rgb[0] - 13.0) * 0.22, 13.0 + (rgb[1] - 13.0) * 0.22, 13.0 + (rgb[2] - 13.0) * 0.22, 3, 0);
+            setCell(r * COLS + c, glyph, rgb[0], rgb[1], rgb[2]);
         }
     }
 
@@ -2223,8 +2191,8 @@ private:
     std::uint8_t gCarProtect[CELLS] {};
 };
 
-// Compositor: 4-level Geist Mono glyph masks + 3-shape x 12-step dual-subdot halftone underlay -> 0xffRRGGBB pixels.
-// At 1120x512 (1x) and 2240x1024 (2x) uses the baked o7.js glyph atlas (Wagon.Data.h); at other sizes the host
+// Compositor: Pure 4-level Geist Mono ASCII glyphs on #0d0d0d paper -> 0xffRRGGBB pixels.
+// At 1120x512 (1x) and 2240x1024 (2x) uses the baked o8.js glyph atlas (Wagon.Data.h); at other sizes the host
 // rasterizes Geist Mono SemiBold into glyphMask(k) and calls quantise(). Dirty-cell tracking skips unchanged cells.
 class Compositor
 {
@@ -2259,45 +2227,6 @@ public:
             hostMasks = true;
         }
 
-        // Build dotMasks (exact o7.js buildAtlas lines 883-915)
-        const size_t stride = (size_t) (tw * th);
-        dotMasks.assign(3 * (size_t) DOT_STEPS * stride, 0);
-        const double cx = cw * 0.5;
-        const double cyTop = ch * 0.25;
-        const double cyBot = ch * 0.75;
-        const double rMax = std::min(cw * 0.49, ch * 0.245);
-        const double aaWidth = std::max(0.65, (double) wide / 1120.0);
-
-        for (int shape = 0; shape < 3; ++shape)
-        {
-            for (int step = 1; step < DOT_STEPS; ++step)
-            {
-                const double frac = 0.28 + ((double) step / (double) (DOT_STEPS - 1)) * 0.76;
-                const double rad = rMax * frac;
-                const size_t base = (size_t) (shape * DOT_STEPS + step) * stride;
-                for (int y = 0; y < th; ++y)
-                {
-                    const double py = y + 0.5;
-                    const double dyTop = (py - cyTop) / rad;
-                    const double dyBot = (py - cyBot) / rad;
-                    const double dy = std::abs(dyTop) < std::abs(dyBot) ? dyTop : dyBot;
-                    const double ay = std::abs(dy);
-                    for (int x = 0; x < tw; ++x)
-                    {
-                        const double dx = (x + 0.5 - cx) / rad;
-                        const double ax = std::abs(dx);
-                        double normDist;
-                        if (shape == 0)      normDist = std::hypot(dx, dy);
-                        else if (shape == 1) normDist = (ax + ay) * 0.76;
-                        else                 normDist = std::max(ax, ay) * 0.92;
-                        const double edgePx = (1.0 - normDist) * rad;
-                        const double cov = detail::clamp(0.5 + edgePx / aaWidth);
-                        dotMasks[base + (size_t) (y * tw + x)] = (std::uint8_t) detail::jsRound(cov * 3.0);
-                    }
-                }
-            }
-        }
-
         for (int c = 0; c <= COLS; ++c) x0[c] = detail::jsRound(c * cw);
         for (int r = 0; r <= ROWS; ++r) y0[r] = detail::jsRound(r * ch);
         invalidate();
@@ -2323,7 +2252,7 @@ public:
     {
         const std::uint32_t paperPx = packPx(13, 13, 13);
         const size_t cellStride = (size_t) (tw * th);
-        std::uint32_t cellLut[16];
+        std::uint32_t cellLut[4];
 
         int top = ROWS, bottom = -1, left = COLS, right = -1;
         for (int r = 0, i = 0; r < ROWS; ++r)
@@ -2332,30 +2261,21 @@ public:
             for (int c = 0; c < COLS; ++c, ++i)
             {
                 const std::uint8_t g = grid.glyph[i];
-                const std::uint8_t dStep = grid.dotStep[i];
-                const std::uint8_t dShape = grid.dotShape[i];
                 const int o3 = i * 3;
                 const int ir = grid.ink[o3], ig = grid.ink[o3 + 1], ib = grid.ink[o3 + 2];
-                const int dr = grid.dot[o3], dg = grid.dot[o3 + 1], db = grid.dot[o3 + 2];
                 const std::uint32_t inkKey = packPx(ir, ig, ib);
-                const std::uint32_t dotKey = packPx(dr, dg, db);
-                const std::uint16_t dotMeta = (std::uint16_t) ((dShape << 8) | dStep);
 
-                if (seenGlyph[i] == g && seenDotMeta[i] == dotMeta
-                    && (g == 0 || seenInk[i] == inkKey)
-                    && (dStep == 0 || seenDot[i] == dotKey))
+                if (seenGlyph[i] == g && (g == 0 || seenInk[i] == inkKey))
                     continue;
 
                 seenGlyph[i] = g;
-                seenDotMeta[i] = dotMeta;
                 seenInk[i] = inkKey;
-                seenDot[i] = dotKey;
 
                 top = std::min(top, r); bottom = std::max(bottom, r);
                 left = std::min(left, c); right = std::max(right, c);
 
                 const int xa = x0[c], xb = x0[c + 1];
-                if (g == 0 && dStep == 0)
+                if (g == 0)
                 {
                     for (int y = ya; y < yb; ++y)
                     {
@@ -2365,59 +2285,17 @@ public:
                     continue;
                 }
 
-                if (dStep == 0)
+                cellLut[0] = paperPx;
+                cellLut[1] = packPx(13 + ((ir - 13) + 1) / 3, 13 + ((ig - 13) + 1) / 3, 13 + ((ib - 13) + 1) / 3);
+                cellLut[2] = packPx(13 + ((ir - 13) * 2 + 1) / 3, 13 + ((ig - 13) * 2 + 1) / 3, 13 + ((ib - 13) * 2 + 1) / 3);
+                cellLut[3] = inkKey;
+
+                const std::uint8_t* mBase = glyphMasks.data() + (size_t) g * cellStride;
+                for (int y = ya; y < yb; ++y)
                 {
-                    cellLut[0] = paperPx;
-                    cellLut[1] = packPx(13 + ((ir - 13) * 2 + 3) / 6, 13 + ((ig - 13) * 2 + 3) / 6, 13 + ((ib - 13) * 2 + 3) / 6);
-                    cellLut[2] = packPx(13 + ((ir - 13) * 4 + 3) / 6, 13 + ((ig - 13) * 4 + 3) / 6, 13 + ((ib - 13) * 4 + 3) / 6);
-                    cellLut[3] = inkKey;
-                    const std::uint8_t* mBase = glyphMasks.data() + (size_t) g * cellStride;
-                    for (int y = ya; y < yb; ++y)
-                    {
-                        const std::uint8_t* m = mBase + (size_t) ((y - ya) * tw);
-                        auto* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
-                        for (int x = xa; x < xb; ++x, ++m, ++p) *p = cellLut[*m & 3];
-                    }
-                }
-                else if (g == 0)
-                {
-                    cellLut[0] = paperPx;
-                    cellLut[1] = packPx(13 + ((dr - 13) + 1) / 3, 13 + ((dg - 13) + 1) / 3, 13 + ((db - 13) + 1) / 3);
-                    cellLut[2] = packPx(13 + ((dr - 13) * 2 + 1) / 3, 13 + ((dg - 13) * 2 + 1) / 3, 13 + ((db - 13) * 2 + 1) / 3);
-                    cellLut[3] = dotKey;
-                    const std::uint8_t* dBase = dotMasks.data() + (size_t) (dShape * DOT_STEPS + dStep) * cellStride;
-                    for (int y = ya; y < yb; ++y)
-                    {
-                        const std::uint8_t* d = dBase + (size_t) ((y - ya) * tw);
-                        auto* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
-                        for (int x = xa; x < xb; ++x, ++d, ++p) *p = cellLut[*d & 3];
-                    }
-                }
-                else
-                {
-                    const int ddr = dr - 13, ddg = dg - 13, ddb = db - 13;
-                    for (int dl = 0; dl < 4; ++dl)
-                    {
-                        const int bbr = 13 + (ddr * dl + 1) / 3;
-                        const int bbg = 13 + (ddg * dl + 1) / 3;
-                        const int bbb = 13 + (ddb * dl + 1) / 3;
-                        const int off = dl << 2;
-                        cellLut[off]     = packPx(bbr, bbg, bbb);
-                        cellLut[off + 1] = packPx(bbr + ((ir - bbr) + 1) / 3, bbg + ((ig - bbg) + 1) / 3, bbb + ((ib - bbb) + 1) / 3);
-                        cellLut[off + 2] = packPx(bbr + ((ir - bbr) * 2 + 1) / 3, bbg + ((ig - bbg) * 2 + 1) / 3, bbb + ((ib - bbb) * 2 + 1) / 3);
-                        cellLut[off + 3] = inkKey;
-                    }
-                    const std::uint8_t* mBase = glyphMasks.data() + (size_t) g * cellStride;
-                    const std::uint8_t* dBase = dotMasks.data() + (size_t) (dShape * DOT_STEPS + dStep) * cellStride;
-                    for (int y = ya; y < yb; ++y)
-                    {
-                        const size_t rowOff = (size_t) ((y - ya) * tw);
-                        const std::uint8_t* m = mBase + rowOff;
-                        const std::uint8_t* d = dBase + rowOff;
-                        auto* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
-                        for (int x = xa; x < xb; ++x, ++m, ++d, ++p)
-                            *p = cellLut[((*d & 3) << 2) | (*m & 3)];
-                    }
+                    const std::uint8_t* m = mBase + (size_t) ((y - ya) * tw);
+                    auto* p = reinterpret_cast<std::uint32_t*>(pixels + lineStride * y) + xa;
+                    for (int x = xa; x < xb; ++x, ++m, ++p) *p = cellLut[*m & 3];
                 }
             }
         }
@@ -2440,11 +2318,8 @@ private:
     double cw = 0.0, ch = 0.0;
     int x0[COLS + 1] {}, y0[ROWS + 1] {};
     std::vector<std::uint8_t> glyphMasks;
-    std::vector<std::uint8_t> dotMasks;
     std::uint8_t seenGlyph[CELLS] {};
-    std::uint16_t seenDotMeta[CELLS] {};
     std::uint32_t seenInk[CELLS] {};
-    std::uint32_t seenDot[CELLS] {};
 };
 
 } // namespace rust::wagon

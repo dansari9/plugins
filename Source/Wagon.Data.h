@@ -1,4 +1,4 @@
-// Pre-rasterized 4-level Geist Mono SemiBold glyph coverage masks extracted directly from o7.js buildAtlas().
+// Pre-rasterized 4-level Geist Mono SemiBold glyph coverage masks extracted directly from o8.js buildAtlas().
 // Used at 1x (1120x512) and 2x (2240x1024) for 0-pixel-diff parity with the site; other sizes rasterize live via JUCE.
 #pragma once
 #include <cstdint>

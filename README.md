@@ -2,7 +2,7 @@
 
 Bitcrusher with packet loss and filters by **daveydidit** (version `0.1.0`).
 
-Identical DSP, parameters (15 exposed knobs + 5 selectors, 31 total state parameters), and 41 factory presets to Crumb `0.7.0`, paired with the Rust face: PB-31 standard header, Murmur big-knob control deck in Crumb's 5-section riso ink palette, and a C++17 port (`Source/Wagon.h`, `Source/Wagon.Paint.h`, `Source/Wagon.Data.h`) of Option 7 (*Dusk Meadow Estate* — 176×44 Geist Mono ASCII-riso + dual-subdot halftone blend).
+Identical DSP, parameters (15 exposed knobs + 5 selectors, 31 total state parameters), and 41 factory presets to Crumb `0.7.0`, paired with the Rust face: PB-31 standard header, Murmur big-knob control deck in Crumb's 5-section riso ink palette, and a C++17 port (`Source/Wagon.h`, `Source/Wagon.Paint.h`, `Source/Wagon.Data.h`) of Option 8 (*Dusk Meadow Estate — Pure ASCII-Only*, 176×44 Geist Mono glyphs directly on `#0d0d0d` with zero halftone underlay or cell fills).
 
 ## Frozen Host Identifiers
 
