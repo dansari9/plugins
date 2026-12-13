@@ -1183,14 +1183,14 @@ void testEditor()
               "host program selection preserves parameters");
     }
 
-    // The standard header (row 1): the title is painted in Inter Medium, not set in cells; the output reading, the
-    // meter and the maker stand on the right as on the site; no presets, no A/B, no rule under the header.
+    // The standard header (row 1): the title is painted in Inter Medium, not set in cells; the output reading
+    // and the maker stand on the right as on the site; no meter, no presets, no A/B, no rule under the header.
     {
         namespace face = liven::face;
         const face::Reeds reeds;
         const face::Feel calm;
         face::Grid g;
-        face::compose(g, reeds, 37, 0, calm, .5);
+        face::compose(g, reeds, 37, 0, calm);
         const auto has = [&](const char *text, double x, face::Ink ink)
         {
             for (const auto &t : g.text)
@@ -1198,15 +1198,10 @@ void testEditor()
                     return true;
             return false;
         };
-        bool header = has("0.0 dB", 102, face::ink::light) && has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46] &&
-                      g.braille.size() == 7;
+        bool header = has("0.0 dB", 102, face::ink::light) && has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46];
         for (const auto &t : g.text)
             header &= t.y != 0 && t.s != "Liven";
-        // Half scale lights 7 of the 14 dot columns: three whole cells and the left column of the fourth.
-        for (size_t i = 0; i < g.braille.size() && header; ++i)
-            header &= g.braille[i].x == 109 + int(i) && g.braille[i].y == 1 && g.braille[i].bits == (i == 3 ? 0x06 : 0x66) &&
-                      g.braille[i].ink == (i < 4 ? face::ink::red : face::ink::rule);
-        check(header, "the header row holds the output reading, the meter and the maker as the site's");
+        check(header, "the header row holds the output reading and the maker as the site's, with no meter");
     }
     {
         LivenProcessor q;
@@ -1242,20 +1237,16 @@ void testEditor()
     // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
     const auto signal = noise(8192);
     juce::String fed, silent, bypassed, again;
-    // The header meter's cells (109..115 on row 1): red dots when lit, the rule's ink at rest.
+    // The former header meter's cells (109..115 on row 1) must stay blank on audio, silence and bypass.
     const auto meterDots = [](const juce::Image &image)
     {
-        std::pair<int, int> dots { 0, 0 }; // red, any
+        int drawn = 0;
         for (int y = 16; y < 32; ++y)
             for (int x = 872; x < 928; ++x)
-            {
-                const auto c = image.getPixelAt(x, y);
-                dots.first += c.getRed() > 150 && c.getGreen() < 100;
-                dots.second += c != juce::Colour(0xff0d0d0d);
-            }
-        return dots;
+                drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
+        return drawn;
     };
-    std::pair<int, int> fedMeter, silentMeter, bypassedMeter;
+    int fedMeter = 0, silentMeter = 0, bypassedMeter = 0;
     {
         LivenProcessor a;
         auto ea = open(a, 100);
@@ -1284,10 +1275,10 @@ void testEditor()
         bypassed = pixels(picture(*ea));
         bypassedMeter = meterDots(picture(*ea));
     }
-    std::cout << "Header meter pixels (red, drawn): fed " << fedMeter.first << ", " << fedMeter.second << "; silent " << silentMeter.first
-              << ", " << silentMeter.second << '\n';
-    check(fedMeter.first > 0 && silentMeter.first == 0 && silentMeter.second >= 28 && bypassedMeter == silentMeter,
-          "the header meter lights with the output and rests on silence and bypass");
+    std::cout << "Former header meter cells drawn pixels: fed " << fedMeter << ", silent " << silentMeter << ", bypassed "
+              << bypassedMeter << '\n';
+    check(fedMeter == 0 && silentMeter == 0 && bypassedMeter == 0,
+          "the header has no meter on audio, silence or bypass");
     check(fed == again, "the face is deterministic");
     check(fed != silent, "the meter feed moves the reeds");
     check(bypassed == silent, "bypassed audio leaves only the wind");
