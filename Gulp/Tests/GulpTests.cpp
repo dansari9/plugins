@@ -1545,10 +1545,10 @@ static const Golden sounds[] = {
     { 0, 6, "03605e6dfe815adbeedede492bfc2cfe1c00a676c6571bcc58ebd23c2e0c87a3" },
     { 0, 7, "f3ef30e486df5dfa2c033e2e2bb9cc182a3cf82a373247bb2527928ee56863f7" },
 };
-struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.2 (0.5.1's, with the header's dB readout cells blank)
-static const Shot shots[] = { { 100, "7a4440e0bb4c91c100d82956259ff839d3e7d3c326d1c43a529b0932006d0cf5" },
-                              { 50, "f328c8da003184d2ccd32b8491c7905bcc33ed34603c1484f817604aa7d95436" },
-                              { 200, "69b829c053d091d8e752a8517afb9a618120410dc7de99f2dc284eb5b71f9715" } };
+struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.2 (0.5.1's, the header's dB readout cells blank, the title at Liven's size)
+static const Shot shots[] = { { 100, "e814bba2f9a782273e29915e945586c463eb0cd835b8fec7a8d6734e95f4aa1c" },
+                              { 50, "120ad5c8c47220bff8ebf90df54764c86680b82dccd27082c0f18fbb7991990a" },
+                              { 200, "ddac68515e905eaa6e74787a721426bbd0a2bd72de5105d82d071740cbcebcb8" } };
 static void testGoldens()
 {
     CHECK(render(0, 0) == render(0, 0) && pixels(snapshot(100)) == pixels(snapshot(100)));
