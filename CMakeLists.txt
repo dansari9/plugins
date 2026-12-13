@@ -36,6 +36,9 @@ target_include_directories(PitchCoreLib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Sourc
 set_target_properties(PitchCoreLib PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 if(NOT MSVC)
     target_compile_options(PitchCoreLib PRIVATE -Wall -Wextra -Wno-unused-variable)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(PitchCoreLib PRIVATE -Wno-unused-private-field)
+    endif()
 endif()
 
 # FROZEN IDENTIFIERS - never change them, or hosts lose the plug-in and saved sessions:

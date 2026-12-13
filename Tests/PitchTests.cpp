@@ -338,8 +338,20 @@ static void testPresets()
 // ================================ 3. Latency Reporting Per Quality ================================
 static void testLatency()
 {
+    struct LatencySpy final : public juce::AudioProcessorListener
+    {
+        std::vector<int> reported;
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged(juce::AudioProcessor* proc, const ChangeDetails& details) override
+        {
+            if (details.latencyChanged)
+                reported.push_back(proc->getLatencySamples());
+        }
+    };
+
     const double rates[] = { 44100.0, 48000.0, 96000.0 };
     const char* qNames[] = { "ultra", "high", "medium", "low" };
+    constexpr int expected44_48[4] = { 1824, 1440, 432, 0 };
 
     for (double sr : rates)
     {
@@ -347,7 +359,13 @@ static void testLatency()
         refCore.prepare(sr, 512, 2);
 
         Proc p;
+        LatencySpy spy;
+        p.addListener(&spy);
         prepare(p, sr, 512, 2);
+
+        // prepareToPlay must report default quality (ultra) latency to the host
+        CHECK(!spy.reported.empty() && spy.reported.back() == p.latencyForQuality(0));
+        spy.reported.clear();
 
         for (int q = 0; q < 4; ++q)
         {
@@ -358,23 +376,43 @@ static void testLatency()
             CHECK(p.getLatencySamples() == expected);
             if (sr == 44100.0 || sr == 48000.0)
             {
-                const int wantSpec = (q <= 1) ? 432 : 0;
-                CHECK(expected == wantSpec);
-                std::printf("lat  %.0f Hz %-6s -> %d samples (%.2f ms)\n",
-                            sr, qNames[q], p.getLatencySamples(), 1000.0 * p.getLatencySamples() / sr);
+                CHECK(expected == expected44_48[q]);
+                CHECK(p.getLatencySamples() == expected44_48[q]);
             }
+            std::printf("lat  %.0f Hz %-6s -> %d samples (%.2f ms)\n",
+                        sr, qNames[q], p.getLatencySamples(), 1000.0 * p.getLatencySamples() / sr);
         }
 
-        // Dynamic quality update from a background thread uses AsyncUpdater safely
+        // Verify host latency-change notifications fired for each transition (0->1->2->3)
+        CHECK(spy.reported.size() == 3);
+        if (spy.reported.size() == 3)
+        {
+            CHECK(spy.reported[0] == p.latencyForQuality(1));
+            CHECK(spy.reported[1] == p.latencyForQuality(2));
+            CHECK(spy.reported[2] == p.latencyForQuality(3));
+        }
+
+        // Stepping back to ultra (3->0) must also notify host
+        spy.reported.clear();
         setParam(p, "quality", 0.0f);
         CHECK(p.getLatencySamples() == p.latencyForQuality(0));
-        std::thread worker([&] { setParam(p, "quality", 2.0f); });
-        worker.join();
-        pumpUntil([&] { return p.getLatencySamples() == p.latencyForQuality(2); });
-        CHECK(p.getLatencySamples() == p.latencyForQuality(2));
+        CHECK(spy.reported.size() == 1 && spy.reported[0] == p.latencyForQuality(0));
+
+        // Dynamic quality updates from a background thread use AsyncUpdater safely and notify host
+        for (int nextQ : { 1, 2, 3, 0 })
+        {
+            spy.reported.clear();
+            std::thread worker([&] { setParam(p, "quality", (float) nextQ); });
+            worker.join();
+            pumpUntil([&] { return p.getLatencySamples() == p.latencyForQuality(nextQ); });
+            CHECK(p.getLatencySamples() == p.latencyForQuality(nextQ));
+            CHECK(spy.reported.size() == 1 && spy.reported[0] == p.latencyForQuality(nextQ));
+        }
+
+        p.removeListener(&spy);
     }
 
-    std::cout << "ok   latency per quality matches PitchCore at 44.1k/48k/96k (sync + async updates)\n";
+    std::cout << "ok   latency per quality (1824/1440/432/0 at 44.1k & 48k, scaled at 96k, host sync+async notifications)\n";
 }
 
 // ================================ 4. State Save/Restore & <PTCH> Isolation ================================
@@ -483,25 +521,29 @@ static void testDsp()
         }
     }
 
-    // NaN / Inf poison, variable block sizes, dynamic quality switch, mono & stereo, zero audio-thread allocs
+    // NaN / Inf poison, variable block sizes, dynamic quality switch across all 4 levels, mono & stereo, zero audio-thread allocs
     for (int ch : { 1, 2 })
     {
         Proc p;
         p.setCurrentProgram(11); // chipmunk (+10 st, +8 formant, free)
         prepare(p, 48000, 512, ch);
         audioAllocations = 0;
-        const auto y1 = runAudio(p, 0, ch, 8000, [](int i) { return harmonicSignal(i, 48000); }, true);
-        setParam(p, "quality", 2.0f); // switch to ZeroLatency mid-stream
-        const auto y2 = runAudio(p, 0, ch, 8000, [](int i) { return harmonicSignal(i, 48000); }, true);
-        const auto y3 = runAudio(p, 256, ch, 2048, [](int i) { return harmonicSignal(i, 48000); }, true, true); // bypassed
+        const auto y0 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
+        setParam(p, "quality", 1.0f); // high (1440)
+        const auto y1 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
+        setParam(p, "quality", 2.0f); // medium (432)
+        const auto y2 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
+        setParam(p, "quality", 3.0f); // low (0)
+        const auto y3 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
+        const auto y4 = runAudio(p, 256, ch, 2048, [](int i) { return harmonicSignal(i, 48000); }, true, true); // bypassed
         CHECK(audioAllocations.load() == 0);
-        for (const auto& vec : { y1, y2, y3 })
+        for (const auto& vec : { y0, y1, y2, y3, y4 })
             for (float v : vec)
                 CHECK(std::isfinite(v) && std::abs(v) < 100.0f);
     }
 
-    // Dry mix (mix = 0%) matches input delayed by reported latency
-    for (int q : { 0, 2 })
+    // Dry mix (mix = 0%) and processBlockBypassed both align to reported latency across all 4 qualities
+    for (int q : { 0, 1, 2, 3 })
     {
         Proc p;
         setParam(p, "quality", (float) q);
@@ -509,11 +551,22 @@ static void testDsp()
         setParam(p, "mix", 0.0f);
         prepare(p, 48000, 128, 2);
         const int lat = p.getLatencySamples();
-        const auto y = runAudio(p, 128, 2, 4096, [](int i) { return harmonicSignal(i, 48000); });
+        const int total = lat + 2048;
+        const auto y = runAudio(p, 128, 2, total, [](int i) { return harmonicSignal(i, 48000); });
         double maxErr = 0.0;
-        for (int i = lat + 64; i < 4096; ++i)
+        for (int i = lat + 64; i < total; ++i)
             maxErr = std::max(maxErr, std::abs((double) y[(size_t) i] - (double) harmonicSignal(i - lat, 48000)));
         CHECK(maxErr < 1e-4);
+
+        Proc pb;
+        setParam(pb, "quality", (float) q);
+        prepare(pb, 48000, 128, 2);
+        CHECK(pb.getLatencySamples() == lat);
+        const auto yb = runAudio(pb, 128, 2, total, [](int i) { return harmonicSignal(i, 48000); }, false, true);
+        double maxBypassErr = 0.0;
+        for (int i = lat + 64; i < total; ++i)
+            maxBypassErr = std::max(maxBypassErr, std::abs((double) yb[(size_t) i] - (double) harmonicSignal(i - lat, 48000)));
+        CHECK(maxBypassErr < 1e-6);
     }
 
     std::cout << "ok   DSP across all 4 qualities, mono/stereo, NaN poison, bypass, dry mix, 0 audio allocs\n";
@@ -598,12 +651,16 @@ static void testEditor()
     CHECK(qualityMenu->isVisible() && qualityMenu->getNumChildComponents() == 4);
     dynamic_cast<juce::Button*>(findById(*qualityMenu, "quality:2"))->onClick();
     CHECK(!qualityMenu->isVisible() && juce::roundToInt(getParam(p, "quality")) == 2);
-    CHECK(p.getLatencySamples() == 0);
+    CHECK(p.getLatencySamples() == 432);
     CHECK(p.presetName() == "fifth up"); // quality is global!
     dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
-    CHECK(juce::roundToInt(getParam(p, "quality")) == 3);
+    CHECK(juce::roundToInt(getParam(p, "quality")) == 3 && p.getLatencySamples() == 0);
     dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
-    CHECK(juce::roundToInt(getParam(p, "quality")) == 0 && p.getLatencySamples() == 432);
+    CHECK(juce::roundToInt(getParam(p, "quality")) == 0 && p.getLatencySamples() == 1824);
+    dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
+    CHECK(juce::roundToInt(getParam(p, "quality")) == 1 && p.getLatencySamples() == 1440);
+    dynamic_cast<juce::Button*>(findById(*e, "quality-"))->onClick();
+    CHECK(juce::roundToInt(getParam(p, "quality")) == 0 && p.getLatencySamples() == 1824);
 
     // DAVID'S MANDATORY CHANGE: verify zero hairlines on row 2, row 20, and row 22
     {

@@ -4,9 +4,11 @@
 
 namespace pitch {
 
-enum class Mode {
-    ZeroLatency = 0,
-    HQ = 1
+enum class Quality {
+    Low = 0,    // 0-sample causal PS-WSOLA + causal lattice formant filter (lowest latency/CPU)
+    Medium = 1, // Sub-10 ms asymmetric Tukey-Hann phase-locked Direct-PV + True-Envelope
+    High = 2,   // Single-resolution stereo-coherent PVDR-PGHI + 8-pt Kaiser sinc + True-Envelope
+    Ultra = 3   // Default: Original 3-path multi-res hybrid (Transient + Dual-Res PGHI + Lookahead PS-WSOLA)
 };
 
 enum class FormantMode {
@@ -15,17 +17,17 @@ enum class FormantMode {
 };
 
 struct Parameters {
-    float pitchSemitones = 0.0f;        // [-24, +24]
-    float pitchCents = 0.0f;            // [-100, +100]
-    float formantShiftSemitones = 0.0f; // [-24, +24]
+    int semitones = 0;                  // [-24, +24] whole semitones (stepped)
+    float cents = 0.0f;                 // [-50, +50] fine cents (continuous)
+    float formantShiftSemitones = 0.0f; // [-24, +24] independent formant shift
     FormantMode formantMode = FormantMode::Follow;
-    float mix = 1.0f;                   // [0, 1]
-    float outputGainDb = 0.0f;          // [-24, +12]
-    Mode mode = Mode::ZeroLatency;
+    float mix = 1.0f;                   // [0, 1] dry/wet mix
+    float outputGainDb = 0.0f;          // [-24, +12] post-mix output trim
+    Quality quality = Quality::Ultra;   // Default: highest quality
 };
 
 // Portable C++17 real-time pitch shifting engine (zero external / JUCE dependencies).
-// - prepare() allocates all buffers and precomputes windows / twiddles.
+// - prepare() allocates all buffers and precomputes windows / twiddles / sinc tables.
 // - process() is strictly real-time safe: no allocations, locks, or syscalls, denormal-safe.
 class PitchEngine {
 public:
@@ -47,19 +49,21 @@ public:
     void setParameters(const Parameters& params);
     const Parameters& getParameters() const;
 
-    // Convenience per-parameter setters.
-    void setPitch(float semitones, float cents = 0.0f);
+    // Individual parameter setters.
+    void setQuality(Quality level);
+    void setSemitones(int semitones);
+    void setCents(float cents);
+    void setFormant(float shiftSemitones, FormantMode mode);
     void setFormantMode(FormantMode mode);
     void setFormantShift(float semitones);
     void setMix(float mix);
     void setOutputGainDb(float gainDb);
-    void setMode(Mode mode);
 
     // In-place audio processing for numCh channels of n samples each.
     // Real-time safe: zero allocations, zero locks, zero syscalls, denormal-safe.
     void process(float** io, int numCh, int n);
 
-    // Exact latency in samples for the currently selected mode (0 for ZeroLatency; <= ~10 ms for HQ).
+    // Exact reported latency in samples for the currently selected quality level.
     int reportedLatencySamples() const;
 
 private:
