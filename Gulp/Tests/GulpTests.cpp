@@ -1483,8 +1483,8 @@ static void testInks()
     };
     const auto has = [&](juce::Rectangle<int> area, juce::uint32 argb) { return colours(area).count(argb) > 0; };
     const juce::uint32 pink = 0xffff4f9a, tang = 0xffff6a2f, sun = 0xffffc83d, cream = 0xffefe6d2, page = 0xff0d0d0d, grain = 0xff121212;
-    const auto all = colours({ 0, 0, 1024, 576 }), grid = colours({ 0, cellArea(0, 2, 1, 1).getY(), 1024, 576 - cellArea(0, 2, 1, 1).getY() });
-    const auto headRight = colours(cellArea(10, 0, 110, 2));
+    const auto all = colours({ 0, 0, 1024, 576 }), grid = colours({ 0, cellArea(0, 3, 1, 1).getY(), 1024, 576 - cellArea(0, 3, 1, 1).getY() });
+    const auto headRight = colours(cellArea(10, 0, 110, 3));
     CHECK(all.count(0xffff3d1f) == 0 && grid.count(0xffececec) == 0 && headRight.count(0xffececec) == 0 && all.count(grain) == 1);
     CHECK(has(cellArea(2, 5, 19, 1), pink) && has(cellArea(3, 1, 5, 1), 0xffececec) && !has(cellArea(3, 1, 5, 1), cream)); // the title: unprinted white
     const auto level = colours(cellArea(88, 1, 8, 1)); // 0.5.2: the header's output dB readout is gone, its cells blank
@@ -1545,10 +1545,10 @@ static const Golden sounds[] = {
     { 0, 6, "03605e6dfe815adbeedede492bfc2cfe1c00a676c6571bcc58ebd23c2e0c87a3" },
     { 0, 7, "f3ef30e486df5dfa2c033e2e2bb9cc182a3cf82a373247bb2527928ee56863f7" },
 };
-struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.2 (0.5.1's, the header's dB readout cells blank, the title at Liven's size)
-static const Shot shots[] = { { 100, "e814bba2f9a782273e29915e945586c463eb0cd835b8fec7a8d6734e95f4aa1c" },
-                              { 50, "120ad5c8c47220bff8ebf90df54764c86680b82dccd27082c0f18fbb7991990a" },
-                              { 200, "ddac68515e905eaa6e74787a721426bbd0a2bd72de5105d82d071740cbcebcb8" } };
+struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.2 (0.5.1's, the header's dB readout cells blank, the title at 18.72 px)
+static const Shot shots[] = { { 100, "78ff9e0dcd5fbe001d36fe43d4671110d1e290da0ec5d0d765e230d173a73fbd" },
+                              { 50, "4f73dfa876c208a7017eae796a7b27b08d2c467b009f3709bdee588fc16597ea" },
+                              { 200, "1d9aa0a1bd8b1bba7f0dc92494f73cdd202dd14246949d61c97ab4d821840a9c" } };
 static void testGoldens()
 {
     CHECK(render(0, 0) == render(0, 0) && pixels(snapshot(100)) == pixels(snapshot(100)));
