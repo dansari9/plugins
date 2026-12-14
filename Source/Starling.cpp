@@ -188,7 +188,9 @@ double release(double p, double hold, double k) { return p < hold ? 1 : std::pow
 // The input ring plus four halfband-filtered mipmaps. Each grain selects a band-limited level with
 // three semitones of headroom before stepping down, preserving small pitch-ups' bandwidth.
 // Level k's sample j sits at 2^k j - delay[k].
-// Four-point Hermite reads share stereo coordinates; only the nonlinear feedback needs oversampling.
+// Octave-shifted grains (+-12, +-24, +-36, +-48 st) read through an 8-tap Kaiser-windowed sinc, flat through 18 kHz
+// where Hermite rolls off on octave-up and images on octave-down; pitch=0 and non-octave ratios keep Hermite.
+// Stereo shares the coordinates and coefficients.
 constexpr int levels = 5;
 constexpr double scale[levels] { 1, .5, .25, .125, .0625 };
 constexpr int delay[levels] { 0, 63, 189, 441, 945 };
@@ -205,6 +207,70 @@ inline __attribute__((always_inline)) float cubic(float a, float b, float c, flo
 inline float hermite(const std::vector<float>& d, size_t mask, int64 i, float f)
 {
     return cubic(d[(size_t) (i - 1) & mask], d[(size_t) i & mask], d[(size_t) (i + 1) & mask], d[(size_t) (i + 2) & mask], f);
+}
+
+// Octave-shifted reads: 8 taps (i-3 .. i+4) of a Kaiser (beta 4.5, cutoff 0.96) windowed sinc, 128 phases, linear
+// between phases. Cutoff 0.96 keeps 0..18 kHz clean with minimal phase ripple while trimming near-Nyquist foldback and
+// rejecting octave-down imaging by >57 dB at 16k->8k. Each phase sums to 1; scalar and batched paths share exact order.
+constexpr int sincTaps = 8, sincPhases = 128;
+struct SincTable
+{
+    float coef[sincPhases + 1][sincTaps] {}, slope[sincPhases][sincTaps] {};
+    SincTable()
+    {
+        const auto bessel = [](double x) { double sum = 1, term = 1; for (int k = 1; k < 40; ++k) term *= (x / (2 * k)) * (x / (2 * k)), sum += term; return sum; };
+        constexpr double beta = 4.5, cutoff = 0.96;
+        for (int p = 0; p <= sincPhases; ++p)
+        {
+            double h[sincTaps], sum = 0;
+            for (int n = 0; n < sincTaps; ++n)
+            {
+                const double x = n - (sincTaps / 2 - 1) - (double) p / sincPhases, u = x / (sincTaps / 2);
+                const double sinc = std::abs(x) < 1e-12 ? 1.0 : std::sin(pi * cutoff * x) / (pi * cutoff * x);
+                h[n] = cutoff * sinc * bessel(beta * std::sqrt(std::max(0.0, 1 - u * u))) / bessel(beta), sum += h[n];
+            }
+            for (int n = 0; n < sincTaps; ++n) coef[p][n] = (float) (h[n] / sum);
+        }
+        for (int p = 0; p < sincPhases; ++p)
+            for (int n = 0; n < sincTaps; ++n) slope[p][n] = coef[p + 1][n] - coef[p][n];
+    }
+};
+const SincTable sincTable;
+// Coefficients for one fractional position; then both channels.
+inline __attribute__((always_inline)) void sincCoefficients(float fraction, float* c)
+{
+    const float x = fraction * sincPhases;
+    const int p = jmin(sincPhases - 1, (int) x);
+    const float t = x - (float) p;
+    const float* a = sincTable.coef[p]; const float* b = sincTable.slope[p];
+    for (int n = 0; n < sincTaps; ++n) c[n] = a[n] + t * b[n];
+}
+// The dot product in one fixed pairwise order (fits in 8 XMM regs and vectorises; every reader stays bit-identical).
+inline __attribute__((always_inline)) float dot8(const float* c, const float* x)
+{
+    float p[sincTaps];
+    for (int n = 0; n < sincTaps; ++n) p[n] = c[n] * x[n];
+    return ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]));
+}
+inline __attribute__((always_inline)) void fir8(const float* c, const float* x, float* y, int n, int64 dir)
+{
+    const float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3], c4 = c[4], c5 = c[5], c6 = c[6], c7 = c[7];
+    if (dir == 1)
+        for (int i = 0; i < n; ++i)
+            y[i] = ((c0 * x[i] + c1 * x[i + 1]) + (c2 * x[i + 2] + c3 * x[i + 3]))
+                 + ((c4 * x[i + 4] + c5 * x[i + 5]) + (c6 * x[i + 6] + c7 * x[i + 7]));
+    else
+        for (int i = 0; i < n; ++i)
+            y[i] = ((c0 * x[-i] + c1 * x[1 - i]) + (c2 * x[2 - i] + c3 * x[3 - i]))
+                 + ((c4 * x[4 - i] + c5 * x[5 - i]) + (c6 * x[6 - i] + c7 * x[7 - i]));
+}
+inline __attribute__((always_inline)) float sincSum(const std::vector<float>& d, size_t mask, int64 i, const float* c)
+{
+    const size_t first = (size_t) (i - (sincTaps / 2 - 1)) & mask;
+    if (first + sincTaps - 1 <= mask) return dot8(c, d.data() + first); // the ring does not wrap inside the taps
+    float x[sincTaps];
+    for (int n = 0; n < sincTaps; ++n) x[n] = d[(first + (size_t) n) & mask];
+    return dot8(c, x);
 }
 
 struct Capture
@@ -266,33 +332,105 @@ struct Capture
             peak = 0, count = 0;
         }
     }
-    // Both channels at fractional capture time t from the grain's band-limited level.
-    void readAt(double t, int k, float& l, float& r) const
+    // Both channels at fractional capture time t from the grain's band-limited level (kernel -1: Hermite).
+    void readAt(double t, int k, int kernel, float& l, float& r) const
     {
         const double j = (t + delay[k]) * scale[k];
         const double whole = std::floor(j);
         const auto i = (int64) whole; const float fraction = (float) (j - whole);
-        l = hermite(data[k][0], mask[k], i, fraction), r = hermite(data[k][1], mask[k], i, fraction);
+        if (kernel < 0) { l = hermite(data[k][0], mask[k], i, fraction), r = hermite(data[k][1], mask[k], i, fraction); return; }
+        float c[sincTaps];
+        sincCoefficients(fraction, c);
+        l = sincSum(data[k][0], mask[k], i, c), r = sincSum(data[k][1], mask[k], i, c);
     }
     static constexpr int batch = 128;
-    static int readMargin(int k) { return jmax(margin, delay[k] + 4 * (1 << k) + batch); }
-    void read(double t, int k, float& l, float& r, double atHead) const
+    static int readMargin(int k) { return jmax(margin, delay[k] + 6 * (1 << k) + batch); }
+    void read(double t, int k, int kernel, float& l, float& r, double atHead) const
     {
         // Very long synced / reverse / frozen grains loop within recent history. A short splice avoids a step
         // when a reader crosses either edge; ordinary reads away from the edges are unchanged.
         constexpr double fade = 128;
         const double lo = atHead - history + readMargin(k), hi = atHead - readMargin(k), period = hi - lo - fade;
         if (t < lo + fade || t >= hi) t -= period * std::floor((t - lo - fade) / period);
-        readAt(t, k, l, r);
+        readAt(t, k, kernel, l, r);
         if (t > hi - fade)
         {
             float l2, r2;
-            readAt(t - period, k, l2, r2);
+            readAt(t - period, k, kernel, l2, r2);
             const float mix = (float) ((t - hi + fade) / fade);
             l += mix * (l2 - l), r += mix * (r2 - r);
         }
     }
-    void readBatch(const double* positions, int k, float* l, float* r, int length,
+    // The batched sinc read. Octave-up grains step +-1 sample of their level with 1 fraction (period 1); octave-down
+    // (-12 / -24 st) step +-0.5 / +-0.25 with 2 or 4 repeating fractions. Contiguous runs compute coefficients once per
+    // phase and stream straight through memory with contiguous vectorised fir8; ring/tap wraps fall back sample by sample.
+    void readSinc(const double* positions, int k, float* l, float* r, int length) const
+    {
+        alignas(16) float fraction[batch];
+        int64 index[batch];
+        for (int i = 0; i < length; ++i)
+        {
+            const double t = (positions[i] + delay[k]) * scale[k];
+            auto whole = (int64) t;
+            if ((double) whole > t) --whole; // exact floor, including negative capture times
+            index[i] = whole, fraction[i] = (float) (t - (double) whole);
+        }
+        const auto m = mask[k];
+        const std::vector<float>* d[] { &data[k][0], &data[k][1] };
+        float* out[] { l, r };
+        const int64 lo = jmin(index[0], index[length - 1]) - (sincTaps / 2 - 1), hi = jmax(index[0], index[length - 1]) + sincTaps / 2;
+        const bool noWrap = (int64) ((size_t) lo & m) + (hi - lo) <= (int64) m;
+        if (noWrap)
+        {
+            const int64 dir1 = length > 1 ? index[1] - index[0] : 1;
+            bool run1 = dir1 == 1 || dir1 == -1;
+            for (int i = 1; run1 && i < length; ++i) run1 = index[i] == index[0] + dir1 * i && exactlyEqual(fraction[i], fraction[0]);
+            if (run1)
+            {
+                float c[sincTaps];
+                sincCoefficients(fraction[0], c);
+                for (int ch = 0; ch < 2; ++ch)
+                    fir8(c, d[ch]->data() + ((size_t) (index[0] - (sincTaps / 2 - 1)) & m), out[ch], length, dir1);
+                return;
+            }
+            for (int P : { 2, 4 })
+            {
+                if (length <= P) continue;
+                const int64 dir = index[P] - index[0];
+                bool runP = dir == 1 || dir == -1;
+                for (int q = 1; runP && q < P; ++q)
+                    runP = dir == 1 ? (index[q] >= index[0] && index[q] <= index[0] + 1)
+                                    : (index[q] <= index[0] && index[q] >= index[0] - 1);
+                for (int i = P; runP && i < length; ++i)
+                    runP = index[i] == index[i - P] + dir && exactlyEqual(fraction[i], fraction[i - P]);
+                if (runP)
+                {
+                    float cp[4][sincTaps];
+                    alignas(16) float tmp[batch / 2];
+                    for (int q = 0; q < P; ++q) sincCoefficients(fraction[q], cp[q]);
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float* base = d[ch]->data();
+                        float* y = out[ch];
+                        for (int q = 0; q < P; ++q)
+                        {
+                            const int nq = (length - 1 - q) / P + 1;
+                            fir8(cp[q], base + ((size_t) (index[q] - (sincTaps / 2 - 1)) & m), tmp, nq, dir);
+                            for (int j = 0; j < nq; ++j) y[q + P * j] = tmp[j];
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        float c[sincTaps]; float last = -1;
+        for (int i = 0; i < length; ++i)
+        {
+            if (!exactlyEqual(fraction[i], last)) sincCoefficients(fraction[i], c), last = fraction[i];
+            l[i] = sincSum(*d[0], m, index[i], c), r[i] = sincSum(*d[1], m, index[i], c);
+        }
+    }
+    void readBatch(const double* positions, int k, int kernel, float* l, float* r, int length,
                    bool frozen, float freezeStep) const
     {
         alignas(16) float a[2][batch], b[2][batch], c[2][batch], e[2][batch], fraction[batch];
@@ -305,13 +443,18 @@ struct Capture
             double futureHead = (double) head;
             for (int i = 0; i < length; ++i)
             {
-                read(positions[i], k, l[i], r[i], futureHead);
+                read(positions[i], k, kernel, l[i], r[i], futureHead);
                 if (frozen) futureGain = jmax(0.0f, futureGain - freezeStep);
                 if (!frozen || futureGain > 0) ++futureHead;
             }
             return;
         }
         float* out[] { l, r };
+        if (kernel >= 0)
+        {
+            readSinc(positions, k, l, r, length);
+            return;
+        }
         for (int i = 0; i < length; ++i)
         {
             const double t = (positions[i] + delay[k]) * scale[k];
@@ -344,7 +487,7 @@ struct Grain
     bool shaped = false;
     unsigned tag = 0;
     int shape = 0, fade = 0;   // fade: a stolen grain's linear release length (samples), 0 = not stolen
-    int level = 0;
+    int level = 0, kernel = -1; // the capture level and its sinc kernel (-1: unpitched, Hermite)
     bool shifted = false;      // pitch mode: two crossfaded taps keep the timeline while the pitch moves
     int bus = -1;              // binaural: the left of its two azimuth buses (gl, gr: their gains); -1 pans
     float a1 = 0, a2 = 0, a3 = 0, k = 0, sv[4] {}; // colour: a TPT band-pass (k = 0: none), L and R states
@@ -846,6 +989,11 @@ struct StarlingProcessor::Engine
         st = jlimit(-48.0, 48.0, st);
         const double r = std::exp2(st / 12);
         const int mip = r <= 1.19 ? 0 : jmin(levels - 1, (int) std::ceil(std::log2(r / 1.19)));
+        // Exact octave shifts (+-12, +-24, +-36, +-48 st) read through the 8-tap Kaiser sinc, keeping 0..18 kHz clean on
+        // octave-up and eliminating Hermite's imaging on octave-down. Pitch = 0 (bit-identical) and non-octaves keep Hermite.
+        const bool octave = (mip > 0 && exactlyEqual(r, std::exp2(mip)))
+                         || (r < 1.0 && (exactlyEqual(r, 0.5) || exactlyEqual(r, 0.25) || exactlyEqual(r, 0.125) || exactlyEqual(r, 0.0625)));
+        const int kernel = octave ? 0 : -1;
         const int readMargin = Capture::readMargin(mip);
         const bool reverse = (random() < 0.65f * macro(Chaos) || (v[Reverse] > 0 && random() < v[Reverse] / 100)) || v[Backwards] > 0.5f, shifted = v[PitchMode] < 0.5f;
         const double dir = reverse ? -1 : 1;
@@ -959,9 +1107,7 @@ struct StarlingProcessor::Engine
         g->span = (float) jmax(2.0, 2 * std::round(span / 2)), g->tap = 0, g->tapStep = (float) (1 - r);
         if (g->shifted) // the two taps jump by span/2: whole source periods keep them (and each jump) in phase
             if (const double h = match(read0, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), 0.5 * span, 0.01 * fs, 0.25 * span, 0.5 * span); !std::isnan(h)) g->span = (float) (2 * h);
-        // The lower mip of a crossfade still aliases for fractional pitch ratios. A single band-limited
-        // level rejects that fold and halves the read work; Hermite preserves smooth sub-sample motion.
-        g->level = mip;
+        g->level = mip, g->kernel = kernel;
         if (early > 0) // back-dated: it began `early` samples ago at the same distance behind the input
         {
             g->phase = early * g->inc, g->pos += early * g->step, g->tap = (float) (early * g->tapStep);
@@ -1119,10 +1265,10 @@ struct StarlingProcessor::Engine
                 }
                 g.phase += g.inc, g.pos += g.step, --g.left;
             }
-            capture.readBatch(positions, g.level, audio[0], audio[1], length, frozen, freezeStep);
+            capture.readBatch(positions, g.level, g.kernel, audio[0], audio[1], length, frozen, freezeStep);
             if (g.shifted)
             {
-                capture.readBatch(positions2, g.level, other[0], other[1], length, frozen, freezeStep);
+                capture.readBatch(positions2, g.level, g.kernel, other[0], other[1], length, frozen, freezeStep);
                 for (int c = 0; c < 2; ++c)
                     for (int j = 0; j < length; ++j) audio[c][j] = a[j] * audio[c][j] + (1 - a[j]) * other[c][j];
             }
@@ -1321,13 +1467,13 @@ struct StarlingProcessor::Engine
                         const float wr = g.shaped ? g.wRef * fade : w;
                         g.phase += g.inc, --g.left;
                         float l, r;
-                        if (!g.shifted) capture.read(g.pos, g.level, l, r, capture.head), g.pos += g.step;
+                        if (!g.shifted) capture.read(g.pos, g.level, g.kernel, l, r, capture.head), g.pos += g.step;
                         else
                         {
                             float l2, r2;
                             const float second = g.tap + 0.5f * g.span >= g.span ? g.tap - 0.5f * g.span : g.tap + 0.5f * g.span;
                             const float a = lookup(taps, g.tap / g.span), b = 1 - a;
-                            capture.read(g.pos - g.step * g.tap, g.level, l, r, capture.head), capture.read(g.pos - g.step * second, g.level, l2, r2, capture.head);
+                            capture.read(g.pos - g.step * g.tap, g.level, g.kernel, l, r, capture.head), capture.read(g.pos - g.step * second, g.level, g.kernel, l2, r2, capture.head);
                             l = a * l + b * l2, r = a * r + b * r2;
                             g.pos += g.step, g.tap += g.tapStep;
                             if (g.tap < 0 || g.tap >= g.span) g.tap -= g.span * std::floor(g.tap / g.span);
