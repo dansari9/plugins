@@ -1,16 +1,17 @@
-// snap's one-screen editor (approved v3 layout, 1440 x 784 logical, scaled 75-200 %). Coordinates are the mockup's:
-// top bar, six module columns in chain order on one shared band grid (Layout.h), the amount row and the master strip,
-// one group under each column; the preset browser overlays the columns only. Controls draw
-// themselves; each zone paints its own labels and readouts. A 30 Hz timer feeds the visualizers and meters and
-// repaints the static layer only when something it shows has changed.
+// snap's family editor (140 x 44 cells at 8 x 16 = 1120 x 704 design px, scaled 75-200 % fixed aspect):
+// bare row-1 header (Inter Medium lowercase "snap", fixed-width < preset > with grouped PresetMenu, "more", daveydidit;
+// no divider line under the header, no level meter or dB readout), calm full-stage Drum Resonance Field visualizer
+// (rows 3..30), and one symmetric row of 7 big family halftone dials (Magnitude + six modules in chain order, each with
+// on/off and 1-click detail trigger). Module detail controls, master strip, chain drag-reorder, locks, snapshots and
+// session utilities open cleanly inside the stage in one click with zero sliders anywhere.
 #include "../PluginProcessor.h"
 #include "../dsp/modules/DriveConstants.h"
+#include "../dsp/modules/Press.h"
 #include "../dsp/modules/ShiftConstants.h"
-#include "Braille.h"
+#include "GridSheet.h"
 #include "Layout.h"
 #include "PresetBrowser.h"
 #include "PresetMenu.h"
-#include "Riso.h"
 #include "Visualizers.h"
 #include "Widgets.h"
 
@@ -22,79 +23,81 @@ namespace
 {
 using namespace colours;
 using namespace layout;
+
 constexpr int W = layout::width, H = layout::height;
-constexpr float CW = colW, YK = bandKnobs, YD = bandDetail, Yc = masterYc;
-const String defaultTip = u("magnitude scales all six modules and master at once \xc2\xb7 alt-click any dial to reset, double-click to type");
+constexpr int COLS = layout::cols, ROWS = layout::rows;
+constexpr int CW = layout::cellW, CH = layout::cellH;
+
+Rectangle<int> cells(int x, int y, int w, int h) { return { x * CW, y * CH, w * CW, h * CH }; }
 String aboutText() { return u("snap " JucePlugin_VersionString " \xc2\xb7 drum multi-fx \xc2\xb7 daveydidit"); }
-// The lower bands' target value: which part of each hit the module works on.
 String targetText(float v) { return std::abs(v) < 0.005f ? String("both") : (v < 0 ? "trans " : "sust ") + String(roundToInt(std::abs(v) * 100)) + "%"; }
 
-// A component that paints through a lambda: the fixed zones and the amount cells.
-struct Canvas : Component
+const StringArray pressNames { "punch", "glue", "slam", "warm", "smooth", "multi" };
+const StringArray driveNames { "desk", "cassette", "tape", "tube", "bits", "ring" };
+const StringArray pushNames { "1x", "2x", "4x" };
+const StringArray lcNames { "gentle", "steep" };
+const StringArray hcNames { "soft", "steep" };
+const StringArray shapeNames { "tilt", "bump", "mid", "focus" };
+
+enum class View { none = -1, subHiss = 0, shift = 1, space = 2, press = 3, drive = 4, push = 5, master = 6 };
+
+struct DetailDial
 {
-    std::function<void(Graphics&)> draw;
-    void paint(Graphics& g) override
-    {
-        const Lattice lattice(*this);
-        if (draw)
-            draw(g);
-    }
+    Control* control = nullptr;
+    const char* id = nullptr;
+    String label;
+    int xc = 0, row = 0;
+    bool centred = false;
+    Colour ink {};
+    std::function<String()> customValue;
 };
 
-// The module column's static parts and every widget in it, in column-local coordinates.
-struct Column : Component
+struct DetailStepper
 {
-    Module module;
-    std::unique_ptr<Visualizer> viz;
-    OwnedArray<Component> parts;
-    struct Caption
-    {
-        String s;
-        float x, y, w;
-        bool operator==(const Caption&) const = default;
-    };
-    std::vector<Caption> captions;       // static 11 px labels; w > 0: right-aligned in [x, x + w]
-    std::function<void(Graphics&)> body; // live labels and readouts
-    void caption(const String& s, float x, float y, float w = 0) // sub and hiss share theirs
-    {
-        if (const Caption c { s, x, y, w }; std::find(captions.begin(), captions.end(), c) == captions.end())
-            captions.push_back(c);
-    }
-    bool dim = false;
-    float headerX() const { return module == Module::subHiss || module == Module::push ? 0.0f : 14.0f; }
-    void paint(Graphics& g) override
-    {
-        const Lattice lattice(*this);
-        const float hx = headerX();
-        const auto name = String(modules[(size_t) module].name.data());
-        if (hx > 0)
-            handle(g, 0, 10, dimmed(muted, dim));
-        moduleGlyph(g, module, hx, 7, dimmed(accent, dim));
-        text(g, name, hx + 16, 7, dimmed(primary, dim), 13, true);
-        const float rx = std::ceil(hx + 16 + textWidth(name, 13) + 10);
-        hline(g, rx, 16, CW - rx);
-        for (auto& c : captions)
-            text(g, c.s, c.x, c.y, dimmed(muted, dim), 11, false, c.w, c.w > 0 ? Justification::right : Justification::left);
-        if (body)
-            body(g);
-    }
+    const char* id = nullptr;
+    String label; // optional prefix label left of < ... >
+    int labelCol = -1;
+    int x = 0, y = 0, w = 24;
+    Key *prev = nullptr, *next = nullptr;
+    const StringArray* names = nullptr; // nullptr -> use spec choice text
 };
 
-// Drags a middle column sideways to reorder the chain.
-struct Grip : Component
+struct DetailToggle
 {
-    std::function<void(float)> drag; // the horizontal offset from the press
-    std::function<void()> drop;
-    Grip() { setMouseCursor(MouseCursor::DraggingHandCursor), setTitle("drag to reorder"); }
-    void mouseDrag(const MouseEvent& e) override
+    const char* id = nullptr;
+    String label;
+    int x = 0, y = 0;
+    Key* key = nullptr;
+    Colour onInk {};
+};
+
+// Draggable chain chip inside the Master / More drawer for reordering the 4 middle modules.
+struct ChainChip : Component
+{
+    Module module = Module::shift;
+    std::function<void(float)> onDrag;
+    std::function<void()> onDrop;
+    std::function<void(int)> onNudge;
+    std::function<void()> onActivity;
+
+    explicit ChainChip(Module m) : module(m)
     {
-        if (drag)
-            drag((float) e.getDistanceFromDragStartX());
+        setTitle("reorder " + String(modules[(size_t) m].name.data()));
+        setComponentID("chain:" + String((int) m));
+        setWantsKeyboardFocus(true);
+        setMouseCursor(MouseCursor::DraggingHandCursor);
     }
-    void mouseUp(const MouseEvent&) override
+    void mouseEnter(const MouseEvent&) override { if (onActivity) onActivity(); }
+    void mouseExit(const MouseEvent&) override { if (onActivity) onActivity(); }
+    void focusGained(FocusChangeType) override { if (onActivity) onActivity(); }
+    void focusLost(FocusChangeType) override { if (onActivity) onActivity(); }
+    void mouseDrag(const MouseEvent& e) override { if (onDrag) onDrag((float) e.getDistanceFromDragStartX()); }
+    void mouseUp(const MouseEvent&) override { if (onDrop) onDrop(); }
+    bool keyPressed(const KeyPress& k) override
     {
-        if (drop)
-            drop();
+        if (k.getKeyCode() == KeyPress::leftKey && onNudge) return onNudge(-1), true;
+        if (k.getKeyCode() == KeyPress::rightKey && onNudge) return onNudge(1), true;
+        return false;
     }
 };
 
@@ -102,217 +105,252 @@ struct Editor : AudioProcessorEditor, Timer
 {
     SnapProcessor& proc;
     PresetStore store;
-    Canvas layer;
-    std::array<Column, 6> columns;
-    std::array<Canvas, 6> cells; // the amount row
-    std::array<Control*, 6> amounts {};
-    OwnedArray<Component> parts;    // layer-level widgets
+    GridSheet sheet { COLS, ROWS, { 0, 0, W, H } };
+    Component layer; // 1120 x 704 logical coordinates, holds transparent hit widgets & overlays
+    UnifiedVisualizer unifiedViz;
+    std::array<std::unique_ptr<Visualizer>, 6> moduleVizs;
     PresetBrowser browser;
     PresetMenu presetMenu;
-    StringArray listed; // the presets in it, by key
-    std::vector<float> drawnParams;
-    String tip = defaultTip, drawnState;
-    int tab = 0, snapshot = 0, dragging = -1;
+    StringArray listed;
+
+    OwnedArray<Component> owned;
+    std::vector<Component*> viewParts[8]; // 0..5 module details, 6 master, 7 sub/hiss tab-0 / tab-1 handled via subTabParts
+    std::array<std::vector<Component*>, 2> subTabParts;
+    std::vector<DetailDial> detailDials[7];       // 0..5 module details, 6 master
+    std::array<std::vector<DetailDial>, 2> subTabDials;
+    std::vector<DetailStepper> detailSteppers[7]; // 0..5 module details, 6 master
+    std::vector<DetailToggle> detailToggles[7];   // 0..5 module details, 6 master
+
+    // Header widgets
+    Key *titleKey = nullptr, *prevKey = nullptr, *nameKey = nullptr, *nextKey = nullptr, *moreKey = nullptr;
+
+    // Shared detail top bar widgets
+    std::array<Key*, 7> tabKeys {}; // 6 modules + master
+    Key *detailLockKey = nullptr, *detailCloseKey = nullptr;
+    std::array<Key*, 2> subLayerKeys {}; // sub / hiss tabs inside sub/hiss detail
+
+    // Bottom main deck widgets (always visible & live)
+    Control* magControl = nullptr;
+    std::array<Control*, 6> amtControls {};
+    std::array<Key*, 6> powerKeys {};
+    std::array<Key*, 6> nameKeys {};
+
+    // Master drawer session & reorder widgets
+    std::array<ChainChip*, 4> chainChips {};
+    std::array<Key*, 7> masterLockKeys {};
+    std::array<Key*, 2> snapKeys {};
+    Key *randomKey = nullptr, *matchKey = nullptr, *saveKey = nullptr, *undoKey = nullptr, *redoKey = nullptr, *browseKey = nullptr;
+    Key *lowLatKey = nullptr, *osKey = nullptr, *bypassKey = nullptr;
+    Key *scalePrevKey = nullptr, *scaleNextKey = nullptr;
+
+    View openView = View::none;
+    int subTab = 0;       // 0 = sub, 1 = hiss
+    int snapshot = 0;
+    int draggingChip = -1;
+    std::array<int, 6> shownOrder { 0, 1, 2, 3, 4, 5 }; // module -> slot (0..5)
     unsigned lastBlocks = ~0u;
-    float lufsIn = -100, lufsOut = -100, meterIn = 0, meterOut = 0;
-    Component::SafePointer<Component> hovered;
+    bool sheetDirty = true;
+    std::vector<float> drawnParams;
+    String drawnState;
     std::unique_ptr<AlertWindow> saveDialog;
 
+    static constexpr int browseId = 1 << 20;
+    static constexpr int scaleSteps[5] { 75, 100, 125, 150, 200 };
+
     explicit Editor(SnapProcessor& p)
-        : AudioProcessorEditor(p), proc(p), browser(p, store, [this](const Preset& preset) { load(preset); })
+        : AudioProcessorEditor(p),
+          proc(p),
+          unifiedViz(p),
+          browser(p, store, [this](const Preset& preset) { load(preset); })
     {
-        setOpaque(true), setFocusContainerType(FocusContainerType::keyboardFocusContainer), setTitle("snap");
-        addAndMakeVisible(layer), layer.setBounds(0, 0, W, H), layer.setInterceptsMouseClicks(false, true);
-        buildTopBar();
+        setOpaque(true);
+        setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+        setTitle("snap");
+
+        addAndMakeVisible(layer);
+        layer.setBounds(0, 0, W, H);
+        layer.setInterceptsMouseClicks(false, true);
+
         for (int m = 0; m < 6; ++m)
-            buildColumn((Module) m), buildAmount((Module) m);
-        buildMaster();
-        layer.draw = [this](Graphics& g) { paintLayer(g); };
-        layer.addChildComponent(browser), browser.setBounds(24, 58, 1392, (int) columnH + 2);
+        {
+            moduleVizs[(size_t) m] = std::make_unique<Visualizer>(proc, (Module) m);
+            moduleVizs[(size_t) m]->setTitle("viz:" + String(modules[(size_t) m].name.data()));
+            moduleVizs[(size_t) m]->setBounds(0, 0, 217, 104);
+            layer.addChildComponent(*moduleVizs[(size_t) m]); // off-screen child for focused rendering & test inspection
+        }
+
+        shownOrder = slotsFromProc();
+        buildHeader();
+        buildDeck();
+        buildDetailChrome();
+        buildSubHissDetail();
+        buildShiftDetail();
+        buildSpaceDetail();
+        buildPressDetail();
+        buildDriveDetail();
+        buildPushDetail();
+        buildMasterDetail();
+
+        // PresetBrowser scales neatly into the stage area when opened via "browse"
+        layer.addChildComponent(browser);
+        browser.setBounds(0, 0, 1392, 442);
+        browser.setTransform(AffineTransform::scale((float) (stageCols * CW) / 1392.0f, (float) (stageRows * CH) / 442.0f)
+                                 .translated((float) (stageCol * CW), (float) (stageTopRow * CH)));
+        browser.onClose = [this] { browser.setVisible(false), markDirty(); };
+
+        // Family PresetMenu overlay
         layer.addChildComponent(presetMenu);
+        presetMenu.cw = (float) CW;
+        presetMenu.ch = (float) CH;
+        presetMenu.drop = 0.5f;
         presetMenu.font = [](float size, bool bold) { return mono(size, bold); };
         presetMenu.onChoose = [this](int id) {
             if (id == browseId)
                 toggleBrowser();
             else if (const auto* preset = store.find(listed[id]))
                 load(*preset);
-            repaintAll();
+            markDirty();
         };
-        browser.onClose = [this] { browser.setVisible(false), repaintAll(); };
-        place();
+
+        placeDeck();
+        placeChainChips();
+        syncViewVisibility();
+        refreshSheet();
+
         const double scale = jlimit(0.75, 2.0, (double) proc.apvts.state.getProperty("ui_scale", 1.0));
-        setResizable(true, true), setResizeLimits(W * 3 / 4, H * 3 / 4, W * 2, H * 2);
-        getConstrainer()->setFixedAspectRatio((double) W / H);
+        setResizable(true, true);
+        setResizeLimits(W * 3 / 4, H * 3 / 4, W * 2, H * 2);
+        getConstrainer()->setFixedAspectRatio((double) W / (double) H);
         setSize(roundToInt(W * scale), roundToInt(H * scale));
         startTimerHz(30);
     }
+
     ~Editor() override { stopTimer(); }
 
-    // ---- helpers ------------------------------------------------------------------------------------------------
-    float raw(const char* id) const { return proc.apvts.getRawParameterValue(id)->load(); }
+    // ---- helpers -------------------------------------------------------------------------------------------
+    float raw(const char* id) const { return proc.apvts.getRawParameterValue(id)->load(std::memory_order_relaxed); }
     bool on(const char* id) const { return raw(id) > 0.5f; }
     String show(const char* id) const { return format(spec(id), raw(id)); }
+    float defaultOf(const char* id) const { return spec(id).def; }
+    static bool resetting(const ModifierKeys& m) { return m.isAltDown() || m.isCommandDown(); }
+    void markDirty() { sheetDirty = true; }
+
     void setParam(const char* id, float hostValue)
     {
         auto* q = proc.apvts.getParameter(id);
         proc.beginUndoStep();
         q->beginChangeGesture(), q->setValueNotifyingHost(q->convertTo0to1(hostValue)), q->endChangeGesture();
+        markDirty();
     }
-    float defaultOf(const char* id) const { return spec(id).def; }
-    template <typename T> T& add(Component& parent, T* c)
-    {
-        parent.addAndMakeVisible(c);
-        if (&parent == &layer)
-            parts.add(c);
-        else if (auto* column = dynamic_cast<Column*>(&parent))
-            column->parts.add(c);
-        else
-            parts.add(c);
-        return *c;
-    }
-    Control& control(Component& parent, Control::Kind kind, const char* id, Rectangle<float> r, bool centredValue = false, const char* second = nullptr)
-    {
-        auto& c = add(parent, new Control(proc, kind, id, second));
-        c.centred = centredValue, c.setBounds(r.toNearestInt());
-        return c;
-    }
-    Control& dial(Component& parent, const char* id, const char* label, float x, float y, bool centredValue = false)
-    {
-        auto& c = control(parent, Control::Kind::dial, id, { x, y, 64, 76 }, centredValue);
-        c.label = label;
-        return c;
-    }
-    Key& key(Component& parent, const String& title, Rectangle<float> r, std::function<void(Graphics&, Key&)> draw,
-             std::function<void(const ModifierKeys&)> click, Key::Role role = Key::Role::button)
-    {
-        auto& k = add(parent, new Key(title, role));
-        k.draw = std::move(draw), k.onClick = std::move(click), k.setBounds(r.toNearestInt());
-        return k;
-    }
-    static bool resetting(const ModifierKeys& m) { return m.isAltDown() || m.isCommandDown(); }
-    bool dimOf(const Component& c) const
-    {
-        for (auto& column : columns)
-            if (column.isParentOf(&c))
-                return column.dim;
-        return false;
-    }
-    Key& toggleKey(Component& parent, const char* id, const char* label, float x, float y)
-    {
-        auto& k = key(parent, String(label), { x, y, 16 + textWidth(label), 16 },
-                      [this, id, label](Graphics& g, Key& self) {
-                          toggle(g, 0, 0, on(id), label, dimOf(self));
-                          if (self.isMouseOver() && !on(id))
-                              box(g, { 0, 4, 8, 8 }, primary);
-                      },
-                      [this, id](const ModifierKeys& m) { setParam(id, resetting(m) ? defaultOf(id) : on(id) ? 0.0f : 1.0f); }, Key::Role::toggle);
-        k.on = [this, id] { return on(id); };
-        k.hint = String(label) + u(" \xc2\xb7 click \xc2\xb7 alt-click resets");
-        return k;
-    }
-    // A segmented cell: the whole cell is the hit target; the chosen one is filled, outlined lighter and bold.
-    Key& cell(Component& parent, const String& title, const String& label, Rectangle<float> r, std::function<bool()> chosen,
-              std::function<void(const ModifierKeys&)> click, Colour activeText = accent)
-    {
-        auto& k = key(parent, title, r,
-                      [this, label, chosen, activeText](Graphics& g, Key& self) {
-                          const bool on = chosen(), d = dimOf(self);
-                          const auto b = self.getLocalBounds().toFloat();
-                          if (on)
-                              g.setColour(tag), g.fillRect(b);
-                          box(g, b, dimmed(on ? colours::dim : rule, d));
-                          centred(g, label, 0, 3, b.getWidth(), dimmed(on ? activeText : self.isMouseOver() ? primary : muted, d), 11, on);
-                      },
-                      std::move(click), Key::Role::radio);
-        k.on = std::move(chosen);
-        return k;
-    }
+
     void stepChoice(const char* id, int d, bool wrap)
     {
         const auto& s = spec(id);
-        const int n = roundToInt(s.hi - s.lo) + 1, now = roundToInt(raw(id) - s.lo), next = wrap ? ((now + d) % n + n) % n : jlimit(0, n - 1, now + d);
+        const int n = roundToInt(s.hi - s.lo) + 1;
+        const int now = roundToInt(raw(id) - s.lo);
+        const int next = wrap ? ((now + d) % n + n) % n : jlimit(0, n - 1, now + d);
         if (next != now)
             setParam(id, s.lo + (float) next);
     }
-    // The `< name >` box (across a column unless given x and w; the name is the caller's to paint); the arrows click, wheel
-    // and key-step round.
-    void selector(Component& c, const char* id, const String& what, float y, float x = 0, float w = CW)
+
+    bool hot(const Component* c) const
     {
-        for (int d : { -1, 1 })
-            key(c, (d < 0 ? "previous " : "next ") + what, { d < 0 ? x : x + w - 20, y, 20, cellH },
-                [this, d](Graphics& g, Key& k) { text(g, d < 0 ? "<" : ">", d < 0 ? 8.0f : 4.0f, 3, dimmed(k.isMouseOver() ? primary : muted, dimOf(k))); },
-                [this, id, d](const ModifierKeys&) { stepChoice(id, d, true); })
-                .onStep = [this, id](int s) { stepChoice(id, s, true); };
-    }
-    static void selectorBox(Graphics& g, const String& name, float y, bool d, float x = 0, float w = CW)
-    {
-        box(g, { x, y, w, cellH }, dimmed(rule, d));
-        centred(g, name, x, y + 3, w, dimmed(primary, d), 12, true);
-    }
-    // A choice's `< name >` box, with the editor's own names for its values.
-    void cyclerBox(Graphics& g, const char* id, const StringArray& names, float y, bool d, float x = 0, float w = CW) const
-    {
-        selectorBox(g, names[jlimit(0, names.size() - 1, roundToInt(raw(id)))], y, d, x, w);
-    }
-    // A centred fader line: its end words at the column's edges, the fader between them with equal margins (Layout.h).
-    Control& line(Column& c, const char* id, float y, const String& endL, const String& endR, bool centredValue, int chars = 0)
-    {
-        if (endL.isNotEmpty())
-            c.caption(endL, 0, y), c.caption(endR, 0, y, CW);
-        const float m = lineMargin(jmax(chars, endL.length()), endR.length());
-        return control(c, Control::Kind::fader, id, { m, y + 2, CW - 2 * m, 12 }, centredValue);
-    }
-    // A lower band: the name and its value on one row (painted by the column), the bar the column's width under it; the
-    // two rows are one 32 px grab.
-    Control& band(Column& c, Control::Kind kind, const char* id, float y, const char* second = nullptr, bool centredValue = false)
-    {
-        auto& k = control(c, kind, id, { 0, y, CW, 32 }, centredValue, second);
-        k.heavy = true;
-        return k;
-    }
-    static void bandText(Graphics& g, const String& name, const String& value, float y, bool d)
-    {
-        text(g, name, 0, y, dimmed(muted, d), 11), right(g, value, 0, y, CW, dimmed(primary, d), 12, true);
-    }
-    void targetLine(Column& c, const char* id)
-    {
-        band(c, Control::Kind::fader, id, bandLow, nullptr, true).hint = u("target \xc2\xb7 left: transients only, right: sustain only");
-    }
-    void focusLine(Column& c, const char* lo, const char* hi)
-    {
-        band(c, Control::Kind::range, lo, bandLow2, hi).hint = u("focus \xc2\xb7 the band the module works on; drag either end");
-    }
-    void targetFocusText(Graphics& g, const char* prefix, bool d) const
-    {
-        const String p(prefix);
-        bandText(g, "target", targetText(raw((p + "_target").toRawUTF8())), bandLow, d);
-        bandText(g, "focus", focusText((p + "_focus_lo").toRawUTF8(), (p + "_focus_hi").toRawUTF8()), bandLow2, d);
-    }
-    // Toggles in the third slot of the detail band, one 16 px row each (the site's lattice rows), centred on YD + 28.
-    void slotToggles(Column& c, std::initializer_list<std::pair<const char*, const char*>> toggles)
-    {
-        float y = YD + 28 - 8 * (float) (toggles.size() - 1);
-        for (auto [id, label] : toggles)
-            toggleKey(c, id, label, slotX[2] + 4, y), y += 16;
-    }
-    // A meter slot: a dial slot's label and value; the caller draws the meter at (x + 29, y + 18).
-    static void meterSlot(Graphics& g, float x, float y, const String& label, const String& value, bool d)
-    {
-        centred(g, label, x, y, 64, dimmed(muted, d), 11), centred(g, value, x, y + 58, 64, dimmed(primary, d), 12, true);
-    }
-    String focusText(const char* lo, const char* hi) const
-    {
-        return raw(lo) <= 20.5f && raw(hi) >= 19999 ? String("full range") : show(lo) + " - " + show(hi);
+        if (c == nullptr || !c->isVisible())
+            return false;
+        if (auto* ctrl = dynamic_cast<const Control*>(c))
+            return ctrl->isMouseOver() || ctrl->isDragging() || ctrl->hasKeyboardFocus(true);
+        return c->isMouseOver() || c->hasKeyboardFocus(true);
     }
 
-    // ---- presets ----------------------------------------------------------------------------------------------
+    template <typename T>
+    T& addWidget(T* c, int viewIdx = -1, int subLayer = -1)
+    {
+        owned.add(c);
+        layer.addAndMakeVisible(c);
+        if (viewIdx >= 0 && viewIdx < 7)
+            viewParts[viewIdx].push_back(c);
+        if (subLayer == 0 || subLayer == 1)
+            subTabParts[(size_t) subLayer].push_back(c);
+        return *c;
+    }
+
+    Key& addKey(const String& title, Rectangle<int> r, std::function<void(const ModifierKeys&)> click, Key::Role role = Key::Role::button,
+                int viewIdx = -1, int subLayer = -1)
+    {
+        auto& k = addWidget(new Key(title, role), viewIdx, subLayer);
+        k.setBounds(r);
+        k.onClick = [this, fn = std::move(click)](const ModifierKeys& m) {
+            fn(m);
+            markDirty();
+            refreshSheet();
+        };
+        k.onActivity = [this] { markDirty(), refreshSheet(); };
+        return k;
+    }
+
+    Control& addDialControl(const char* id, Rectangle<int> r, bool centredValue, Colour ink, Control::Kind kind = Control::Kind::dial,
+                            const char* secondId = nullptr, int viewIdx = -1, int subLayer = -1)
+    {
+        auto& c = addWidget(new Control(proc, kind, id, secondId), viewIdx, subLayer);
+        c.transparentPaint = true;
+        c.centred = centredValue;
+        c.arcInk = ink;
+        c.setBounds(r);
+        c.onActivity = [this] { markDirty(), refreshSheet(); };
+        return c;
+    }
+
+    void addDetailDial(int viewIdx, const char* id, const char* label, int xc, int row, bool centredValue, Colour ink,
+                       int subLayer = -1, std::function<String()> customVal = nullptr)
+    {
+        auto& ctrl = addDialControl(id, cells(xc - 6, row, 12, 6), centredValue, ink, Control::Kind::dial, nullptr, viewIdx, subLayer);
+        ctrl.label = label;
+        DetailDial d { &ctrl, id, label, xc, row, centredValue, ink, std::move(customVal) };
+        if (subLayer == 0 || subLayer == 1)
+            subTabDials[(size_t) subLayer].push_back(std::move(d));
+        else
+            detailDials[viewIdx].push_back(std::move(d));
+    }
+
+    void addDetailStepper(int viewIdx, const char* id, const String& what, int x, int y, int w, const StringArray* names = nullptr,
+                          const String& prefixLabel = {}, int labelCol = -1, int subLayer = -1)
+    {
+        auto& prev = addKey("previous " + what, cells(x, y, 3, 1), [this, id](const ModifierKeys&) { stepChoice(id, -1, true); },
+                            Key::Role::button, viewIdx, subLayer);
+        auto& next = addKey("next " + what, cells(x + w - 3, y, 3, 1), [this, id](const ModifierKeys&) { stepChoice(id, 1, true); },
+                            Key::Role::button, viewIdx, subLayer);
+        prev.setComponentID(String(id) + ":-1");
+        next.setComponentID(String(id) + ":+1");
+        prev.onStep = [this, id](int s) { stepChoice(id, s, true), refreshSheet(); };
+        next.onStep = [this, id](int s) { stepChoice(id, s, true), refreshSheet(); };
+        detailSteppers[viewIdx].push_back({ id, prefixLabel, labelCol, x, y, w, &prev, &next, names });
+    }
+
+    void addDetailToggle(int viewIdx, const char* id, const char* label, int x, int y, Colour ink, int subLayer = -1)
+    {
+        const int w = 2 + (int) std::strlen(label) + 1;
+        auto& k = addKey(String(label), cells(x, y, w, 1),
+                         [this, id](const ModifierKeys& m) { setParam(id, resetting(m) ? defaultOf(id) : on(id) ? 0.0f : 1.0f); },
+                         Key::Role::toggle, viewIdx, subLayer);
+        k.setComponentID(id);
+        k.on = [this, id] { return on(id); };
+        detailToggles[viewIdx].push_back({ id, label, x, y, &k, ink });
+    }
+
+    // ---- presets -------------------------------------------------------------------------------------------
     String currentKey() const { return proc.apvts.state.getProperty("preset").toString(); }
-    void load(const Preset& preset) // the name joins the load's undo step, so undo / redo keep it in step with the sound
+    String presetName() const
+    {
+        const auto* p = store.find(currentKey());
+        return p != nullptr ? p->name : String("init");
+    }
+    void load(const Preset& preset)
     {
         if (PresetStore::load(proc, preset))
             proc.apvts.state.setProperty("preset", preset.key(), &proc.undoManager);
+        markDirty();
     }
-    void step(int direction)
+    void stepPreset(int direction)
     {
         const auto& all = store.presets();
         if (all.empty())
@@ -330,18 +368,18 @@ struct Editor : AudioProcessorEditor, Timer
     }
     void savePreset()
     {
-        // The dialog belongs to the editor: closing the editor closes it, and its callback checks the editor still exists.
         saveDialog = std::make_unique<AlertWindow>("save preset", "name", MessageBoxIconType::NoIcon, this);
         const auto* current = store.find(currentKey());
         saveDialog->addTextEditor("name", current != nullptr && !current->factory ? current->name : String());
-        saveDialog->addButton("save", 1, KeyPress(KeyPress::returnKey)), saveDialog->addButton("cancel", 0, KeyPress(KeyPress::escapeKey));
+        saveDialog->addButton("save", 1, KeyPress(KeyPress::returnKey));
+        saveDialog->addButton("cancel", 0, KeyPress(KeyPress::escapeKey));
         saveDialog->enterModalState(true, ModalCallbackFunction::create([self = SafePointer<Editor>(this), tags = current ? current->tags : StringArray()](int r) {
                                         if (!self || !self->saveDialog)
                                             return;
                                         const auto name = self->saveDialog->getTextEditorContents("name").trim().removeCharacters("/\\:*?\"<>|");
                                         if (r == 1 && name.isNotEmpty())
                                             if (const auto* saved = self->store.save(self->proc, name, tags))
-                                                self->proc.apvts.state.setProperty("preset", saved->key(), nullptr), self->say("saved " + name);
+                                                self->proc.apvts.state.setProperty("preset", saved->key(), nullptr), self->markDirty();
                                         MessageManager::callAsync([self] {
                                             if (self)
                                                 self->saveDialog.reset();
@@ -349,104 +387,8 @@ struct Editor : AudioProcessorEditor, Timer
                                     }),
                                     false);
     }
-    void say(const String& s) { setHelpText(s); } // for screen readers: the window has no help line
-
-    // ---- top bar --------------------------------------------------------------------------------------------------
-    // As silt's: snap < preset > A B randomize, then save / undo / redo; magnitude, the menu and the maker at the
-    // right. Every text's centre is on y 24, as far over the rule at y 48 as the window's top is above it.
-    Key *nameKey = nullptr, *prevKey = nullptr, *nextKey = nullptr, *randomKey = nullptr, *saveKey = nullptr, *undoKey = nullptr, *redoKey = nullptr;
-    std::array<Key*, 2> snapKeys {}; // the state keeps four slots; sessions from before 0.5.3 keep what C and D held
-    String presetName() const
-    {
-        const auto* p = store.find(currentKey());
-        return p != nullptr ? p->name : String("init");
-    }
     void about() { AlertWindow::showMessageBoxAsync(MessageBoxIconType::NoIcon, "snap", aboutText(), {}, this); }
-    void buildTopBar()
-    {
-        key(layer, "about snap", { 24, 12, 48, 24 }, [](Graphics& g, Key&) { text(g, "snap", 0, 2, primary, 15, true); },
-            [this](const ModifierKeys&) { about(); })
-            .hint = "about snap";
-        prevKey = &key(layer, "previous preset", { 88, 14, 16, 20 }, [](Graphics& g, Key& k) { text(g, "<", 4, 2, k.isMouseOver() ? primary : muted); },
-                       [this](const ModifierKeys&) { step(-1); });
-        nameKey = &key(layer, "presets", { 104, 12, 80, 24 },
-                       [this](Graphics& g, Key& k) {
-                           if (browser.isVisible())
-                               g.setColour(tag), g.fillRect(k.getLocalBounds().toFloat().withTrimmedLeft(-20).withTrimmedRight(-20));
-                           auto name = presetName();
-                           if (const int fits = (int) ((float) k.getWidth() / textWidth("x")); name.length() > fits)
-                               name = name.substring(0, fits - 2) + "..";
-                           centred(g, name, 0, 4, (float) k.getWidth(), primary, 12, true);
-                       },
-                       [this](const ModifierKeys&) { browser.isVisible() ? toggleBrowser() : showPresets(); });
-        nextKey = &key(layer, "next preset", { 184, 14, 16, 20 }, [](Graphics& g, Key& k) { text(g, ">", 4, 2, k.isMouseOver() ? primary : muted); },
-                       [this](const ModifierKeys&) { step(1); });
-        // Snapshots, as silt's A / B: the current one inverted; a click recalls (stores when empty), a right-click stores.
-        for (int i = 0; i < (int) snapKeys.size(); ++i)
-        {
-            const String label = String::charToString((juce_wchar) ('A' + i));
-            snapKeys[(size_t) i] = &key(layer, "snapshot " + label, { 0, 14, 14, 20 },
-                                        [this, i, label](Graphics& g, Key& k) {
-                                            const bool current = i == snapshot;
-                                            if (current)
-                                                riso::use(g, primary), g.fillRect(Rectangle<float>(1, 1, 12, 18));
-                                            const auto c = current ? bg : k.isMouseOver() ? primary : !proc.hasSnapshot(i) ? colours::dim : muted;
-                                            centred(g, label, 0, 2, 14, c, 12, current);
-                                        },
-                                        [this, i](const ModifierKeys& m) {
-                                            if (m.isPopupMenu() || !proc.hasSnapshot(i))
-                                                proc.storeSnapshot(i), say("stored snapshot " + String::charToString((juce_wchar) ('A' + i)));
-                                            else
-                                                proc.recallSnapshot(i);
-                                            snapshot = i;
-                                            repaintAll();
-                                        },
-                                        Key::Role::radio);
-            snapKeys[(size_t) i]->on = [this, i] { return snapshot == i; };
-            snapKeys[(size_t) i]->hint = u("snapshot \xc2\xb7 click recalls (stores when empty), right-click stores");
-        }
-        randomKey = &key(layer, "random preset", { 0, 14, textWidth("randomize") + 8, 20 },
-                         [](Graphics& g, Key& k) { text(g, "randomize", 4, 2, k.isMouseOver() ? primary : muted); },
-                         [this](const ModifierKeys&) { randomPreset(); });
-        saveKey = &key(layer, "save preset", { 0, 14, 40, 20 }, [](Graphics& g, Key& k) { text(g, "save", 4, 2, k.isMouseOver() ? primary : muted); },
-                       [this](const ModifierKeys&) { savePreset(); });
-        undoKey = &key(layer, "undo", { 0, 14, 40, 20 }, [this](Graphics& g, Key& k) { text(g, "undo", 4, 2, proc.undoManager.canUndo() && k.isMouseOver() ? primary : muted); },
-                       [this](const ModifierKeys&) { proc.undo(); });
-        redoKey = &key(layer, "redo", { 0, 14, 40, 20 }, [this](Graphics& g, Key& k) { text(g, "redo", 4, 2, proc.undoManager.canRedo() && k.isMouseOver() ? primary : muted); },
-                       [this](const ModifierKeys&) { proc.redo(); });
-        nameKey->hint = "list the presets", prevKey->hint = "previous preset", nextKey->hint = "next preset";
-        randomKey->hint = "load a random preset", saveKey->hint = "save the current sound as a user preset";
-        undoKey->hint = "undo the last change", redoKey->hint = "redo";
-        control(layer, Control::Kind::fader, "magnitude", { 945, 18, 300, 12 }).hint = defaultTip;
-        key(layer, "menu", { 1296, 14, 22, 20 }, [](Graphics& g, Key& k) { menuIcon(g, 4, 5, k.isMouseOver() ? primary : muted); },
-            [this](const ModifierKeys&) { showMenu(); })
-            .hint = "low latency mode, oversampling, scale, about";
-        layoutTopBar();
-    }
-    // The name box is as wide as the longest factory preset name (the name centred in it), so < and > never move; a longer
-    // user preset name is cut to fit. The snapshots follow 32 px after >, 16 px apart, then randomize, save, undo, redo.
-    float nameWidth() const
-    {
-        int longest = 4; // "init"
-        for (const auto& p : store.presets())
-            if (p.factory)
-                longest = jmax(longest, p.name.length());
-        return textWidth(String::repeatedString("x", longest)) + 8;
-    }
-    void layoutTopBar()
-    {
-        const float w = nameWidth(), next = 104 + w;
-        nameKey->setBounds(Rectangle<float>(104, 12, w, 24).toNearestInt());
-        nextKey->setTopLeftPosition(roundToInt(next), 14);
-        for (int i = 0; i < (int) snapKeys.size(); ++i)
-            snapKeys[(size_t) i]->setTopLeftPosition(roundToInt(next + 30 + 16 * (float) i), 14);
-        float x = next + 76;
-        for (auto* k : { randomKey, saveKey, undoKey, redoKey })
-            k->setTopLeftPosition(roundToInt(x), 14), x += (float) k->getWidth() + 8;
-    }
-    // The preset list under the name: the factory presets in groups, then the user's and the browser (search, favourites,
-    // collections).
-    static constexpr int browseId = 1 << 20;
+
     void showPresets()
     {
         if (presetMenu.isVisible())
@@ -472,202 +414,124 @@ struct Editor : AudioProcessorEditor, Timer
             if (!p.factory)
                 add(p);
         groups.back().items.push_back({ "browse", browseId });
-        presetMenu.open(std::move(groups), current, { 3, 3, 174, 44 });
+        presetMenu.open(std::move(groups), current, { 3, 2, 134, 40 });
     }
     void toggleBrowser()
     {
         if (browser.isVisible())
-            return browser.finish(false); // as ok: the auditioned preset stays
-        browser.open(currentKey()), browser.setVisible(true), browser.toFront(true), repaintAll();
-    }
-    void showMenu()
-    {
-        PopupMenu menu, scales;
-        const double scale = (double) getWidth() / W;
-        for (int percent : { 75, 100, 125, 150, 200 })
-            scales.addItem(100 + percent, String(percent) + "%", true, std::abs(scale * 100 - percent) < 1);
-        menu.addItem(1, "low latency mode (64 samples)", true, on("low_latency"));
-        menu.addItem(2, "oversampling", true, on("oversampling"));
-        menu.addSubMenu("scale", scales);
-        menu.addSeparator();
-        menu.addItem(3, "about snap");
-        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(this), [self = SafePointer<Editor>(this)](int r) {
-            if (!self)
-                return;
-            if (r == 1)
-                self->setParam("low_latency", self->on("low_latency") ? 0.0f : 1.0f);
-            else if (r == 2)
-                self->setParam("oversampling", self->on("oversampling") ? 0.0f : 1.0f);
-            else if (r == 3)
-                self->about();
-            else if (r > 100)
-                self->setSize(W * (r - 100) / 100, H * (r - 100) / 100);
-        });
+            return browser.finish(false);
+        presetMenu.close();
+        browser.open(currentKey());
+        browser.setVisible(true);
+        browser.toFront(true);
+        markDirty();
     }
 
-    // ---- module columns -------------------------------------------------------------------------------------------
-    const char* subOrHiss(const char* sub, const char* hiss) const { return tab == 0 ? sub : hiss; }
-    void buildColumn(Module m)
+    // ---- view switching ------------------------------------------------------------------------------------
+    void setView(View v)
     {
-        auto& c = columns[(size_t) m];
-        c.module = m;
-        c.setTitle(String(modules[(size_t) m].name.data()));
-        layer.addAndMakeVisible(c);
-        c.viz = std::make_unique<Visualizer>(proc, m);
-        c.addAndMakeVisible(*c.viz), c.viz->setBounds(0, (int) bandVisual, (int) CW, 104), c.viz->setInterceptsMouseClicks(false, false);
-        if (m != Module::subHiss && m != Module::push)
+        if (openView == v)
+            openView = View::none;
+        else
+            openView = v;
+        if (browser.isVisible())
+            browser.finish(false);
+        presetMenu.close();
+        syncViewVisibility();
+        markDirty();
+        refreshSheet();
+    }
+    void setSubTab(int t)
+    {
+        subTab = jlimit(0, 1, t);
+        moduleVizs[0]->tab = subTab;
+        if (amtControls[0] != nullptr)
+            amtControls[0]->active = subTab;
+        syncViewVisibility();
+        markDirty();
+        refreshSheet();
+    }
+    void syncViewVisibility()
+    {
+        const bool isOpen = openView != View::none;
+        for (auto* k : tabKeys)
+            k->setVisible(isOpen);
+        detailLockKey->setVisible(isOpen);
+        detailCloseKey->setVisible(isOpen);
+        for (int v = 0; v < 7; ++v)
         {
-            auto& grip = add(c, new Grip());
-            grip.setBounds(0, 4, roundToInt(30 + textWidth(String(modules[(size_t) m].name.data()), 13)), 20);
-            grip.drag = [this, m](float dx) { dragColumn(m, dx); };
-            grip.drop = [this] { dropColumn(); };
+            const bool showView = (int) openView == v;
+            for (auto* c : viewParts[v])
+                c->setVisible(showView);
         }
-        switch (m)
-        {
-            case Module::subHiss: buildSubHiss(c); break;
-            case Module::shift: buildShift(c); break;
-            case Module::space: buildSpace(c); break;
-            case Module::press: buildPress(c); break;
-            case Module::drive: buildDrive(c); break;
-            case Module::push: buildPush(c); break;
-        }
-    }
-    // sub/hiss shows one layer's controls at a time; the other tab's widgets are hidden.
-    std::array<std::vector<Component*>, 2> layerParts;
-    void buildSubHiss(Column& c)
-    {
-        // One selector row: the tabs share its left half, hiss's type takes the right half (on the hiss tab).
-        const float half = (CW - cellGapX) / 2, tabW = (half - cellGapX) / 2, typeX = half + cellGapX;
-        for (int t = 0; t < 2; ++t)
-            cell(c, t == 0 ? "sub tab" : "hiss tab", t == 0 ? "sub" : "hiss", { (float) t * (tabW + cellGapX), bandSelector, tabW, cellH },
-                 [this, t] { return tab == t; }, [this, t](const ModifierKeys&) { setTab(t); })
-                .onStep = [this](int d) { setTab(jlimit(0, 1, tab + d)); };
-        for (int t = 0; t < 2; ++t)
-        {
-            const auto first = c.parts.size();
-            const bool hiss = t == 1;
-            dial(c, hiss ? "hiss_pitch" : "sub_pitch", "pitch", slotX[0], YK, hiss);
-            dial(c, hiss ? "hiss_decay" : "sub_decay", "decay", slotX[1], YK);
-            dial(c, hiss ? "hiss_duck" : "sub_duck", "duck", slotX[2], YK);
-            if (hiss)
-            {
-                dial(c, "hiss_tone", "tone", slotX[0], YD, true), dial(c, "hiss_env", "env", slotX[1], YD);
-                toggleKey(c, "hiss_solo", "solo", slotX[2] + 4, YD + 12), toggleKey(c, "hiss_post", "post", slotX[2] + 4, YD + 28); // res is the third row
-                control(c, Control::Kind::fader, "hiss_res", { slotX[2] + 36, YD + 46, CW - slotX[2] - 36, 12 }).hint = "hiss resonance";
-                selector(c, "hiss_type", "hiss type", bandSelector, typeX, half);
-            }
-            else
-            {
-                dial(c, "sub_stereo", "stereo", slotX[0], YD), dial(c, "sub_color", "color", slotX[1], YD);
-                slotToggles(c, { { "sub_acid", "acid" }, { "sub_solo", "solo" }, { "sub_post", "post" } });
-            }
-            band(c, Control::Kind::fader, hiss ? "hiss_sens" : "sub_sens", bandLow).hint = u("sensitivity \xc2\xb7 higher triggers on quieter hits");
-            band(c, Control::Kind::range, hiss ? "hiss_det_lo" : "sub_det_lo", bandLow2, hiss ? "hiss_det_hi" : "sub_det_hi").hint
-                = u("detect \xc2\xb7 the band the trigger listens to");
-            for (int i = first; i < c.parts.size(); ++i)
-                layerParts[(size_t) t].push_back(c.parts[i]);
-        }
-        c.body = [this, &c, typeX, half](Graphics& g) {
-            const bool d = c.dim;
-            if (tab == 1)
-                selectorBox(g, show("hiss_type"), bandSelector, d, typeX, half), text(g, "res", slotX[2] + 4, YD + 44, dimmed(muted, d), 11);
-            bandText(g, "sens", show(subOrHiss("sub_sens", "hiss_sens")), bandLow, d);
-            bandText(g, "detect", show(subOrHiss("sub_det_lo", "hiss_det_lo")) + " - " + show(subOrHiss("sub_det_hi", "hiss_det_hi")), bandLow2, d);
-        };
-        setTab(0);
-    }
-    void setTab(int t)
-    {
-        tab = t;
-        for (int i = 0; i < 2; ++i)
-            for (auto* part : layerParts[(size_t) i])
-                part->setVisible(i == t);
-        columns[0].viz->tab = t;
-        repaintAll();
-    }
-    void buildShift(Column& c)
-    {
-        line(c, "shift_balance", bandSelector + 3, "freq", "form", true).hint = u("balance \xc2\xb7 left: pitch only, right: formant only");
-        dial(c, "shift_stereo", "stereo", slotX[0], YK, true), dial(c, "shift_stretch", "stretch", slotX[1], YK, true), dial(c, "shift_fmix", "mix", slotX[2], YK);
-        slotToggles(c, { { "shift_invert", "invert" } });
-        targetLine(c, "shift_target"), focusLine(c, "shift_focus_lo", "shift_focus_hi");
-        c.body = [this, &c](Graphics& g) {
-            const bool d = c.dim;
-            const float a = raw("shift_amt") * raw("magnitude") * 1.0e-4f, b = raw("shift_balance");
-            const float semis = shiftConstants::maxSemitones * a * std::abs(a), sign = on("shift_invert") ? -1.0f : 1.0f;
-            const float freq = semis * sign * (1 - jmax(0.0f, b)), form = semis * (1 + jmin(0.0f, b));
-            const auto st = [](float v) { return format(spec("hiss_pitch"), std::abs(v) < 0.05f ? 0.0f : v); };
-            meterSlot(g, slotX[0], YD, "freq", st(freq), d), vbipolar(g, slotX[0] + 29, YD + 18, freq / shiftConstants::maxSemitones, accent, d);
-            meterSlot(g, slotX[1], YD, "form", st(form), d), vbipolar(g, slotX[1] + 29, YD + 18, form / shiftConstants::maxSemitones, accent, d);
-            targetFocusText(g, "shift", d);
-        };
-    }
-    void buildSpace(Column& c)
-    {
-        selector(c, "space_type", "space type", bandSelector);
-        dial(c, "space_decay", "decay", slotX[0], YK), dial(c, "space_stretch", "stretch", slotX[1], YK, true), dial(c, "space_predelay", "predelay", slotX[2], YK);
-        dial(c, "space_duck", "duck", slotX[0], YD), dial(c, "space_width", "width", slotX[1], YD, true);
-        focusLine(c, "space_focus_lo", "space_focus_hi");
-        c.body = [this, &c](Graphics& g) {
-            const bool d = c.dim;
-            selectorBox(g, show("space_type"), bandSelector, d);
-            bandText(g, "focus", focusText("space_focus_lo", "space_focus_hi"), bandLow2, d);
-        };
-    }
-    const StringArray pressNames { "punch", "glue", "slam", "warm", "smooth", "multi" }, driveNames { "desk", "cassette", "tape", "tube", "bits", "ring" },
-        pushNames { "1x", "2x", "4x" }, shapeNames { "tilt", "bump", "mid", "focus" };
-    void buildPress(Column& c)
-    {
-        selector(c, "press_mode", "press mode", bandSelector);
-        dial(c, "press_mix", "mix", slotX[0], YK);
-        line(c, "press_downup", YD + 18, "down", "up", true).hint = u("down/up \xc2\xb7 downward to upward compression");
-        line(c, "press_bands", YD + 46, "bands i", "iii", false).hint = u("bands \xc2\xb7 single band to multiband");
-        band(c, Control::Kind::fader, "press_attack", bandLow, nullptr, true).hint
-            = u("attack \xc2\xb7 slow lets each hit through before press clamps, fast holds it down");
-        c.body = [this, &c](Graphics& g) {
-            const bool d = c.dim;
-            cyclerBox(g, "press_mode", pressNames, bandSelector, d);
-            const float ms = Press::attackMs(roundToInt(raw("press_mode")), raw("press_attack"));
-            bandText(g, "attack", (ms < 10 ? String(ms, 1) : String(roundToInt(ms))) + " ms", bandLow, d);
-            const float down = proc.display.pressDownDb.load(), up = proc.display.pressUpDb.load();
-            meterSlot(g, slotX[1], YK, "down", format(spec("in_gain"), down), d), vmeter(g, slotX[1] + 29, YK + 18, 10, -down / 12, true, accent, d);
-            meterSlot(g, slotX[2], YK, "up", format(spec("in_gain"), up), d), vmeter(g, slotX[2] + 29, YK + 18, 10, up / 6, false, primary, d);
-        };
-    }
-    void buildDrive(Column& c)
-    {
-        selector(c, "drive_mode", "drive mode", bandSelector);
-        dial(c, "drive_flavor", "flavor", slot2X[0], YK, true), dial(c, "drive_mix", "mix", slot2X[1], YK);
-        line(c, "drive_flavor", YD + 32, {}, {}, true, 7).hint = u("flavor \xc2\xb7 one mode's two sides"); // its words follow the mode
-        targetLine(c, "drive_target"), focusLine(c, "drive_focus_lo", "drive_focus_hi");
-        c.body = [this, &c](Graphics& g) {
-            const bool d = c.dim;
-            cyclerBox(g, "drive_mode", driveNames, bandSelector, d);
-            const auto& words = driveConstants::flavorLabels[(size_t) jlimit(0, 5, roundToInt(raw("drive_mode")))];
-            text(g, words[0], 0, YD + 32, dimmed(muted, d), 11), right(g, words[1], 0, YD + 32, CW, dimmed(muted, d), 11);
-            targetFocusText(g, "drive", d);
-        };
-    }
-    void buildPush(Column& c)
-    {
-        c.caption("stages", 0, bandSelector + 3);
-        selector(c, "push_mult", "push stages", bandSelector, faderX, CW - faderX);
-        dial(c, "push_tone", "tone", slot2X[0], YK, true), dial(c, "push_mix", "mix", slot2X[1], YK);
-        c.caption("limit", 0, YD + 32);
-        targetLine(c, "push_target"), focusLine(c, "push_focus_lo", "push_focus_hi");
-        c.body = [this, &c](Graphics& g) {
-            const bool d = c.dim;
-            cyclerBox(g, "push_mult", pushNames, bandSelector, d, faderX, CW - faderX);
-            const float limit = proc.display.pushLimitDb.load();
-            fader(g, faderX, YD + 34, 104, FaderKind::meter, -limit / 12, 0, accent, d);
-            led(g, { 162, YD + 35, 6, 6 }, dimmed(limit < -0.1f ? accent : colours::dim, d));
-            right(g, format(spec("in_gain"), limit), 168, YD + 32, CW - 168, dimmed(primary, d), 11, true);
-            targetFocusText(g, "push", d);
-        };
+        if (openView == View::subHiss)
+            for (int t = 0; t < 2; ++t)
+                for (auto* c : subTabParts[(size_t) t])
+                    c->setVisible(t == subTab);
+        else
+            for (int t = 0; t < 2; ++t)
+                for (auto* c : subTabParts[(size_t) t])
+                    c->setVisible(false);
     }
 
-    // ---- reorder --------------------------------------------------------------------------------------------------
-    std::array<int, 6> slots() const // module -> slot
+    bool keyPressed(const KeyPress& k) override
+    {
+        if (k.getKeyCode() == KeyPress::escapeKey)
+        {
+            if (presetMenu.isVisible()) return presetMenu.close(), true;
+            if (browser.isVisible()) return browser.finish(true), true;
+            if (openView != View::none) return setView(View::none), true;
+        }
+        return false;
+    }
+
+    // ---- header (row 1, bare, no divider line) -------------------------------------------------------------
+    void buildHeader()
+    {
+        titleKey = &addKey("about snap", cells(titleCol, headerRow, 8, 1), [this](const ModifierKeys&) { about(); });
+        prevKey = &addKey("previous preset", cells(prevCol - 1, headerRow, 3, 1), [this](const ModifierKeys&) { stepPreset(-1); });
+        prevKey->onStep = [this](int d) { stepPreset(d), refreshSheet(); };
+        nameKey = &addKey("presets", cells(nameCol, headerRow, nameW, 1),
+                          [this](const ModifierKeys&) { browser.isVisible() ? toggleBrowser() : showPresets(); });
+        nextKey = &addKey("next preset", cells(nextCol - 1, headerRow, 3, 1), [this](const ModifierKeys&) { stepPreset(1); });
+        nextKey->onStep = [this](int d) { stepPreset(d), refreshSheet(); };
+        moreKey = &addKey("more", cells(moreCol, headerRow, moreW, 1), [this](const ModifierKeys&) { setView(View::master); }, Key::Role::toggle);
+        moreKey->on = [this] { return openView == View::master; };
+    }
+
+    // ---- bottom 7-dial main deck (rows 33..41) -------------------------------------------------------------
+    void buildDeck()
+    {
+        magControl = &addDialControl("magnitude", cells(magXc - 7, deckLabelRow, 14, 8), false, cream, Control::Kind::amount);
+        magControl->label = "magnitude";
+
+        for (int m = 0; m < 6; ++m)
+        {
+            const auto& info = modules[(size_t) m];
+            const char* onId = info.onId.data();
+            const bool two = m == (int) Module::subHiss;
+
+            powerKeys[(size_t) m] = &addKey(String(info.name.data()) + " on", cells(0, deckLabelRow, 3, 1),
+                                            [this, onId](const ModifierKeys& mods) { setParam(onId, resetting(mods) ? 1.0f : on(onId) ? 0.0f : 1.0f); },
+                                            Key::Role::toggle);
+            powerKeys[(size_t) m]->setComponentID(onId);
+            powerKeys[(size_t) m]->on = [this, onId] { return on(onId); };
+
+            nameKeys[(size_t) m] = &addKey(String(info.name.data()) + " detail", cells(0, deckLabelRow, 8, 1),
+                                           [this, m](const ModifierKeys&) { setView((View) m); }, Key::Role::toggle);
+            nameKeys[(size_t) m]->setComponentID("detail:" + String(m));
+            nameKeys[(size_t) m]->on = [this, m] { return (int) openView == m; };
+
+            amtControls[(size_t) m] = &addDialControl(info.amountIds[0].data(), cells(0, deckLabelRow + 1, 14, 7),
+                                                      m == (int) Module::shift, moduleInks[(size_t) m], Control::Kind::amount,
+                                                      two ? info.amountIds[1].data() : nullptr);
+            amtControls[(size_t) m]->label = info.name.data();
+            if (two)
+                amtControls[(size_t) m]->onPick = [this](int ring) { setSubTab(ring); };
+        }
+    }
+
+    std::array<int, 6> slotsFromProc() const
     {
         std::array<int, 6> s { 0, 1, 2, 3, 4, 5 };
         const auto o = proc.order();
@@ -675,93 +539,344 @@ struct Editor : AudioProcessorEditor, Timer
             s[(size_t) o[(size_t) i]] = i + 1;
         return s;
     }
-    std::array<int, 6> shown = slots();
-    void place()
+
+    void placeDeck()
     {
         for (int m = 0; m < 6; ++m)
         {
-            columns[(size_t) m].setBounds(Rectangle<float>(colX(shown[(size_t) m]), columnTop, CW, columnH).toNearestInt());
-            cells[(size_t) m].setBounds(Rectangle<float>(colX(shown[(size_t) m]), amountTop, CW, 126).toNearestInt());
-            if (amounts[(size_t) m] != nullptr) // the dial prints in its column's one ink (the field's edges dither between inks)
-                amounts[(size_t) m]->arcInk = riso::inks[(size_t) shown[(size_t) m]];
+            const int slot = shownOrder[(size_t) m];
+            const int xc = slotXc[slot];
+            const int len = (int) modules[(size_t) m].name.size();
+            const int start = xc - (len + 2) / 2;
+            powerKeys[(size_t) m]->setBounds(cells(start - 1, deckLabelRow, 3, 1));
+            nameKeys[(size_t) m]->setBounds(cells(start + 2, deckLabelRow, len + 1, 1));
+            amtControls[(size_t) m]->setBounds(cells(xc - 7, deckLabelRow + 1, 14, 7));
         }
     }
-    void dragColumn(Module m, float dx)
+
+    // ---- shared detail top bar (row 3) ---------------------------------------------------------------------
+    static constexpr int tabCol[7] { 4, 15, 23, 31, 39, 47, 57 };
+    static constexpr const char* tabLabel[7] { "sub/hiss", "shift", "space", "press", "drive", "push", "master" };
+
+    void buildDetailChrome()
     {
-        dragging = (int) m;
-        const auto s = slots();
-        const float x = jlimit(colX(1), colX(4), colX(s[(size_t) m]) + dx);
-        const int target = jlimit(1, 4, roundToInt((x - 24) / 235));
-        std::vector<int> others; // the other middle modules in their current order
+        for (int i = 0; i < 7; ++i)
+        {
+            const int w = (int) std::strlen(tabLabel[i]);
+            tabKeys[(size_t) i] = &addKey(String("tab ") + tabLabel[i], cells(tabCol[i], detailTabRow, w, 1),
+                                          [this, i](const ModifierKeys&) {
+                                              openView = (View) i;
+                                              syncViewVisibility();
+                                              markDirty();
+                                          },
+                                          Key::Role::radio);
+            tabKeys[(size_t) i]->on = [this, i] { return (int) openView == i; };
+        }
+        detailLockKey = &addKey("detail lock", cells(121, detailTabRow, 10, 1),
+                                [this](const ModifierKeys&) {
+                                    if (openView != View::none)
+                                        proc.setLocked((int) openView, !proc.locked((int) openView));
+                                },
+                                Key::Role::toggle);
+        detailLockKey->on = [this] { return openView != View::none && proc.locked((int) openView); };
+
+        detailCloseKey = &addKey("close detail", cells(134, detailTabRow, 3, 1), [this](const ModifierKeys&) { setView(View::none); });
+    }
+
+    // ---- module detail drawers (zero sliders; all scale 0.50 bigKnob dials + steppers + toggles) -----------
+    void buildSubHissDetail()
+    {
+        constexpr int v = (int) View::subHiss;
+        const Colour ink = moduleInks[v];
+        subLayerKeys[0] = &addKey("sub tab", cells(4, detailOptionRow, 5, 1), [this](const ModifierKeys&) { setSubTab(0); }, Key::Role::radio, v);
+        subLayerKeys[0]->on = [this] { return subTab == 0; };
+        subLayerKeys[0]->onStep = [this](int d) { setSubTab(jlimit(0, 1, subTab + d)); };
+        subLayerKeys[1] = &addKey("hiss tab", cells(10, detailOptionRow, 6, 1), [this](const ModifierKeys&) { setSubTab(1); }, Key::Role::radio, v);
+        subLayerKeys[1]->on = [this] { return subTab == 1; };
+        subLayerKeys[1]->onStep = [this](int d) { setSubTab(jlimit(0, 1, subTab + d)); };
+
+        // Sub tab (layer 0): toggles + 9 dials (5 + 4)
+        addDetailToggle(v, "sub_acid", "acid", 104, detailOptionRow, ink, 0);
+        addDetailToggle(v, "sub_solo", "solo", 114, detailOptionRow, ink, 0);
+        addDetailToggle(v, "sub_post", "post", 124, detailOptionRow, ink, 0);
+        addDetailDial(v, "sub_amt", "sub", 26, 16, false, ink, 0);
+        addDetailDial(v, "sub_pitch", "pitch", 48, 16, false, ink, 0);
+        addDetailDial(v, "sub_decay", "decay", 70, 16, false, ink, 0);
+        addDetailDial(v, "sub_duck", "duck", 92, 16, false, ink, 0);
+        addDetailDial(v, "sub_stereo", "stereo", 114, 16, false, ink, 0);
+        addDetailDial(v, "sub_color", "color", 37, 23, false, ink, 0);
+        addDetailDial(v, "sub_sens", "sens", 59, 23, false, ink, 0);
+        addDetailDial(v, "sub_det_lo", "det lo", 81, 23, false, ink, 0);
+        addDetailDial(v, "sub_det_hi", "det hi", 103, 23, false, ink, 0);
+
+        // Hiss tab (layer 1): type stepper + toggles + 10 dials (5 + 5)
+        addDetailStepper(v, "hiss_type", "hiss type", 58, detailOptionRow, 24, nullptr, {}, -1, 1);
+        addDetailToggle(v, "hiss_solo", "solo", 114, detailOptionRow, hissInk, 1);
+        addDetailToggle(v, "hiss_post", "post", 124, detailOptionRow, hissInk, 1);
+        addDetailDial(v, "hiss_amt", "hiss", 26, 16, false, hissInk, 1);
+        addDetailDial(v, "hiss_pitch", "pitch", 48, 16, true, hissInk, 1);
+        addDetailDial(v, "hiss_decay", "decay", 70, 16, false, hissInk, 1);
+        addDetailDial(v, "hiss_duck", "duck", 92, 16, false, hissInk, 1);
+        addDetailDial(v, "hiss_tone", "tone", 114, 16, true, hissInk, 1);
+        addDetailDial(v, "hiss_env", "env", 26, 23, false, hissInk, 1);
+        addDetailDial(v, "hiss_res", "res", 48, 23, false, hissInk, 1);
+        addDetailDial(v, "hiss_sens", "sens", 70, 23, false, hissInk, 1);
+        addDetailDial(v, "hiss_det_lo", "det lo", 92, 23, false, hissInk, 1);
+        addDetailDial(v, "hiss_det_hi", "det hi", 114, 23, false, hissInk, 1);
+    }
+
+    void buildShiftDetail()
+    {
+        constexpr int v = (int) View::shift;
+        const Colour ink = moduleInks[v];
+        addDetailToggle(v, "shift_invert", "invert", 124, detailOptionRow, ink);
+        addDetailDial(v, "shift_balance", "balance", 16, 19, true, ink, -1, [this] {
+            const float b = raw("shift_balance");
+            if (std::abs(b) < 0.01f) return String("both");
+            return (b < 0 ? "freq " : "form ") + String(roundToInt(std::abs(b) * 100)) + "%";
+        });
+        addDetailDial(v, "shift_stereo", "stereo", 34, 19, true, ink);
+        addDetailDial(v, "shift_stretch", "stretch", 52, 19, true, ink);
+        addDetailDial(v, "shift_fmix", "mix", 70, 19, false, ink);
+        addDetailDial(v, "shift_target", "target", 88, 19, true, ink, -1, [this] { return targetText(raw("shift_target")); });
+        addDetailDial(v, "shift_focus_lo", "focus lo", 106, 19, false, ink);
+        addDetailDial(v, "shift_focus_hi", "focus hi", 124, 19, false, ink);
+    }
+
+    void buildSpaceDetail()
+    {
+        constexpr int v = (int) View::space;
+        const Colour ink = moduleInks[v];
+        addDetailStepper(v, "space_type", "space type", 58, detailOptionRow, 24);
+        addDetailDial(v, "space_decay", "decay", 34, 16, false, ink);
+        addDetailDial(v, "space_stretch", "stretch", 58, 16, true, ink);
+        addDetailDial(v, "space_predelay", "predelay", 82, 16, false, ink);
+        addDetailDial(v, "space_duck", "duck", 106, 16, false, ink);
+        addDetailDial(v, "space_width", "width", 34, 23, true, ink);
+        addDetailDial(v, "space_pan", "pan", 58, 23, true, ink);
+        addDetailDial(v, "space_focus_lo", "focus lo", 82, 23, false, ink);
+        addDetailDial(v, "space_focus_hi", "focus hi", 106, 23, false, ink);
+    }
+
+    void buildPressDetail()
+    {
+        constexpr int v = (int) View::press;
+        const Colour ink = moduleInks[v];
+        addDetailStepper(v, "press_mode", "press mode", 58, detailOptionRow, 24, &pressNames);
+        addDetailDial(v, "press_mix", "mix", 34, 19, false, ink);
+        addDetailDial(v, "press_downup", "down/up", 58, 19, true, ink, -1, [this] {
+            const float d = raw("press_downup");
+            if (std::abs(d) < 0.01f) return String("both");
+            return (d < 0 ? "down " : "up ") + String(roundToInt(std::abs(d) * 100)) + "%";
+        });
+        addDetailDial(v, "press_bands", "bands", 82, 19, false, ink, -1, [this] {
+            const float b = raw("press_bands");
+            return b < 0.02f ? String("i") : b > 0.98f ? String("iii") : String(roundToInt(b * 100)) + "%";
+        });
+        addDetailDial(v, "press_attack", "attack", 106, 19, true, ink, -1, [this] {
+            const float ms = Press::attackMs(roundToInt(raw("press_mode")), raw("press_attack"));
+            return (ms < 10.0f ? String(ms, 1) : String(roundToInt(ms))) + " ms";
+        });
+    }
+
+    void buildDriveDetail()
+    {
+        constexpr int v = (int) View::drive;
+        const Colour ink = moduleInks[v];
+        addDetailStepper(v, "drive_mode", "drive mode", 58, detailOptionRow, 24, &driveNames);
+        addDetailDial(v, "drive_flavor", "flavor", 26, 19, true, ink, -1, [this] {
+            const float fl = raw("drive_flavor");
+            if (std::abs(fl) < 0.01f) return String("0%");
+            const auto& words = driveConstants::flavorLabels[(size_t) jlimit(0, 5, roundToInt(raw("drive_mode")))];
+            return String(fl < 0 ? words[0] : words[1]) + " " + String(roundToInt(std::abs(fl) * 100)) + "%";
+        });
+        addDetailDial(v, "drive_mix", "mix", 48, 19, false, ink);
+        addDetailDial(v, "drive_target", "target", 70, 19, true, ink, -1, [this] { return targetText(raw("drive_target")); });
+        addDetailDial(v, "drive_focus_lo", "focus lo", 92, 19, false, ink);
+        addDetailDial(v, "drive_focus_hi", "focus hi", 114, 19, false, ink);
+    }
+
+    void buildPushDetail()
+    {
+        constexpr int v = (int) View::push;
+        const Colour ink = moduleInks[v];
+        addDetailStepper(v, "push_mult", "push stages", 62, detailOptionRow, 18, &pushNames, "stages", 54);
+        addDetailDial(v, "push_tone", "tone", 26, 19, true, ink);
+        addDetailDial(v, "push_mix", "mix", 48, 19, false, ink);
+        addDetailDial(v, "push_target", "target", 70, 19, true, ink, -1, [this] { return targetText(raw("push_target")); });
+        addDetailDial(v, "push_focus_lo", "focus lo", 92, 19, false, ink);
+        addDetailDial(v, "push_focus_hi", "focus hi", 114, 19, false, ink);
+    }
+
+    // ---- master / more drawer (chain reorder, master dials, locks, snapshots, session) ---------------------
+    static constexpr int chainSlotCol[4] { 30, 51, 72, 93 };
+    static constexpr int chainChipW = 14;
+    static constexpr int lockCol[7] { 14, 28, 40, 52, 64, 76, 87 };
+
+    void buildMasterDetail()
+    {
+        constexpr int v = (int) View::master;
+
+        // Row 6: draggable middle chain chips (shift, space, press, drive)
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto mod = (Module) (i + 1);
+            auto& chip = addWidget(new ChainChip(mod), v);
+            chainChips[(size_t) i] = &chip;
+            chip.onDrag = [this, mod](float dx) { dragChainChip(mod, dx); };
+            chip.onDrop = [this] { dropChainChip(); };
+            chip.onNudge = [this, mod](int dir) { nudgeChainModule(mod, dir); };
+            chip.onActivity = [this] { markDirty(), refreshSheet(); };
+        }
+
+        // Row 9: EQ toggle, LC/HC/Tone shape steppers, Clip toggle
+        addDetailToggle(v, "eq_on", "eq", 4, 9, cream);
+        addDetailStepper(v, "lc_shape", "low cut shape", 20, 9, 14, &lcNames, "lc", 16);
+        addDetailStepper(v, "hc_shape", "high cut shape", 44, 9, 14, &hcNames, "hc", 40);
+        addDetailStepper(v, "tone_shape", "tone shape", 72, 9, 16, &shapeNames, "shape", 65);
+        addDetailToggle(v, "clip_on", "clip", 122, 9, moduleInks[(size_t) Module::drive]);
+
+        // Rows 11..16 & 18..23: 8 Master bigKnob dials (scale 0.50)
+        addDetailDial(v, "in_gain", "in", 28, 11, true, cream);
+        addDetailDial(v, "cut_lo", "low cut", 56, 11, false, moduleInks[(size_t) Module::shift]);
+        addDetailDial(v, "cut_hi", "high cut", 84, 11, false, moduleInks[(size_t) Module::shift]);
+        addDetailDial(v, "tone", "tone", 112, 11, true, moduleInks[(size_t) Module::press]);
+
+        addDetailDial(v, "air", "air", 28, 18, false, moduleInks[(size_t) Module::space]);
+        addDetailDial(v, "attack", "attack", 56, 18, true, moduleInks[(size_t) Module::drive]);
+        addDetailDial(v, "sustain", "sustain", 84, 18, true, moduleInks[(size_t) Module::drive]);
+        addDetailDial(v, "out_gain", "out", 112, 18, true, cream);
+
+        // Row 26: All 7 Locks
+        for (int i = 0; i < lockCount; ++i)
+        {
+            const String nm = i < 6 ? String(modules[(size_t) i].name.data()) : String("master");
+            masterLockKeys[(size_t) i] = &addKey(nm + " lock", cells(lockCol[i], 26, nm.length() + 3, 1),
+                                                 [this, i](const ModifierKeys&) { proc.setLocked(i, !proc.locked(i)); }, Key::Role::toggle, v);
+            masterLockKeys[(size_t) i]->on = [this, i] { return proc.locked(i); };
+        }
+
+        // Row 28: Snapshots A/B, randomize, match, save, undo, redo, browse, low lat, os, scale, bypass
+        for (int i = 0; i < 2; ++i)
+        {
+            const String label = String::charToString((juce_wchar) ('A' + i));
+            snapKeys[(size_t) i] = &addKey("snapshot " + label, cells(4 + 3 * i, 28, 3, 1),
+                                           [this, i](const ModifierKeys& m) {
+                                               if (m.isPopupMenu() || !proc.hasSnapshot(i))
+                                                   proc.storeSnapshot(i);
+                                               else
+                                                   proc.recallSnapshot(i);
+                                               snapshot = i;
+                                           },
+                                           Key::Role::radio, v);
+            snapKeys[(size_t) i]->on = [this, i] { return snapshot == i; };
+        }
+        randomKey = &addKey("random preset", cells(12, 28, 9, 1), [this](const ModifierKeys&) { randomPreset(); }, Key::Role::button, v);
+        matchKey = &addKey("loudness match", cells(24, 28, 6, 1), [this](const ModifierKeys&) { proc.beginUndoStep(), proc.matchLoudness(); }, Key::Role::button, v);
+        saveKey = &addKey("save preset", cells(33, 28, 5, 1), [this](const ModifierKeys&) { savePreset(); }, Key::Role::button, v);
+        undoKey = &addKey("undo", cells(40, 28, 5, 1), [this](const ModifierKeys&) { proc.undo(); }, Key::Role::button, v);
+        redoKey = &addKey("redo", cells(47, 28, 5, 1), [this](const ModifierKeys&) { proc.redo(); }, Key::Role::button, v);
+        browseKey = &addKey("browse presets", cells(54, 28, 7, 1), [this](const ModifierKeys&) { toggleBrowser(); }, Key::Role::button, v);
+
+        lowLatKey = &addKey("low latency", cells(64, 28, 10, 1),
+                            [this](const ModifierKeys&) { setParam("low_latency", on("low_latency") ? 0.0f : 1.0f); }, Key::Role::toggle, v);
+        lowLatKey->setComponentID("low_latency");
+        lowLatKey->on = [this] { return on("low_latency"); };
+
+        osKey = &addKey("oversampling", cells(76, 28, 5, 1),
+                        [this](const ModifierKeys&) { setParam("oversampling", on("oversampling") ? 0.0f : 1.0f); }, Key::Role::toggle, v);
+        osKey->setComponentID("oversampling");
+        osKey->on = [this] { return on("oversampling"); };
+
+        scalePrevKey = &addKey("scale down", cells(90, 28, 3, 1), [this](const ModifierKeys&) { stepScale(-1); }, Key::Role::button, v);
+        scaleNextKey = &addKey("scale up", cells(99, 28, 3, 1), [this](const ModifierKeys&) { stepScale(1); }, Key::Role::button, v);
+
+        bypassKey = &addKey("bypass", cells(105, 28, 9, 1),
+                            [this](const ModifierKeys&) { setParam("bypass", on("bypass") ? 0.0f : 1.0f); }, Key::Role::toggle, v);
+        bypassKey->setComponentID("bypass");
+        bypassKey->on = [this] { return on("bypass"); };
+    }
+
+    int currentScalePercent() const { return roundToInt(100.0 * (double) getWidth() / (double) W); }
+    void stepScale(int dir)
+    {
+        const int cur = currentScalePercent();
+        int idx = 1;
+        for (int i = 0; i < 5; ++i)
+            if (std::abs(scaleSteps[i] - cur) < std::abs(scaleSteps[idx] - cur))
+                idx = i;
+        idx = jlimit(0, 4, idx + dir);
+        setSize(W * scaleSteps[idx] / 100, H * scaleSteps[idx] / 100);
+    }
+
+    // ---- chain reorder (drag + keyboard in Master drawer) --------------------------------------------------
+    void placeChainChips()
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            const int slot = shownOrder[(size_t) (i + 1)] - 1; // 0..3
+            chainChips[(size_t) i]->setBounds(cells(chainSlotCol[jlimit(0, 3, slot)], 6, chainChipW, 1));
+        }
+    }
+    void dragChainChip(Module m, float dxPx)
+    {
+        draggingChip = (int) m;
+        const auto s = slotsFromProc();
+        const int startSlot = s[(size_t) m] - 1; // 0..3
+        const float startX = (float) (chainSlotCol[startSlot] * CW);
+        const float x = jlimit((float) (chainSlotCol[0] * CW), (float) (chainSlotCol[3] * CW), startX + dxPx);
+        const int target = jlimit(0, 3, roundToInt((x - (float) (chainSlotCol[0] * CW)) / (float) (21 * CW)));
+        std::vector<int> others;
         for (auto o : proc.order())
             if (o != m)
                 others.push_back((int) o);
-        others.insert(others.begin() + (target - 1), (int) m);
+        others.insert(others.begin() + target, (int) m);
         for (int i = 0; i < 4; ++i)
-            shown[(size_t) others[(size_t) i]] = i + 1;
-        place();
-        columns[(size_t) m].setTopLeftPosition(roundToInt(x), (int) columnTop), columns[(size_t) m].toFront(false);
-        if (browser.isVisible())
-            browser.toFront(false);
-        layer.repaint();
+            shownOrder[(size_t) others[(size_t) i]] = i + 1;
+        placeDeck();
+        placeChainChips();
+        markDirty();
+        refreshSheet();
     }
-    void dropColumn()
+    void dropChainChip()
     {
-        if (dragging < 0)
+        if (draggingChip < 0)
             return;
-        dragging = -1;
+        draggingChip = -1;
         ChainOrder o {};
         for (int m = 1; m < 5; ++m)
-            o[(size_t) shown[(size_t) m] - 1] = (Module) m;
+            o[(size_t) (shownOrder[(size_t) m] - 1)] = (Module) m;
         if (o != proc.order())
             proc.setOrder(o);
-        shown = slots(), place(), repaintAll();
+        shownOrder = slotsFromProc();
+        placeDeck();
+        placeChainChips();
+        markDirty();
+        refreshSheet();
+    }
+    void nudgeChainModule(Module m, int dir)
+    {
+        auto o = proc.order();
+        for (int i = 0; i < 4; ++i)
+            if (o[(size_t) i] == m)
+            {
+                const int to = jlimit(0, 3, i + dir);
+                if (to != i)
+                    std::swap(o[(size_t) i], o[(size_t) to]), proc.setOrder(o);
+                break;
+            }
+        shownOrder = slotsFromProc();
+        placeDeck();
+        placeChainChips();
+        markDirty();
+        refreshSheet();
     }
 
-    // ---- amount row -----------------------------------------------------------------------------------------------
-    void buildAmount(Module m)
-    {
-        auto& cell = cells[(size_t) m];
-        const auto& info = modules[(size_t) m];
-        cell.setTitle(String(info.name.data()) + " amount");
-        cell.draw = [this, m](Graphics& g) {
-            const bool d = columns[(size_t) m].dim;
-            centred(g, amountValue(m), 0, 88, CW, dimmed(primary, d), 15, true);
-            centred(g, amountLabel(m), 0, 108, CW, d ? colours::dim : muted, 11);
-        };
-        layer.addAndMakeVisible(cell);
-        const char* onId = info.onId.data();
-        auto& power = key(cell, String(info.name.data()) + " on", { 0, 4, 28, 16 },
-                          [this, m, onId](Graphics& g, Key&) {
-                              square(g, 0, 4, on(onId)), moduleGlyph(g, m, 14, -1, on(onId) ? accent : colours::dim);
-                          },
-                          [this, onId](const ModifierKeys& mods) { setParam(onId, resetting(mods) ? 1.0f : on(onId) ? 0.0f : 1.0f); },
-                          Key::Role::toggle);
-        power.on = [this, onId] { return on(onId); };
-        power.hint = String(info.name.data()) + u(" on/off \xc2\xb7 off passes the module's input through");
-        const bool two = m == Module::subHiss;
-        auto& amount = control(cell, Control::Kind::amount, info.amountIds[0].data(), { 64, 6, 88, arcHeight(88) }, m == Module::shift,
-                               two ? info.amountIds[1].data() : nullptr);
-        amounts[(size_t) m] = &amount;
-        amount.hint = two ? u("sub/hiss amounts \xc2\xb7 inner ring sub, outer ring hiss; click a ring to pick it")
-                          : String(info.name.data()) + u(" amount \xc2\xb7 the big one");
-        if (two)
-            amount.onPick = [this](int ring) { setTab(ring); };
-        auto& lock = key(cell, String(info.name.data()) + " lock", { 149, 2, 68, 20 },
-                         [this, m, &cell](Graphics& g, Key& k) {
-                             if (proc.locked((int) m))
-                                 g.setColour(tag), g.fillRect(0, 0, 68, 20), padlock(g, 7, 4, accent), text(g, "locked", 23, 2, accent, 11);
-                             else if (cell.isMouseOverOrDragging(true) || k.hasKeyboardFocus(false))
-                                 padlock(g, 37, 4, k.isMouseOver() ? secondary : muted);
-                         },
-                         [this, m](const ModifierKeys&) { proc.setLocked((int) m, !proc.locked((int) m)), repaintAll(); }, Key::Role::toggle);
-        lock.on = [this, m] { return proc.locked((int) m); };
-        lock.hint = u("lock \xc2\xb7 a locked module keeps its settings and slot when presets change");
-    }
-    String amountValue(Module m) const
+    // ---- rendering into the family CellGrid ----------------------------------------------------------------
+    String amountMainValue(Module m) const
     {
         if (m == Module::subHiss)
-            return (tab == 0 ? "sub " : "hiss ") + show(tab == 0 ? "sub_amt" : "hiss_amt");
+            return (subTab == 0 ? "sub " : "hiss ") + show(subTab == 0 ? "sub_amt" : "hiss_amt");
         if (m == Module::shift)
         {
             const float a = raw("shift_amt") * 0.01f, st = shiftConstants::maxSemitones * a * std::abs(a);
@@ -769,105 +884,304 @@ struct Editor : AudioProcessorEditor, Timer
         }
         return show(modules[(size_t) m].amountIds[0].data());
     }
-    String amountLabel(Module m) const
+
+    void drawSteppersAndToggles(CellGrid& g, int viewIdx, bool isDim) const
     {
-        const float shift = raw("shift_amt");
-        const String names[] { (tab == 0 ? "hiss " : "sub ") + show(tab == 0 ? "hiss_amt" : "sub_amt"), shift > 0 ? "up" : shift < 0 ? "down" : "pitch",
-                               "wet", "amount", "drive", "push" };
-        return names[(size_t) m] + (on(modules[(size_t) m].onId.data()) ? String() : u(" \xc2\xb7 off"));
+        for (const auto& s : detailSteppers[viewIdx])
+        {
+            if (!s.prev->isVisible())
+                continue;
+            if (s.labelCol >= 0 && s.label.isNotEmpty())
+                g.put(s.labelCol, s.y, s.label, isDim ? colours::dim : muted);
+            g.put(s.x + 1, s.y, "<", isDim ? colours::dim : (hot(s.prev) ? primary : muted));
+            g.put(s.x + s.w - 2, s.y, ">", isDim ? colours::dim : (hot(s.next) ? primary : muted));
+            const String val = s.names != nullptr ? (*s.names)[jlimit(0, s.names->size() - 1, roundToInt(raw(s.id)))] : show(s.id);
+            g.centre(s.x + 3, s.w - 6, s.y, val, isDim ? muted : cream, true);
+        }
+        for (const auto& t : detailToggles[viewIdx])
+        {
+            if (!t.key->isVisible())
+                continue;
+            const bool active = on(t.id);
+            const Colour sq = isDim ? colours::dim : (active ? t.onInk : (hot(t.key) ? primary : muted));
+            const Colour tx = isDim ? colours::dim : (active ? cream : (hot(t.key) ? primary : muted));
+            g.put(t.x, t.y, active ? u("■") : u("□"), sq);
+            g.put(t.x + 2, t.y, t.label, tx, active);
+        }
     }
 
-    // ---- master ---------------------------------------------------------------------------------------------------
-    // One group under each module column, on the columns' own slots: in | eq and cut | tone and shape | air, attack,
-    // sustain | clip and out | the meters; the big dials centred as the amount dials above them.
-    static float mx(int column) { return colX(column); }
-    Control& bigDial(const char* id, const char* label, float x)
+    void drawDetailDialList(CellGrid& g, const std::vector<DetailDial>& list, bool isDim) const
     {
-        auto& c = dial(layer, id, label, x, Yc - 54, true);
-        c.knob = bigKnob, c.setBounds(Rectangle<float>(x, Yc - 54, 80, 100).toNearestInt());
-        return c;
-    }
-    void buildMaster()
-    {
-        bigDial("in_gain", "in", mx(0) + 68);
-        toggleKey(layer, "eq_on", "eq", mx(1), Yc - 40);
-        auto shapeKey = [&](const char* id, int value, Slope s, float x) {
-            key(layer, String(id) + (value ? " steep" : " gentle"), { x, Yc - 8, 14, 16 },
-                [this, id, value, s](Graphics& g, Key& k) { slope(g, s, 0, 3, roundToInt(raw(id)) == value || k.isMouseOver() ? primary : colours::dim); },
-                [this, id, value](const ModifierKeys&) { setParam(id, (float) value); }, Key::Role::radio)
-                .on = [this, id, value] { return roundToInt(raw(id)) == value; };
-        };
-        shapeKey("lc_shape", 0, Slope::lowGentle, mx(1)), shapeKey("lc_shape", 1, Slope::lowSteep, mx(1) + 16);
-        shapeKey("hc_shape", 0, Slope::highGentle, mx(1) + 184), shapeKey("hc_shape", 1, Slope::highSteep, mx(1) + 200);
-        control(layer, Control::Kind::range, "cut_lo", { mx(1) + 32, Yc - 6, 152, 12 }, false, "cut_hi").hint = u("cut \xc2\xb7 low and high cut; drag either end");
-        dial(layer, "tone", "tone", mx(2), Yc - 40, true);
-        selector(layer, "tone_shape", "tone shape", Yc - 22, mx(2) + 80, 136);
-        dial(layer, "air", "air", mx(3) + slotX[0], Yc - 40);
-        dial(layer, "attack", "attack", mx(3) + slotX[1], Yc - 40, true), dial(layer, "sustain", "sustain", mx(3) + slotX[2], Yc - 40, true);
-        toggleKey(layer, "clip_on", "clip", mx(4), Yc - 6);
-        bigDial("out_gain", "out", mx(4) + 68);
-        key(layer, "loudness match", { mx(5) + CW - 72, Yc - 44, 72, 20 },
-            [](Graphics& g, Key& k) {
-                g.setColour(tag), g.fillRect(k.getLocalBounds());
-                swapArrows(g, 8, 2, accent), text(g, "match", 24, 2, k.isMouseOver() ? primary : muted);
-            },
-            [this](const ModifierKeys&) { proc.beginUndoStep(), proc.matchLoudness(); })
-            .hint = u("match \xc2\xb7 sets out so the output is as loud as the input (bs.1770)");
-        key(layer, "master lock", { 1402, masterTop, 18, 16 }, [this](Graphics& g, Key& k) { padlock(g, 4, 2, proc.locked(masterLock) ? accent : k.isMouseOver() ? secondary : muted); },
-            [this](const ModifierKeys&) { proc.setLocked(masterLock, !proc.locked(masterLock)), repaintAll(); }, Key::Role::toggle)
-            .on = [this] { return proc.locked(masterLock); };
-    }
-    static String lufs(float v) { return v <= LoudnessMeter::silence ? u("\xe2\x88\x92inf") : String(v, 1).replaceCharacter('-', (juce_wchar) 0x2212); }
-    void paintMaster(Graphics& g)
-    {
-        text(g, "master", 24, masterTop, muted), hline(g, 84, masterTop + 8, 1310);
-        for (int i = 1; i < 6; ++i)
-            vline(g, colX(i) - 9, Yc - 44, 88);
-        centred(g, "cut", mx(1) + 32, Yc - 40, 152, muted, 11);
-        text(g, show("cut_lo"), mx(1) + 32, Yc + 12, muted, 11), right(g, show("cut_hi"), mx(1) + 32, Yc + 12, 152, muted, 11);
-        centred(g, "shape", mx(2) + 80, Yc - 40, 136, muted, 11);
-        cyclerBox(g, "tone_shape", shapeNames, Yc - 22, false, mx(2) + 80, 136);
-        led(g, { mx(4) + 50, Yc - 3.5f, 7, 7 }, proc.clipping() && on("clip_on") ? accent : colours::dim);
-        paintMeters(g);
-    }
-    static constexpr float metersX = margin + 5 * (colW + colGap); // the sixth column
-    Rectangle<int> metersArea() const { return { (int) metersX - 4, (int) Yc - 44, (int) (CW + 8), 84 }; }
-    void paintMeters(Graphics& g)
-    {
-        const float x = metersX, valueX = metersX + CW - 44;
-        text(g, "in/out", x, Yc - 40, muted, 11);
-        text(g, "in", x, Yc - 20, muted, 11), fader(g, x + 28, Yc - 18, 128, FaderKind::meter, meterIn, 0, secondary);
-        right(g, lufs(lufsIn), valueX, Yc - 20, 44, primary, 11);
-        text(g, "out", x, Yc - 2, muted, 11), fader(g, x + 28, Yc, 128, FaderKind::meter, meterOut, 0, accent);
-        right(g, lufs(lufsOut), valueX, Yc - 2, 44, primary, 11);
-        text(g, "diff", x, Yc + 18, muted, 11);
-        const bool both = lufsIn > LoudnessMeter::silence && lufsOut > LoudnessMeter::silence;
-        right(g, both ? format(spec("in_gain"), lufsOut - lufsIn) : String("-"), x + CW - 100, Yc + 17, 100, primary, 12, true);
+        for (const auto& d : list)
+        {
+            const bool active = hot(d.control);
+            const int x0 = d.xc - 6;
+            const int cy = 4 * d.row + 13;
+            drawBigKnob(g, d.xc, cy, d.control->norm(), 0.50, d.centred, d.ink, isDim);
+            g.centre(x0, 12, d.row, d.label, isDim ? colours::dim : (active ? primary : muted), active);
+            if (!d.control->isEditing())
+            {
+                const String val = d.customValue ? d.customValue() : show(d.id);
+                g.centre(x0 - 2, 16, d.row + 5, val, isDim ? muted : cream, true);
+            }
+        }
     }
 
-    // ---- paint, timer -------------------------------------------------------------------------------------------
-    void paint(Graphics& g) override { g.fillAll(bg); }
-    void paintLayer(Graphics& g)
+    void refreshSheet()
     {
-        g.setImageResamplingQuality(Graphics::lowResamplingQuality), g.drawImageAt(riso::backdrop(), 0, 0);
-        text(g, "magnitude", 856, 16, muted), text(g, show("magnitude"), 1255, 16, primary, 12, true);
-        text(g, "daveydidit", 1344, 16, colours::dim), hline(g, 24, 48, 1392);
-        for (int i = 1; i < 6; ++i)
-            arrow(g, colX(i) - 14, 70), vline(g, colX(i) - 9, 100, columnH - 44);
-        hline(g, 24, columnTop + columnH, 1392);
-        paintMaster(g);
+        sheetDirty = false;
+        CellGrid g(COLS, ROWS);
+        const bool bypassed = on("bypass");
+
+        // ---- Row 1: Bare family header (NO divider line underneath, NO meters, NO dB readout) ----
+        // ("snap" title is drawn in Inter Medium in paint() at col 3, row 1.)
+        g.put(prevCol, headerRow, "<", hot(prevKey) ? primary : muted);
+        auto pname = presetName();
+        if (pname.length() > nameW)
+            pname = pname.substring(0, nameW - 2) + "..";
+        g.centre(nameCol, nameW, headerRow, pname, hot(nameKey) ? cream : primary, true);
+        g.put(nextCol, headerRow, ">", hot(nextKey) ? primary : muted);
+
+        const bool moreOpen = openView == View::master;
+        g.put(moreCol + 1, headerRow, "more", moreOpen ? cream : (hot(moreKey) ? primary : muted), moreOpen);
+        g.right(brandRightCol, headerRow, "daveydidit", colours::dim);
+
+        // ---- Rows 3..30: Stage (Unified Drum Visualizer OR 1-click Detail / Master drawer) ----
+        if (openView == View::none)
+        {
+            unifiedViz.paint(g, stageCol, stageTopRow, stageCols, stageRows);
+        }
+        else
+        {
+            // Shared detail tab bar on row 3
+            for (int i = 0; i < 7; ++i)
+            {
+                const bool active = (int) openView == i;
+                const Colour ink = i < 6 ? moduleInks[(size_t) i] : cream;
+                g.put(tabCol[i], detailTabRow, tabLabel[i], active ? ink : (hot(tabKeys[(size_t) i]) ? primary : muted), active);
+                if (active)
+                    g.underlineBar(tabCol[i], (int) std::strlen(tabLabel[i]), detailTabRow + 1, ink);
+            }
+            g.put(54, detailTabRow, u("·"), colours::dim);
+
+            const bool lockedNow = proc.locked((int) openView);
+            const Colour lockInk = (int) openView < 6 ? moduleInks[(size_t) openView] : cream;
+            g.put(122, detailTabRow, lockedNow ? u("■") : u("□"), lockedNow ? lockInk : (hot(detailLockKey) ? primary : muted));
+            g.put(124, detailTabRow, lockedNow ? "locked" : "lock", lockedNow ? lockInk : (hot(detailLockKey) ? primary : muted), lockedNow);
+            g.put(135, detailTabRow, u("×"), hot(detailCloseKey) ? primary : muted);
+
+            if (openView != View::master)
+            {
+                const int m = (int) openView;
+                const bool mDim = !on(modules[(size_t) m].onId.data()) || bypassed;
+                const Colour mInk = moduleInks[(size_t) m];
+
+                // Focused per-module braille visualizer centered on rows 8..14 (cols 56..84)
+                moduleVizs[(size_t) m]->paintToGrid(g, 56, detailVizRow, mInk);
+
+                if (openView == View::subHiss)
+                {
+                    for (int t = 0; t < 2; ++t)
+                    {
+                        const int tx = t == 0 ? 4 : 10;
+                        const String lbl = t == 0 ? "sub" : "hiss";
+                        const bool act = subTab == t;
+                        const Colour tInk = t == 0 ? mInk : hissInk;
+                        g.put(tx, detailOptionRow, lbl, mDim ? colours::dim : (act ? tInk : (hot(subLayerKeys[(size_t) t]) ? primary : muted)), act);
+                        if (act)
+                            g.underlineBar(tx, lbl.length(), detailOptionRow + 1, mDim ? colours::dim : tInk);
+                    }
+                    drawSteppersAndToggles(g, m, mDim);
+                    drawDetailDialList(g, subTabDials[(size_t) subTab], mDim);
+                }
+                else
+                {
+                    if (openView == View::shift)
+                    {
+                        const float a = raw("shift_amt") * raw("magnitude") * 1.0e-4f, b = raw("shift_balance");
+                        const float semis = shiftConstants::maxSemitones * a * std::abs(a), sign = on("shift_invert") ? -1.0f : 1.0f;
+                        const float freq = semis * sign * (1.0f - jmax(0.0f, b)), form = semis * (1.0f + jmin(0.0f, b));
+                        const auto st = [](float v) { return format(spec("hiss_pitch"), std::abs(v) < 0.05f ? 0.0f : v); };
+                        g.put(4, detailOptionRow, "freq " + st(freq) + u(" · form ") + st(form), mDim ? colours::dim : muted);
+                    }
+                    else if (openView == View::press)
+                    {
+                        const float down = proc.display.pressDownDb.load(std::memory_order_relaxed);
+                        const float up = proc.display.pressUpDb.load(std::memory_order_relaxed);
+                        g.right(135, detailOptionRow, "down " + format(spec("in_gain"), down) + u(" · up ") + format(spec("in_gain"), up),
+                                mDim ? colours::dim : muted);
+                    }
+                    else if (openView == View::push)
+                    {
+                        const float lim = proc.display.pushLimitDb.load(std::memory_order_relaxed);
+                        g.right(135, detailOptionRow, "limit " + format(spec("in_gain"), lim), mDim ? colours::dim : muted);
+                    }
+                    drawSteppersAndToggles(g, m, mDim);
+                    drawDetailDialList(g, detailDials[m], mDim);
+                }
+            }
+            else
+            {
+                // Master / More drawer
+                // Row 6: Signal chain order (draggable chips)
+                g.put(4, 6, "chain", muted);
+                g.put(13, 6, "sub/hiss", on("subhiss_on") ? moduleInks[0] : colours::dim);
+                g.put(24, 6, u("→"), colours::dim);
+                for (int slot = 0; slot < 4; ++slot)
+                {
+                    // Find which middle module occupies slot+1
+                    int mod = 1;
+                    for (int m = 1; m < 5; ++m)
+                        if (shownOrder[(size_t) m] == slot + 1)
+                            mod = m;
+                    auto* chip = chainChips[(size_t) (mod - 1)];
+                    const bool active = hot(chip) || draggingChip == mod;
+                    const bool mOn = on(modules[(size_t) mod].onId.data());
+                    const int x = chainSlotCol[slot];
+                    const Colour ink = mOn ? moduleInks[(size_t) mod] : colours::dim;
+                    if (active)
+                        for (int k = 0; k < chainChipW; ++k)
+                            g.put(x + k, 6, " ", primary, false, tag);
+                    g.put(x + 1, 6, u("⠿"), active ? primary : colours::dim, false, active ? tag : Colour {});
+                    g.centre(x + 2, chainChipW - 4, 6, String(modules[(size_t) mod].name.data()), active ? primary : ink, active || mOn);
+                    g.put(x + chainChipW + 3, 6, u("→"), colours::dim);
+                }
+                g.put(114, 6, "push", on("push_on") ? moduleInks[5] : colours::dim);
+
+                // Row 9: EQ, steppers, clip
+                drawSteppersAndToggles(g, (int) View::master, bypassed);
+                if (proc.clipping() && on("clip_on") && !bypassed)
+                    g.put(130, 9, u("●"), moduleInks[(size_t) Module::drive]);
+
+                // Rows 11..23: 8 Master dials
+                drawDetailDialList(g, detailDials[(int) View::master], bypassed);
+
+                // Row 26: All 7 locks
+                g.put(4, 26, "locks", muted);
+                for (int i = 0; i < lockCount; ++i)
+                {
+                    const bool lk = proc.locked(i);
+                    const String nm = i < 6 ? String(modules[(size_t) i].name.data()) : String("master");
+                    const Colour ink = i < 6 ? moduleInks[(size_t) i] : cream;
+                    const bool h = hot(masterLockKeys[(size_t) i]);
+                    g.put(lockCol[i], 26, lk ? u("■") : u("□"), lk ? ink : (h ? primary : muted));
+                    g.put(lockCol[i] + 2, 26, nm, lk ? ink : (h ? primary : muted), lk);
+                }
+
+                // Row 28: Session controls
+                for (int i = 0; i < 2; ++i)
+                {
+                    const bool cur = snapshot == i;
+                    const String lbl = String::charToString((juce_wchar) ('A' + i));
+                    if (cur)
+                        g.put(5 + 3 * i, 28, lbl, bg, true, cream);
+                    else
+                        g.put(5 + 3 * i, 28, lbl, hot(snapKeys[(size_t) i]) ? primary : (proc.hasSnapshot(i) ? muted : colours::dim));
+                }
+                g.put(12, 28, "randomize", hot(randomKey) ? primary : muted);
+                g.put(24, 28, "match", hot(matchKey) ? primary : muted);
+                g.put(33, 28, "save", hot(saveKey) ? primary : muted);
+                g.put(40, 28, "undo", proc.undoManager.canUndo() ? (hot(undoKey) ? primary : secondary) : colours::dim);
+                g.put(47, 28, "redo", proc.undoManager.canRedo() ? (hot(redoKey) ? primary : secondary) : colours::dim);
+                g.put(54, 28, "browse", hot(browseKey) ? primary : muted);
+
+                const bool ll = on("low_latency");
+                g.put(64, 28, ll ? u("■") : u("□"), ll ? cream : (hot(lowLatKey) ? primary : muted));
+                g.put(66, 28, "low lat", ll ? cream : (hot(lowLatKey) ? primary : muted), ll);
+
+                const bool ov = on("oversampling");
+                g.put(76, 28, ov ? u("■") : u("□"), ov ? cream : (hot(osKey) ? primary : muted));
+                g.put(78, 28, "os", ov ? cream : (hot(osKey) ? primary : muted), ov);
+
+                g.put(84, 28, "scale", muted);
+                g.put(91, 28, "<", hot(scalePrevKey) ? primary : muted);
+                g.centre(93, 6, 28, String(currentScalePercent()) + "%", cream, true);
+                g.put(100, 28, ">", hot(scaleNextKey) ? primary : muted);
+
+                g.put(105, 28, bypassed ? u("■") : u("□"), bypassed ? moduleInks[(size_t) Module::drive] : (hot(bypassKey) ? primary : muted));
+                g.put(107, 28, "bypass", bypassed ? moduleInks[(size_t) Module::drive] : (hot(bypassKey) ? primary : muted), bypassed);
+            }
+        }
+
+        // ---- Rows 33..41: Bottom 7-dial main deck (always visible & live) ----
+        // Magnitude macro (xc = 14)
+        const bool magHot = hot(magControl);
+        g.centre(magXc - 7, 14, deckLabelRow, "magnitude", bypassed ? colours::dim : (magHot ? primary : muted), magHot);
+        drawBigKnob(g, magXc, deckCy, magControl->norm(), 0.68, false, cream, bypassed);
+        if (!magControl->isEditing())
+            g.centre(magXc - 7, 14, deckValRow, show("magnitude"), bypassed ? muted : cream, true);
+
+        // Quiet vertical hairline between Magnitude and the 6-module chain
+        g.vRule(dividerCol, deckLabelRow, deckValRow + 1);
+
+        // Six modules in live chain order
+        for (int m = 0; m < 6; ++m)
+        {
+            const int slot = shownOrder[(size_t) m];
+            const int xc = slotXc[slot];
+            const auto& info = modules[(size_t) m];
+            const bool isOn = on(info.onId.data());
+            const bool isDim = !isOn || bypassed;
+            const bool isOpen = (int) openView == m;
+            const Colour ink = moduleInks[(size_t) m];
+            const String nm(info.name.data());
+            const int start = xc - (nm.length() + 2) / 2;
+
+            const bool pHot = hot(powerKeys[(size_t) m]);
+            const bool nHot = hot(nameKeys[(size_t) m]);
+            const bool dHot = hot(amtControls[(size_t) m]);
+
+            g.put(start, deckLabelRow, isOn ? u("■") : u("□"), isOn ? (bypassed ? colours::dim : ink) : (pHot ? primary : colours::dim));
+            g.put(start + 2, deckLabelRow, nm, isOpen ? ink : (isDim ? colours::dim : (nHot || dHot ? primary : muted)), isOpen || nHot);
+
+            const bool two = m == (int) Module::subHiss;
+            const double innerNorm = two ? (double) amtControls[(size_t) m]->norm(1) : -1.0;
+            drawBigKnob(g, xc, deckCy, amtControls[(size_t) m]->norm(0), 0.68, m == (int) Module::shift, ink, isDim, innerNorm, hissInk,
+                        two && subTab == 1);
+
+            if (!amtControls[(size_t) m]->isEditing())
+                g.centre(xc - 8, 16, deckValRow, amountMainValue((Module) m), isDim ? muted : cream, true);
+
+            if (!isOn)
+                g.centre(xc - 8, 16, deckSubRow, "off", colours::dim);
+            else if (two)
+                g.centre(xc - 8, 16, deckSubRow, (subTab == 0 ? "hiss " : "sub ") + show(subTab == 0 ? "hiss_amt" : "sub_amt"),
+                         isDim ? colours::dim : muted);
+            else if (proc.locked(m))
+                g.centre(xc - 8, 16, deckSubRow, "locked", isDim ? colours::dim : ink);
+        }
+
+        // Bottom family hairline (row 43, cols 3..137)
+        g.hRule(3, 137, bottomRuleRow);
+
+        sheet.show(g, *this, getLocalBounds());
     }
+
+    // ---- JUCE overrides & 30 Hz timer ----------------------------------------------------------------------
+    void paint(Graphics& g) override
+    {
+        sheet.paint(g, getLocalBounds());
+        // Lowercase "snap" title in Inter Medium at col 3, row 1 (matching Rust, Arsonist, Pitch and site .ptitle)
+        const float sx = (float) getWidth() / (float) COLS;
+        const float sy = (float) getHeight() / (float) ROWS;
+        const Rectangle<float> titleArea((float) titleCol * sx, (float) headerRow * sy, 14.0f * sx, sy);
+        g.setColour(hot(titleKey) ? cream : primary);
+        g.setFont(Font(FontOptions(titleFace()).withPointHeight(1.8f * sx)));
+        g.drawText("snap", titleArea, Justification::centredLeft, false);
+    }
+
     void resized() override
     {
-        const float s = (float) getWidth() / W;
-        layer.setTransform(AffineTransform::scale(s, (float) getHeight() / H));
-        proc.apvts.state.setProperty("ui_scale", s, nullptr);
+        const float sx = (float) getWidth() / (float) W;
+        const float sy = (float) getHeight() / (float) H;
+        layer.setTransform(AffineTransform::scale(sx, sy));
+        proc.apvts.state.setProperty("ui_scale", sx, nullptr);
+        markDirty();
     }
-    void repaintAll() { layer.repaint(); }
+
     void timerCallback() override
     {
         auto& d = proc.display;
-        // No audio flowing (the host stopped, or silence): every visualizer settles and stops.
         const unsigned blocks = d.blocks.load(std::memory_order_relaxed);
         const bool flowing = blocks != lastBlocks;
         lastBlocks = blocks;
@@ -875,83 +1189,66 @@ struct Editor : AudioProcessorEditor, Timer
                         d.pushIn.exchange(0), d.pushAdded.exchange(0), flowing };
         if (!flowing)
             levels = { .flowing = false };
-        for (auto& c : columns)
-            c.viz->update(levels);
 
-        // Meters: BS.1770 short-term loudness of the input and output.
-        const float outDb = applyMagnitude(spec("out_gain"), raw("out_gain"), raw("magnitude") * 0.01f);
-        const float in = proc.inputLufs(), pre = proc.preOutputLufs(), out = pre <= LoudnessMeter::silence ? pre : pre + outDb;
-        const auto norm = [](float v) { return jlimit(0.0f, 1.0f, (v + 60) / 60); };
-        if (std::abs(in - lufsIn) >= 0.05f || std::abs(out - lufsOut) >= 0.05f)
-            lufsIn = in, lufsOut = out, meterIn = norm(in), meterOut = norm(out), layer.repaint(metersArea());
-
-        // The hovered control's tip, for screen readers (the window has no help line).
-        auto* under = Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-        if (under != nullptr && !layer.isParentOf(under))
-            under = nullptr;
-        String line = defaultTip;
-        for (auto* c = under; c != nullptr && c != &layer; c = c->getParentComponent())
+        const bool bypassed = on("bypass");
+        bool vizChanged = false;
+        if (unifiedViz.update(levels))
+            vizChanged = true;
+        for (int m = 0; m < 6; ++m)
         {
-            if (auto* control = dynamic_cast<Control*>(c))
-            {
-                auto& q = control->param(control->active);
-                line = control->hint.isNotEmpty() ? control->hint : control->getTitle();
-                line << u(" \xc2\xb7 ") << format(spec(q.paramID.toRawUTF8()), q.convertFrom0to1(q.getValue()))
-                     << u(" \xc2\xb7 drag, shift fine, alt-click reset, double-click types");
-                break;
-            }
-            if (auto* k = dynamic_cast<Key*>(c))
-            {
-                line = k->hint.isNotEmpty() ? k->hint : k->getTitle();
-                break;
-            }
+            const bool mDim = !on(modules[(size_t) m].onId.data()) || bypassed;
+            moduleVizs[(size_t) m]->dim = mDim;
+            moduleVizs[(size_t) m]->tab = subTab;
+            if (moduleVizs[(size_t) m]->update(levels))
+                if ((int) openView == m)
+                    vizChanged = true;
         }
-        if (line != tip)
-            tip = line, setHelpText(line);
 
-        // Everything else repaints when what it shows changes.
         String state;
         state << proc.apvts.state.getProperty("order").toString() << currentKey() << (int) proc.clipping() << (int) browser.isVisible()
-              << (proc.undoManager.canUndo() ? "u" : "") << (proc.undoManager.canRedo() ? "r" : "");
+              << (int) openView << subTab << snapshot << (proc.undoManager.canUndo() ? "u" : "") << (proc.undoManager.canRedo() ? "r" : "");
         for (int i = 0; i < lockCount; ++i)
             state << (int) proc.locked(i);
-        for (int i = 0; i < (int) snapKeys.size(); ++i)
+        for (int i = 0; i < 2; ++i)
             state << (int) proc.hasSnapshot(i);
-        state << roundToInt(d.pressDownDb.load() * 10) << roundToInt(d.pressUpDb.load() * 10) << roundToInt(d.pushLimitDb.load() * 10);
-        if (hovered.getComponent() != under)
-        {
-            hovered = under;
-            for (auto& cell : cells)
-                cell.repaint();
-        }
-        bool changed = state != drawnState;
+        state << roundToInt(d.pressDownDb.load(std::memory_order_relaxed) * 10)
+              << roundToInt(d.pressUpDb.load(std::memory_order_relaxed) * 10)
+              << roundToInt(d.pushLimitDb.load(std::memory_order_relaxed) * 10);
+
+        bool changed = sheetDirty || vizChanged || state != drawnState;
         const auto& params = proc.getParameters();
-        drawnParams.resize((size_t) params.size(), -1);
+        drawnParams.resize((size_t) params.size(), -1.0f);
         for (int i = 0; i < params.size(); ++i)
             if (const float v = params[i]->getValue(); v != drawnParams[(size_t) i])
                 drawnParams[(size_t) i] = v, changed = true;
+
         if (!changed)
             return;
+
         drawnState = state;
-        if (dragging < 0 && shown != slots())
-            shown = slots(), place();
+        if (draggingChip < 0 && shownOrder != slotsFromProc())
+        {
+            shownOrder = slotsFromProc();
+            placeDeck();
+            placeChainChips();
+        }
         for (int m = 0; m < 6; ++m)
         {
-            auto& c = columns[(size_t) m];
-            c.dim = !on(modules[(size_t) m].onId.data()) || on("bypass");
-            c.viz->dim = c.dim;
-            for (auto* part : c.parts)
-                if (auto* control = dynamic_cast<Control*>(part))
-                    control->dim = c.dim;
-            for (auto* part : cells[(size_t) m].getChildren())
-                if (auto* control = dynamic_cast<Control*>(part))
-                    control->dim = c.dim;
+            const bool mDim = !on(modules[(size_t) m].onId.data()) || bypassed;
+            amtControls[(size_t) m]->dim = mDim;
+            for (auto& dd : detailDials[m])
+                dd.control->dim = mDim;
         }
-        layoutTopBar();
-        repaintAll();
+        for (int t = 0; t < 2; ++t)
+            for (auto& dd : subTabDials[(size_t) t])
+                dd.control->dim = !on("subhiss_on") || bypassed;
+        for (auto& dd : detailDials[(int) View::master])
+            dd.control->dim = bypassed;
+        magControl->dim = bypassed;
+
+        refreshSheet();
     }
 };
-
 } // namespace
 } // namespace snap::ui
 

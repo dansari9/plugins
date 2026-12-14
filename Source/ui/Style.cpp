@@ -15,6 +15,12 @@ Font mono(float size, bool bold)
     return Font(FontOptions(faces[bold ? 1 : 0]).withPointHeight(size).withFallbackEnabled(false));
 }
 
+Typeface::Ptr titleFace()
+{
+    static const Typeface::Ptr face = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
+    return face;
+}
+
 // Geist Mono's ascent + descent is 1.3 em, so a box that tall, centred, puts the baseline where the mockup's text has it.
 void text(Graphics& g, const String& s, float x, float y, Colour c, float size, bool bold, float width, Justification j)
 {

@@ -33,19 +33,26 @@ public:
 
     Kind kind;
     juce::String label, hint;    // label: a dial's name (drawn by small dials)
-    bool centred = false, dim = false;
+    bool centred = false, dim = false, transparentPaint = false;
     float knob = 44;                      // a dial's arc size: 44, or 72 for master in / out
     bool heavy = false;                   // a lower band's bar: its name row above, the bar in the bottom 16 px
     juce::Colour arcInk {};               // an amount dial's one ink (its column's)
     int active = 0;                       // the parameter a drag, wheel or typed value moves (range: nearest handle)
-    std::function<void(int)> onPick;      // amount with two rings: a click picked ring 0 (inner) or 1 (outer)
+    std::function<void(int)> onPick;      // amount with two rings: a click picked ring 0 (outer) or 1 (inner)
+    std::function<void()> onActivity;     // notified on mouse enter/exit/focus/drag so grid sheet can highlight
     std::function<juce::String()> valueText; // optional replacement for the value under a small dial
     juce::RangedAudioParameter& param(int i = 0) const { return *params[(size_t) i]; }
     float norm(int i = 0) const { return params[(size_t) i]->getValue(); }
+    bool isDragging() const { return dragging; }
+    bool isEditing() const { return field.isVisible(); }
     void edit();                      // opens the value field
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    void mouseEnter(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    void focusGained(FocusChangeType) override;
+    void focusLost(FocusChangeType) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
@@ -82,14 +89,20 @@ public:
     std::function<void(juce::Graphics&, Key&)> draw;
     std::function<bool()> on; // toggle / radio state, for screen readers
     std::function<void(int)> onStep; // a choice: the arrow keys and the wheel step it (+1 right / up)
+    std::function<void()> onActivity;
     juce::String hint;
     Role role;
     void paint(juce::Graphics& g) override
     {
+        if (!draw)
+            return;
         const Lattice lattice(*this);
-        if (draw)
-            draw(g, *this);
+        draw(g, *this);
     }
+    void mouseEnter(const juce::MouseEvent&) override { if (onActivity) onActivity(); }
+    void mouseExit(const juce::MouseEvent&) override { if (onActivity) onActivity(); }
+    void focusGained(FocusChangeType) override { if (onActivity) onActivity(); }
+    void focusLost(FocusChangeType) override { if (onActivity) onActivity(); }
     void mouseUp(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed(const juce::KeyPress&) override;

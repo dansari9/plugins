@@ -9,8 +9,17 @@ namespace snap::ui
 {
 namespace colours
 {
-inline const juce::Colour bg { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a }, secondary { 0xffbcbcbc }, rule { 0xff2a2a2a },
-    dim { 0xff454545 }, accent { 0xffff3d1f }, tag { 0xff1c1c1c };
+inline const juce::Colour bg { 0xff0d0d0d }, primary { 0xffececec }, cream { 0xffefe6d2 }, muted { 0xff7a7a7a }, secondary { 0xffbcbcbc },
+    rule { 0xff2c2c2c }, rule2 { 0xff2a2a2a }, dim { 0xff454545 }, accent { 0xffff3d1f }, tag { 0xff1c1c1c },
+    faceHi { 0xff2d2c30 }, faceLo { 0xff201f23 }, hissInk { 0xff8da6ff };
+inline const juce::Colour moduleInks[6] {
+    juce::Colour { 0xff5b7cff }, // sub/hiss (cobalt)
+    juce::Colour { 0xff2fd3c4 }, // shift (aqua)
+    juce::Colour { 0xffa98bff }, // space (lilac)
+    juce::Colour { 0xffffc83d }, // press (gold)
+    juce::Colour { 0xffff6a2f }, // drive (vermilion)
+    juce::Colour { 0xffc8c0b4 }, // push (warm silver-cream)
+};
 } // namespace colours
 
 // A switched-off module draws one step darker.
@@ -27,6 +36,8 @@ inline juce::Colour dimmed(juce::Colour c, bool dim)
 }
 
 juce::Font mono(float size, bool bold = false); // Geist Mono Regular / SemiBold, size in px (em)
+juce::Typeface::Ptr titleFace();                // Inter Medium, for the family header title
+
 inline juce::String u(const char* utf8) { return juce::String::fromUTF8(utf8); }
 inline float textWidth(const juce::String& s, float size = 12) { return (float) s.length() * size * 0.6f; } // monospaced advance
 
