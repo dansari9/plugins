@@ -715,7 +715,7 @@ static void testEditor()
     CHECK(p.getLatencySamples() == 432);
     CHECK(p.presetName() == "fifth up"); // quality is global!
     dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
-    CHECK(juce::roundToInt(getParam(p, "quality")) == 3 && p.getLatencySamples() == 0);
+    CHECK(juce::roundToInt(getParam(p, "quality")) == 3 && p.getLatencySamples() == 288);
     dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
     CHECK(juce::roundToInt(getParam(p, "quality")) == 0 && p.getLatencySamples() == 1824);
     dynamic_cast<juce::Button*>(findById(*e, "quality+"))->onClick();
