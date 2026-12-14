@@ -340,6 +340,8 @@ struct Grain
     float gl = 0, gr = 0, pitch = 0;
     float peak = 0.5f, attack = 1, decay = 1;
     float invDuty = 1, expRise = 0, expDecay = 0; // shape & tilt: active window fraction and exponential attack/decay rates
+    float envGain = 1, wRef = 0.5f; // energy-based envelope loudness compensation and overlap weight
+    bool shaped = false;
     unsigned tag = 0;
     int shape = 0, fade = 0;   // fade: a stolen grain's linear release length (samples), 0 = not stolen
     int level = 0;
@@ -433,6 +435,7 @@ struct StarlingProcessor::Engine
     std::array<Grain, starling::maxGrains + tail> grains {};
     int voiceCount = 0, stolen = 0;
     std::array<float, 1025> env[starling::numWindows] {}, taps {}, expTab {}; // immutable windows; sin^2 pitch taps; exp(-8x) decay table
+    std::array<float, 65> envEnergy[starling::numWindows] {}, envMean[starling::numWindows] {}; // quadrature tables for envelope RMS & mean vs exp rate (0..8)
     Onset onsets[2];
     float fastRelease = 0, slowAttack = 0, slowRelease = 0, freezeStep = 0, ccGlide = 0;
     int holdoff = 0;
@@ -470,6 +473,7 @@ struct StarlingProcessor::Engine
     bool quietTelemetry = false; // no audio in or out this block: the editor's telemetry holds still
     float lastOutputPeak = 0;
     float lowpass = 0, highpass = 0, dcCoef = 0, outputDcCoef = 0; // the fixed feedback band and DC blockers
+    float limEnv = 0, limPrev[2] {}, limRel = 0; // stereo-linked zero-latency true-peak safety guard on wet output
     SmoothedValue<float> mix, gain, verb, width, feedback, power;
     std::array<Azimuth, 7> buses;    // binaural; they run while any grain is routed to them (`spatial` grains)
     int spatial = 0;
@@ -499,6 +503,7 @@ struct StarlingProcessor::Engine
         inputAttack = (float) (1 - std::exp(-1 / (0.01 * fs))), inputRelease = (float) (1 - std::exp(-1 / (2.0 * fs)));
         meterDecay = std::pow(0.9995f, (float) (48000 / fs)); // the same 42 ms fall at every rate
         lowpass = coefficient(4000, fs), highpass = coefficient(30, fs), dcCoef = coefficient(20, fs), outputDcCoef = coefficient(8, fs);
+        limRel = (float) std::exp(-1.0 / (0.005 * fs));
         for (auto* s : { &mix, &gain, &verb, &width, &feedback, &power }) s->reset(fs, 0.02);
         for (size_t j = 0; j < taps.size(); ++j)
         {
@@ -506,6 +511,21 @@ struct StarlingProcessor::Engine
             expTab[j] = (float) std::exp(-8.0 * (double) j / 1024);
             for (int shape = 0; shape < starling::numWindows; ++shape) env[shape][j] = (float) starling::window(shape, (double) j / 1024, 0.5);
         }
+        for (int shape = 0; shape < starling::numWindows; ++shape)
+            for (int ki = 0; ki <= 64; ++ki)
+            {
+                const double k = ki * 8.0 / 64.0;
+                double sum2 = 0.0, sum1 = 0.0;
+                for (int m = 0; m < 256; ++m)
+                {
+                    const double u = (m + 0.5) / 256.0;
+                    const double w = starling::window(shape, 0.5 + 0.5 * u, 0.5) * std::exp(-k * u);
+                    sum2 += w * w;
+                    sum1 += w;
+                }
+                envEnergy[shape][(size_t) ki] = (float) (sum2 / 256.0);
+                envMean[shape][(size_t) ki] = (float) (sum1 / 256.0);
+            }
     }
     void reset(starling::Feed& feed)
     {
@@ -516,6 +536,7 @@ struct StarlingProcessor::Engine
         heldCount = 0, velocity = 1, now = 0, overlap = 0, level = inputLevel = 0, lastNote = 60;
         quality = -1, qualityFade = 0;
         std::fill(std::begin(meters), std::end(meters), 0.0f);
+        limEnv = 0.0f, limPrev[0] = limPrev[1] = 0.0f;
         feed.note.store(60), feed.time.store(0), feed.events.store(0);
         std::fill(std::begin(cc), std::end(cc), -1.0f), std::fill(std::begin(ccTarget), std::end(ccTarget), -1.0f);
         for (auto& r : fbRing) std::fill(std::begin(r), std::end(r), 0.0f);
@@ -565,6 +586,12 @@ struct StarlingProcessor::Engine
     {
         const float at = jlimit(0.0f, 1024.0f, x * 1024);
         const int j = jmin(1023, (int) at);
+        return t[(size_t) j] + (at - (float) j) * (t[(size_t) j + 1] - t[(size_t) j]);
+    }
+    static float lookup65(const std::array<float, 65>& t, float k)
+    {
+        const float at = jlimit(0.0f, 64.0f, k * 8.0f);
+        const int j = jmin(63, (int) at);
         return t[(size_t) j] + (at - (float) j) * (t[(size_t) j + 1] - t[(size_t) j]);
     }
 
@@ -681,6 +708,23 @@ struct StarlingProcessor::Engine
             g->expDecay = (float) (6.5 * s * (1.0 - tilt)), g->expRise = (float) jmin(8.0, (6.5 * s + 4.5) * tilt);
         else
             g->expRise = 0.0f, g->expDecay = (float) (6.5 * s);
+        // Energy-based envelope loudness compensation: matches RMS energy to the unshaped base window (capped at +12 dB),
+        // latched per grain so knob movement never clicks or zippers active grains.
+        g->shaped = v[Shape] > 0.0f || std::abs(v[Tilt]) > 0.0f;
+        if (g->shaped)
+        {
+            const double meanW2 = duty * ((double) g->peak * lookup65(envEnergy[g->shape], g->expRise)
+                                          + (1.0 - (double) g->peak) * lookup65(envEnergy[g->shape], g->expDecay));
+            const double meanW1 = duty * ((double) g->peak * lookup65(envMean[g->shape], g->expRise)
+                                          + (1.0 - (double) g->peak) * lookup65(envMean[g->shape], g->expDecay));
+            const double baseE = (double) envEnergy[g->shape][0], baseM = (double) envMean[g->shape][0];
+            g->envGain = (float) jmin(4.0, std::sqrt(baseE / jmax(1.0e-6, meanW2)));
+            const double rL1 = jlimit(0.05, 1.0, (double) g->envGain * meanW1 / baseM);
+            const double coh = jlimit(0.0, 1.0, 1.0 - (separation() + (pitched() ? 1.0 : 0.0)));
+            g->wRef = (float) (baseM * (1.0 + coh * (std::pow(rL1, 0.65) - 1.0)));
+        }
+        else
+            g->envGain = 1.0f, g->wRef = 0.5f;
         g->shifted = shifted && std::abs(r - 1) > 1e-8, g->pitch = (float) st;
         g->step = shifted ? dir : dir * r;
         g->pos = shifted ? (reverse ? start + size : start) : (reverse ? start + dur * r : start);
@@ -697,7 +741,7 @@ struct StarlingProcessor::Engine
         // Pan: the stream's side of the width plus a random spread; equal power, unity in the middle.
         const double pan = jlimit(-1.0, 1.0, (side == 0 ? -0.6 : lanes == 2 ? 0.6 : 1.2 * side / (lanes - 1) - 0.6) * stereo + (2 * random() - 1) * jmin(1.0, 0.25 + 0.7 * macro(Motion)));
         const double angle = (pan + 1) * pi / 4;
-        const float amp = heldNote >= 0 ? velocities[(size_t) heldNote] : velocity;
+        const float amp = (heldNote >= 0 ? velocities[(size_t) heldNote] : velocity) * g->envGain;
         g->gl = (float) (amp * std::cos(angle) * std::sqrt(2.0)), g->gr = (float) (amp * std::sin(angle) * std::sqrt(2.0));
         g->bus = -1;
         if (v[Space] > .5f) // binaural: equal power between the two nearest of seven azimuths
@@ -847,14 +891,17 @@ struct StarlingProcessor::Engine
                 {
                     const float m = w[j] * 0.5f * (audio[0][j] + audio[1][j]);
                     out[2 + g.bus][j] += g.gl * m, out[3 + g.bus][j] += g.gr * m;
-                    weights[j] += w[j];
                 }
             else
                 for (int j = 0; j < length; ++j)
-                {
                     out[0][j] += w[j] * g.gl * audio[0][j], out[1][j] += w[j] * g.gr * audio[1][j];
-                    weights[j] += w[j];
-                }
+            if (g.shaped)
+            {
+                const float wr = g.wRef;
+                for (int j = 0; j < length; ++j) weights[j] += wr;
+            }
+            else
+                for (int j = 0; j < length; ++j) weights[j] += w[j];
         }
     }
 
@@ -1005,7 +1052,9 @@ struct StarlingProcessor::Engine
                         auto& g = grains[(size_t) k];
                         if (g.wait > 0) { --g.wait; continue; }
                         trace(g, feed, now, capture.head);
-                        const float w = envelope(g) * (g.fade > 0 ? (float) g.left / (float) g.fade : 1.0f);
+                        const float fade = g.fade > 0 ? (float) g.left / (float) g.fade : 1.0f;
+                        const float w = envelope(g) * fade;
+                        const float wr = g.shaped ? g.wRef * fade : w;
                         g.phase += g.inc, --g.left;
                         float l, r;
                         if (!g.shifted) capture.read(g.pos, g.level, l, r, capture.head), g.pos += g.step;
@@ -1026,7 +1075,7 @@ struct StarlingProcessor::Engine
                             const float m = w * 0.5f * (l + r); // binaural grains are mono points
                             bus[g.bus] += g.gl * m, bus[g.bus + 1] += g.gr * m;
                         }
-                        weight += w;
+                        weight += wr;
                         if (g.left == 0) stolen -= g.fade > 0 ? 1 : 0, spatial -= g.bus >= 0 ? 1 : 0, g = grains[(size_t) --voiceCount], --k;
                     }
                 }
@@ -1114,9 +1163,26 @@ struct StarlingProcessor::Engine
                 // Remove subsonic drift left by long, frozen windows and a modulated reverb tail.
                 for (int c = 0; c < 2; ++c) y[c] -= outputDc[c].low(y[c], outputDcCoef);
                 const float m = mix.getNextValue(), out = gain.getNextValue();
-                if (outs == 1) y[0] = 0.5f * (y[0] + y[1]);
+                float wet[2] { y[0] * out, y[1] * out };
+                {
+                    const float s0 = 0.95f * (wet[0] - limPrev[0]), s1 = 0.95f * (wet[1] - limPrev[1]);
+                    limPrev[0] = wet[0], limPrev[1] = wet[1];
+                    const float pkSq = jmax(wet[0] * wet[0] + s0 * s0, wet[1] * wet[1] + s1 * s1);
+                    limEnv *= limRel;
+                    if (limEnv < 1e-15f) limEnv = 0.0f;
+                    constexpr float limThresh = 0.68f, limHead = 0.20f, limThreshSq = limThresh * limThresh;
+                    if (pkSq > limThreshSq && pkSq > limEnv * limEnv)
+                        limEnv = std::sqrt(pkSq);
+                    if (limEnv > limThresh)
+                    {
+                        const float target = limThresh + limHead * std::tanh((limEnv - limThresh) / limHead);
+                        const float lg = target / limEnv;
+                        wet[0] *= lg, wet[1] *= lg;
+                    }
+                }
+                if (outs == 1) wet[0] = 0.5f * (wet[0] + wet[1]);
                 for (int c = 0; c < outs; ++c)
-                    buffer.setSample(c, t, exactlyEqual(m, 0.0f) ? dry[c] : exactlyEqual(m, 1.0f) ? y[c] * out : dry[c] + m * (y[c] * out - dry[c]));
+                    buffer.setSample(c, t, exactlyEqual(m, 0.0f) ? dry[c] : exactlyEqual(m, 1.0f) ? wet[c] : dry[c] + m * (wet[c] - dry[c]));
                 for (int c = 0; c < 2; ++c) meters[c] = jmax(std::abs(buffer.getSample(jmin(c, outs - 1), t)), meters[c] * meterDecay);
                 meters[2] = jmax(sideFrames[i], meters[2] * meterDecay);
             }
@@ -1272,9 +1338,9 @@ const starling::Preset starling::presets[] {
     // organ: tone lock over a slowly walking anchor; short grains, because overlapped wavetable reads of
     // inharmonic input partly cancel (scan 100% would read time-aligned copies: a plain delay).
     {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0}},
-    {"organ",    {100,3.5f,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
     {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0}},
-    {"stutter",  {100,9.5f,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0}},
     {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
     {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
     {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0}},
