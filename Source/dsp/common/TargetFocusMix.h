@@ -13,19 +13,21 @@ class TargetFocusMix
 {
 public:
     TargetFocusMix() { mix.reset(1); }
-    void prepare(double fs, int channels, int maxBlock, bool lowLatency)
+    void prepare(double fs, int channels, int maxBlock, bool lowLatency, int innerLatency = 0)
     {
         sampleRate = fs;
-        mask.prepare(fs, channels, std::max(lookaheadFor(fs, false), lookaheadFor(fs, true)));
-        mask.setLookahead(lookaheadFor(fs, lowLatency));
-        focus.prepare(fs, channels, maxBlock, 0); // starts at the last edges set, without a glide
+        innerDelay = std::max(0, innerLatency);
+        mask.prepare(fs, channels, std::max(maskLookaheadFor(fs, false), maskLookaheadFor(fs, true)));
+        mask.setLookahead(maskLookaheadFor(fs, lowLatency));
+        focus.prepare(fs, channels, maxBlock, innerDelay); // starts at the last edges set, without a glide
+        focus.setDelay(innerDelay);
         mix.prepare(fs), target.prepare(fs);
         transient.assign((size_t) maxBlock, 0), weight.assign((size_t) maxBlock, 0);
         reset();
     }
     void reset() { mask.reset(), focus.reset(), mix.reset(mix.targetValue()), target.reset(target.targetValue()); }
-    int latency() const { return mask.getLookahead(); }
-    void setLowLatency(bool low) { mask.setLookahead(lookaheadFor(sampleRate, low)), reset(); } // audio thread, no allocation
+    int latency() const { return mask.getLookahead() + innerDelay; }
+    void setLowLatency(bool low) { mask.setLookahead(maskLookaheadFor(sampleRate, low)), reset(); } // audio thread, no allocation
     static int lookaheadFor(double fs, bool lowLatency)
     {
         return lowLatency ? constants::lowLatencyMaskLookahead : (int) std::lround(fs * constants::maskLookaheadMs * 0.001);
@@ -50,6 +52,11 @@ public:
     }
 
 private:
+    int maskLookaheadFor(double fs, bool lowLatency) const
+    {
+        return std::max(0, lookaheadFor(fs, lowLatency) - innerDelay);
+    }
+
     TransientMask mask;
     FocusSplitter focus = [] {
         FocusSplitter f;
@@ -59,5 +66,6 @@ private:
     Smoother mix, target;
     std::vector<float> transient, weight;
     double sampleRate = 48000;
+    int innerDelay = 0;
 };
 } // namespace snap
