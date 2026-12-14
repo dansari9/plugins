@@ -153,6 +153,7 @@ struct Channel {
 
 struct Control {
     double pitch, formant;
+    bool returning;
 };
 
 struct Peak {
@@ -187,8 +188,10 @@ class Vocoder {
     int n = 0, half = 0, radius = 0, synthesis = 0, hop = 0;
     int lookahead = 0, mask = 0, cursor = 0, stage = 0, center = 0, channels = 0;
     int count = 0;
-    float maximum = 0, normalization = 1, strength = 0;
+    float maximum = 0, normalization = 1, strength = 0, binHz = 0;
     double ratio = 1, meanRatio = 1, formantRatio = 1;
+    double returnRate = 0, settle = 0;
+    int modified = 0;
     RealFFT fft;
     Envelope envelope;
     std::vector<Channel> audio;
@@ -226,6 +229,7 @@ class Vocoder {
         ratio = std::exp2(now.pitch / 12.0);
         meanRatio = std::exp2((now.pitch + last.pitch) / 24.0);
         formantRatio = std::exp2((now.pitch - now.formant) / 12.0);
+        settle = now.returning ? returnRate * std::max(0.0, 1 - 5 * std::abs(now.pitch)) : 0;
         for (int c = 0; c < channels; ++c) {
             auto& a = audio[c];
             std::fill(time.begin() + lookahead, time.begin() + (n + lookahead - 2 * radius), 0.0f);
@@ -286,6 +290,7 @@ class Vocoder {
     }
 
     void propagate() {
+        bool neutral = ratio == 1 && meanRatio == 1 && formantRatio == 1;
         double before = 0, after = 0;
         const double hopBins = double(hop) / n;
         int start = 0;
@@ -318,14 +323,19 @@ class Vocoder {
                 }
                 rotation = wrap(p.offset * std::atan2(double(gradient.im), double(gradient.re)) / twoPi);
             }
-            if (ratio == 1 && meanRatio == 1)
-                rotation = std::abs(rotation) < 1.0e-7 ? 0 : 0.88 * rotation;
+            // Recover absolute phase gradually on a return to unity.
+            rotation *= 1 - settle;
+            if (ratio == 1 && std::abs(rotation) < 1.0e-7) rotation = 0;
+            if (rotation != 0) neutral = false;
             p.phase = rotation;
             float gain = 1;
             if (formantRatio != 1) {
                 const float f = float(frequency / half);
                 const float correction = envelope.at(f * float(formantRatio)) - envelope.at(f);
-                gain = std::exp(std::clamp(0.60f * strength * correction, -2.5f, 1.20f));
+                // Sparse low harmonics give a poor estimate of the vocal
+                // tract. Gradually apply more correction in the upper bands.
+                const float depth = 0.55f + 0.35f * std::min(1.0f, float(frequency) * binHz / 4800);
+                gain = std::exp(std::clamp(depth * strength * correction, -1.80f, 1.20f));
             }
             double weight = 0;
             for (int j = start; j < p.end; ++j) {
@@ -337,11 +347,14 @@ class Vocoder {
             after += weight * gain * gain;
             p.gain = gain;
         }
+        // During neutral playback the dry ring is exact. Keep all overlap
+        // and phase history live and wait until the last edited frame drains.
+        if (!neutral) modified = (center + delay + synthesis - cursor) & mask;
         normalization = after > 0 ? float(std::sqrt(before / after)) : 1.0f;
         // Far below a strong peak the phase measurement follows sidelobes
         // and quantization noise. Regularize these bins before translating,
         // especially when the envelope correction would boost them.
-        const float noise = maximum * (1.0e-11f + 2.5e-8f * (1.0f - strength)) * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
+        const float noise = maximum * 2.5e-8f * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
         for (int k = 0; k <= half; ++k)
             previousPower[k] = power[k] / (power[k] + noise + 1.0e-30f);
     }
@@ -420,6 +433,7 @@ public:
         const int scale = sr > 112000 ? 4 : sr > 56000 ? 2 : 1;
         n = cfg.fft * scale;
         half = n / 2;
+        binHz = float(sr / n);
         radius = cfg.window * scale / 2;
         hop = cfg.hop * scale;
         lookahead = cfg.lookahead * scale;
@@ -454,6 +468,7 @@ public:
         level.resize(mask + 1);
         detectorLag = std::min(lookahead - synthesis - 1, int(sr * 0.00075));
         decay = float(std::exp(-1.0 / (sr * 0.008)));
+        returnRate = 1.0 - std::exp(-hop / (sr * 0.020));
         peaks.resize(half + 1);
         phase.resize(half + 1);
         power.resize(half + 1);
@@ -462,7 +477,7 @@ public:
     }
 
     void reset() {
-        stage = cursor = channels = 0;
+        stage = cursor = channels = modified = 0;
         age = n;
         feather = transition = 0;
         decayedPeak = 0;
@@ -503,8 +518,8 @@ public:
 
         // The four units run on the audio clock, independent of callback size.
         if (stage == 0) analyse();
-        if (stage == hop / 4) measure();
-        if (stage == hop / 2) { propagate(); translate(); }
+        if (stage == hop / 4) { measure(); propagate(); }
+        if (stage == hop / 2) translate();
         if (stage == 3 * hop / 4) synthesize();
 
         const float scale = wet / std::max(0.01f, weight[cursor]);
@@ -512,9 +527,11 @@ public:
         for (int c = 0; c < ch; ++c) {
             auto& a = audio[c];
             const float dry = a.in[(cursor - delay) & mask];
-            io[c][sample] = clean(((1.0f - wet) * dry + scale * a.out[cursor]) * gain);
+            const float value = modified ? (1.0f - wet) * dry + scale * a.out[cursor] : dry;
+            io[c][sample] = clean(value * gain);
             a.out[cursor] = 0;
         }
+        if (modified > 0) --modified;
         cursor = (cursor + 1) & mask;
         if (++stage == hop) stage = 0;
     }
@@ -569,7 +586,7 @@ struct PitchEngine::Impl {
         volume.set(std::pow(10.0, params.outputGainDb / 20.0), first);
         first = false;
         for (int i = 0; i < n; ++i)
-            cores[q].tick(io, ch, i, {pitch.step(), formant.step()}, float(mix.step()), float(volume.step()));
+            cores[q].tick(io, ch, i, {pitch.step(), formant.step(), semis == 0}, float(mix.step()), float(volume.step()));
     }
 };
 
