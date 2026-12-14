@@ -55,6 +55,16 @@ void correlate(Complex& result, Complex a, Complex b) {
     result.im += a.im * b.re - a.re * b.im;
 }
 
+// Exact-to-float-ULP exp(x) for x clamped to [-1.80, 1.20] (max rel err ~1.2e-7).
+inline float fastExpBounded(float x) {
+    static constexpr float pow2[7] = {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
+    const int k = static_cast<int>(x * 1.4426950408889634f + 3.5f) - 3;
+    const float r = x - static_cast<float>(k) * 0.6931471805599453f;
+    const float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f
+        + r * (0.041666668f + r * (0.008333334f + r * 0.0013888889f)))));
+    return p * pow2[k + 3];
+}
+
 // Cascaded low passes in semitones keep the slope continuous even if
 // the host retargets every callback. 98% of a step in six time constants.
 struct Ramp {
@@ -186,17 +196,19 @@ struct Translation {
 
 class Vocoder {
     int n = 0, half = 0, radius = 0, synthesis = 0, hop = 0;
-    int lookahead = 0, mask = 0, cursor = 0, stage = 0, center = 0, channels = 0;
-    int count = 0;
+    int lookahead = 0, mask = 0, cursor = 0, stage = 0, stageIndex = 0, nextStage = 0, center = 0, channels = 0;
+    int count = 0, activeCount = 0;
     float maximum = 0, normalization = 1, strength = 0, binHz = 0;
     double ratio = 1, meanRatio = 1, formantRatio = 1;
     double returnRate = 0, settle = 0;
+    double propBefore = 0, propAfter = 0;
+    bool propNeutral = true;
     int modified = 0;
     RealFFT fft;
     Envelope envelope;
     std::vector<Channel> audio;
     std::vector<Control> controls;
-    std::vector<float> window, synthesisWindow, time, power, previousPower, binGain;
+    std::vector<float> window, synthesisWindow, synWeight, time, power, previousPower, binGain;
     std::vector<double> phase;
     std::vector<Peak> peaks;
     std::vector<float> weight;
@@ -216,7 +228,7 @@ class Vocoder {
         return distance < 0 ? 1 - up : up;
     }
 
-    void analyse() {
+    void analyseInit() {
         center = (cursor + 1 - lookahead) & mask;
         // Split the analysis at isolated, sharp attacks. Every frame
         // contributing to an attack knows its location before analysis.
@@ -230,15 +242,53 @@ class Vocoder {
         meanRatio = std::exp2((now.pitch + last.pitch) / 24.0);
         formantRatio = std::exp2((now.pitch - now.formant) / 12.0);
         settle = now.returning ? returnRate * std::max(0.0, 1 - 5 * std::abs(now.pitch)) : 0;
-        for (int c = 0; c < channels; ++c) {
+    }
+
+    void analyseChannels(int cBegin, int cEnd) {
+        const int winLen = 2 * radius;
+        const int iStart = lookahead - winLen;
+        const int zeroEnd = n + iStart;
+        const float* win = window.data();
+        float* dst = time.data();
+        for (int c = cBegin; c < cEnd; ++c) {
             auto& a = audio[c];
-            std::fill(time.begin() + lookahead, time.begin() + (n + lookahead - 2 * radius), 0.0f);
-            for (int i = lookahead - 2 * radius; i < lookahead; ++i) {
-                float value = a.in[(center + i) & mask] * window[i + 2 * radius - lookahead];
-                time[i & (n - 1)] = value * support(i);
+            if (lookahead < zeroEnd)
+                std::fill(dst + lookahead, dst + zeroEnd, 0.0f);
+            const float* inBuf = a.in.data();
+            if (!split) {
+                const int negLen = -iStart;
+                int srcPos = (center + iStart) & mask;
+                const float* wPtr = win;
+                float* dPtr = dst + (n + iStart);
+                int rem = negLen;
+                while (rem > 0) {
+                    const int chunk = std::min(rem, (mask + 1) - srcPos);
+                    for (int k = 0; k < chunk; ++k) dPtr[k] = inBuf[srcPos + k] * wPtr[k];
+                    srcPos = (srcPos + chunk) & mask;
+                    wPtr += chunk;
+                    dPtr += chunk;
+                    rem -= chunk;
+                }
+                srcPos = center;
+                wPtr = win + negLen;
+                dPtr = dst;
+                rem = lookahead;
+                while (rem > 0) {
+                    const int chunk = std::min(rem, (mask + 1) - srcPos);
+                    for (int k = 0; k < chunk; ++k) dPtr[k] = inBuf[srcPos + k] * wPtr[k];
+                    srcPos = (srcPos + chunk) & mask;
+                    wPtr += chunk;
+                    dPtr += chunk;
+                    rem -= chunk;
+                }
+            } else {
+                for (int i = iStart; i < lookahead; ++i) {
+                    const float value = inBuf[(center + i) & mask] * win[i - iStart];
+                    dst[i & (n - 1)] = value * support(i);
+                }
             }
             a.previous.swap(a.spectrum);
-            fft.forward(time.data(), a.spectrum.data());
+            fft.forward(dst, a.spectrum.data());
         }
     }
 
@@ -290,116 +340,220 @@ class Vocoder {
         }
     }
 
-    void propagate() {
-        bool neutral = ratio == 1 && meanRatio == 1 && formantRatio == 1;
-        double before = 0, after = 0;
+    void propagateRange(int beginIdx, int endIdx, bool firstHalf, bool lastHalf) {
+        if (firstHalf) {
+            propNeutral = ratio == 1 && meanRatio == 1 && formantRatio == 1;
+            propBefore = 0;
+            propAfter = 0;
+            activeCount = 0;
+        }
+        bool neutral = propNeutral;
+        double before = propBefore, after = propAfter;
         const double hopBins = double(hop) / n;
-        int start = 0;
-        for (int i = 0; i < count; ++i) {
-            auto& p = peaks[i];
-            const int k = p.bin;
-            // Summing cross spectra estimates a common phase advance without
-            // switching the phase reference when channel levels cross.
-            double frequency = k;
-            if (!attack) {
+        const float invHalf = 1.0f / float(half);
+        const float fRatio = float(formantRatio);
+        const float depthScale = binHz / 4800.0f;
+        const bool doFormant = formantRatio != 1;
+        const bool guardNyquist = ratio > 1;
+        const float nyqDepth = guardNyquist ? float(std::min(1.0, (ratio - 1) * 100.0)) : 0.0f;
+        int start = beginIdx > 0 ? peaks[beginIdx - 1].end : 0;
+        if (attack) {
+            const double distOverN = double(distance) / double(n);
+            const double oneMinusSettle = 1.0 - settle;
+            const double ratioMinus1 = ratio - 1.0;
+            for (int i = beginIdx; i < endIdx; ++i) {
+                auto& p = peaks[i];
+                const double frequency = double(i);
+                const double offset = frequency * ratioMinus1;
+                p.offset = offset;
+                double rotation = wrap(offset * distOverN) * oneMinusSettle;
+                if (ratio == 1 && std::abs(rotation) < 1.0e-7) rotation = 0;
+                if (rotation != 0) neutral = false;
+                p.phase = rotation;
+                phase[i] = rotation;
+                float gain = 1.0f;
+                if (doFormant) {
+                    const float f = float(i) * invHalf;
+                    const float correction = envelope.at(f * fRatio) - envelope.at(f);
+                    const float depth = 0.55f + 0.35f * std::min(1.0f, float(i) * depthScale);
+                    gain = fastExpBounded(std::clamp(depth * strength * correction, -1.80f, 1.20f));
+                }
+                before += p.energy;
+                after += p.energy * gain * gain;
+                if (guardNyquist && frequency * ratio > half - 8) {
+                    const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
+                    gain *= 1 - nyqDepth * (1 - t*t*(3-2*t));
+                }
+                p.gain = gain;
+                if (gain != 0.0f) activeCount = i + 1;
+            }
+        } else {
+            for (int i = beginIdx; i < endIdx; ++i) {
+                auto& p = peaks[i];
+                const int k = p.bin;
+                // Summing cross spectra estimates a common phase advance without
+                // switching the phase reference when channel levels cross.
                 Complex cross{};
                 for (int c = 0; c < channels; ++c)
                     correlate(cross, audio[c].spectrum[k], audio[c].previous[k]);
                 const double advance = k * hopBins;
                 const double error = wrap(std::atan2(double(cross.im), double(cross.re)) / twoPi - advance);
-                frequency = std::clamp(k + error / hopBins, 0.0, double(half));
-            }
-            p.offset = frequency * (ratio - 1);
-            double rotation = wrap(phase[k] + frequency * hopBins * (meanRatio - 1));
-            if (attack) {
-                rotation = wrap(p.offset * distance / n);
-            } else if (previousPower[k] < power[k] * 0.1f) {
-                // New energy has no reliable horizontal phase. Anchor to the
-                // local group delay, retaining the attack's position in time.
-                Complex gradient{};
-                for (int c = 0; c < channels; ++c) {
-                    const auto& x = audio[c].spectrum;
-                    if (k > 0) correlate(gradient, x[k], x[k - 1]);
-                    if (k < half) correlate(gradient, x[k + 1], x[k]);
+                const double frequency = std::clamp(k + error / hopBins, 0.0, double(half));
+                p.offset = frequency * (ratio - 1);
+                double rotation;
+                if (previousPower[k] < power[k] * 0.1f) {
+                    // New energy has no reliable horizontal phase. Anchor to the
+                    // local group delay, retaining the attack's position in time.
+                    Complex gradient{};
+                    for (int c = 0; c < channels; ++c) {
+                        const auto& x = audio[c].spectrum;
+                        if (k > 0) correlate(gradient, x[k], x[k - 1]);
+                        if (k < half) correlate(gradient, x[k + 1], x[k]);
+                    }
+                    rotation = wrap(p.offset * std::atan2(double(gradient.im), double(gradient.re)) / twoPi);
+                } else {
+                    rotation = wrap(phase[k] + frequency * hopBins * (meanRatio - 1));
                 }
-                rotation = wrap(p.offset * std::atan2(double(gradient.im), double(gradient.re)) / twoPi);
+                // Recover absolute phase gradually on a return to unity.
+                rotation *= 1 - settle;
+                if (ratio == 1 && std::abs(rotation) < 1.0e-7) rotation = 0;
+                if (rotation != 0) neutral = false;
+                p.phase = rotation;
+                float gain = 1;
+                if (doFormant) {
+                    const float f = float(frequency) * invHalf;
+                    const float correction = envelope.at(f * fRatio) - envelope.at(f);
+                    // Sparse low harmonics give a poor estimate of the vocal
+                    // tract. Gradually apply more correction in the upper bands.
+                    const float depth = 0.55f + 0.35f * std::min(1.0f, float(frequency) * depthScale);
+                    gain = fastExpBounded(std::clamp(depth * strength * correction, -1.80f, 1.20f));
+                }
+                std::fill(phase.begin() + start, phase.begin() + p.end, rotation);
+                start = p.end;
+                before += p.energy;
+                after += p.energy * gain * gain;
+                // Reject the whole lobe when its centre crosses Nyquist.
+                // Apply after the energy estimate so normalization cannot
+                // restore a filtered partial. Ease into the guard at unity.
+                if (guardNyquist && frequency * ratio > half - 8) {
+                    const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
+                    gain *= 1 - nyqDepth * (1 - t*t*(3-2*t));
+                }
+                p.gain = gain;
+                if (gain != 0.0f) activeCount = i + 1;
             }
-            // Recover absolute phase gradually on a return to unity.
-            rotation *= 1 - settle;
-            if (ratio == 1 && std::abs(rotation) < 1.0e-7) rotation = 0;
-            if (rotation != 0) neutral = false;
-            p.phase = rotation;
-            float gain = 1;
-            if (formantRatio != 1) {
-                const float f = float(frequency / half);
-                const float correction = envelope.at(f * float(formantRatio)) - envelope.at(f);
-                // Sparse low harmonics give a poor estimate of the vocal
-                // tract. Gradually apply more correction in the upper bands.
-                const float depth = 0.55f + 0.35f * std::min(1.0f, float(frequency) * binHz / 4800);
-                gain = std::exp(std::clamp(depth * strength * correction, -1.80f, 1.20f));
-            }
-            std::fill(phase.begin() + start, phase.begin() + p.end, rotation);
-            start = p.end;
-            before += p.energy;
-            after += p.energy * gain * gain;
-            // Reject the whole lobe when its centre crosses Nyquist.
-            // Apply after the energy estimate so normalization cannot
-            // restore a filtered partial. Ease into the guard at unity.
-            if (ratio > 1 && frequency * ratio > half - 8) {
-                const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
-                const float depth = float(std::min(1.0, (ratio - 1) * 100.0));
-                gain *= 1 - depth * (1 - t*t*(3-2*t));
-            }
-            p.gain = gain;
         }
-        // During neutral playback the dry ring is exact. Keep all overlap
-        // and phase history live and wait until the last edited frame drains.
-        if (!neutral) modified = (center + delay + synthesis - cursor) & mask;
-        normalization = after > 0 ? float(std::sqrt(before / after)) : 1.0f;
-        // Far below a strong peak the phase measurement follows sidelobes
-        // and quantization noise. Regularize these bins before translating,
-        // especially when the envelope correction would boost them.
-        const float noise = maximum * 2.5e-8f * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
-        for (int k = 0; k <= half; ++k)
-            binGain[k] = power[k] / (power[k] + noise + 1.0e-30f);
+        propNeutral = neutral;
+        propBefore = before;
+        propAfter = after;
+        if (lastHalf) {
+            // During neutral playback the dry ring is exact. Keep all overlap
+            // and phase history live and wait until the last edited frame drains.
+            if (!neutral) modified = (center + delay + synthesis - cursor) & mask;
+            normalization = after > 0 ? float(std::sqrt(before / after)) : 1.0f;
+            // Far below a strong peak the phase measurement follows sidelobes
+            // and quantization noise. Regularize these bins before translating,
+            // especially when the envelope correction would boost them.
+            const float noise = maximum * 2.5e-8f * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
+            const float floorEps = noise + 1.0e-30f;
+            for (int k = 0; k <= half; ++k)
+                binGain[k] = power[k] / (power[k] + floorEps);
+        }
     }
 
-    void translate() {
-        for (int c = 0; c < channels; ++c) {
-            auto& y = audio[c].shifted;
-            std::fill(y.begin(), y.end(), Complex{});
+    void translateRange(int beginIdx, int endIdx, bool clearOutput) {
+        if (clearOutput) {
+            for (int c = 0; c < channels; ++c) {
+                auto& y = audio[c].shifted;
+                std::fill(y.begin(), y.end(), Complex{});
+            }
         }
-        int start = 0;
-        for (int i = 0; i < count; ++i) {
+        if (beginIdx >= endIdx) return;
+        const bool linearPhase = attack && settle == 0;
+        double phRe = 1.0, phIm = 0.0, rotRe = 1.0, rotIm = 0.0;
+        bool phValid = false;
+        if (linearPhase) {
+            const double delta = twoPi * (ratio - 1.0) * double(distance) / double(n);
+            rotRe = std::cos(delta);
+            rotIm = std::sin(delta);
+        }
+        int start = beginIdx > 0 ? peaks[beginIdx - 1].end : 0;
+        const float* bg = binGain.data();
+        for (int i = beginIdx; i < endIdx; ++i) {
             const auto& p = peaks[i];
             if (p.gain == 0) {
+                phValid = false;
                 start = p.end;
                 continue;
             }
             const Translation shift(p.offset);
             const float gain = p.gain * normalization;
-            const float re = gain * float(std::cos(twoPi * p.phase));
-            const float im = gain * float(std::sin(twoPi * p.phase));
+            float re, im;
+            if (linearPhase) {
+                if (!phValid || ((i - beginIdx) & 63) == 0) {
+                    const double ang = twoPi * p.phase;
+                    phRe = std::cos(ang);
+                    phIm = std::sin(ang);
+                    phValid = true;
+                } else {
+                    const double nr = phRe * rotRe - phIm * rotIm;
+                    const double ni = phRe * rotIm + phIm * rotRe;
+                    phRe = nr;
+                    phIm = ni;
+                }
+                re = gain * float(phRe);
+                im = gain * float(phIm);
+            } else {
+                const double ang = twoPi * p.phase;
+                re = gain * float(std::cos(ang));
+                im = gain * float(std::sin(ang));
+            }
+            const int dest0 = start + shift.first;
+            if (dest0 > half) {
+                start = p.end;
+                continue;
+            }
+            const int destLast = (p.end - 1) + shift.first;
+            const float t0 = shift.tap[0], t1 = shift.tap[1], t2 = shift.tap[2];
+            const float t3 = shift.tap[3], t4 = shift.tap[4], t5 = shift.tap[5];
+            const bool interior = dest0 >= 0 && destLast + 5 <= half && start > 0 && p.end <= half;
             for (int c = 0; c < channels; ++c) {
                 const Complex* x = audio[c].spectrum.data();
                 Complex* y = audio[c].shifted.data();
-                for (int j = start; j < p.end; ++j) {
-                    const int dest = j + shift.first;
-                    if (dest > half) break;  // reject, never wrap across Nyquist
-                    const float scale = binGain[j] * ((j == 0 || j == half) ? 0.5f : 1.0f);
-                    const float r = (x[j].re * re - x[j].im * im) * scale;
-                    const float s = (x[j].re * im + x[j].im * re) * scale;
-                    if (dest >= 0 && dest + 5 <= half) {
-                        for (int t = 0; t < 6; ++t) {
-                            y[dest + t].re += r * shift.tap[t];
-                            y[dest + t].im += s * shift.tap[t];
-                        }
-                    } else {
-                        for (int t = 0; t < 6; ++t) {
-                            const int k = dest + t;
-                            if (std::abs(k) > half) continue;
-                            y[std::abs(k)].re += r * shift.tap[t];
-                            y[std::abs(k)].im += (k < 0 ? -s : s) * shift.tap[t];
+                if (interior) {
+                    for (int j = start; j < p.end; ++j) {
+                        const int dest = j + shift.first;
+                        const float scale = bg[j];
+                        const float r = (x[j].re * re - x[j].im * im) * scale;
+                        const float s = (x[j].re * im + x[j].im * re) * scale;
+                        y[dest + 0].re += r * t0; y[dest + 0].im += s * t0;
+                        y[dest + 1].re += r * t1; y[dest + 1].im += s * t1;
+                        y[dest + 2].re += r * t2; y[dest + 2].im += s * t2;
+                        y[dest + 3].re += r * t3; y[dest + 3].im += s * t3;
+                        y[dest + 4].re += r * t4; y[dest + 4].im += s * t4;
+                        y[dest + 5].re += r * t5; y[dest + 5].im += s * t5;
+                    }
+                } else {
+                    for (int j = start; j < p.end; ++j) {
+                        const int dest = j + shift.first;
+                        if (dest > half) break;  // reject, never wrap across Nyquist
+                        const float scale = bg[j] * ((j == 0 || j == half) ? 0.5f : 1.0f);
+                        const float r = (x[j].re * re - x[j].im * im) * scale;
+                        const float s = (x[j].re * im + x[j].im * re) * scale;
+                        if (dest >= 0 && dest + 5 <= half) {
+                            y[dest + 0].re += r * t0; y[dest + 0].im += s * t0;
+                            y[dest + 1].re += r * t1; y[dest + 1].im += s * t1;
+                            y[dest + 2].re += r * t2; y[dest + 2].im += s * t2;
+                            y[dest + 3].re += r * t3; y[dest + 3].im += s * t3;
+                            y[dest + 4].re += r * t4; y[dest + 4].im += s * t4;
+                            y[dest + 5].re += r * t5; y[dest + 5].im += s * t5;
+                        } else {
+                            for (int t = 0; t < 6; ++t) {
+                                const int k = dest + t;
+                                if (std::abs(k) > half) continue;
+                                y[std::abs(k)].re += r * shift.tap[t];
+                                y[std::abs(k)].im += (k < 0 ? -s : s) * shift.tap[t];
+                            }
                         }
                     }
                 }
@@ -408,8 +562,12 @@ class Vocoder {
         }
     }
 
-    void synthesize() {
-        for (int c = 0; c < channels; ++c) {
+    void synthesizeChannels(int cBegin, int cEnd) {
+        const float* sWin = synthesisWindow.data();
+        const float* sWt = synWeight.data();
+        float* src = time.data();
+        float* wt = weight.data();
+        for (int c = cBegin; c < cEnd; ++c) {
             auto& a = audio[c];
             // Shape the final lobe below Nyquist on upward shifts.
             if (ratio > 1) {
@@ -424,13 +582,49 @@ class Vocoder {
             }
             a.shifted[0] = {2 * a.shifted[0].re, 0};
             a.shifted[half] = {2 * a.shifted[half].re, 0};
-            fft.inverse(a.shifted.data(), time.data());
-            for (int i = -synthesis; i < synthesis; ++i) {
-                const int dest = (center + delay + i) & mask;
-                const float side = support(i);
-                const float w = synthesisWindow[i + synthesis] * side;
-                a.out[dest] += time[i & (n - 1)] * w;
-                if (c == 0) weight[dest] += w * side * window[2 * radius - lookahead + i];
+            fft.inverse(a.shifted.data(), src);
+            float* outBuf = a.out.data();
+            if (!split) {
+                int dstPos = (center + delay - synthesis) & mask;
+                const float* tPtr = src + (n - synthesis);
+                const float* wPtr = sWin;
+                const float* wtPtr = sWt;
+                int rem = synthesis;
+                while (rem > 0) {
+                    const int chunk = std::min(rem, (mask + 1) - dstPos);
+                    for (int k = 0; k < chunk; ++k) outBuf[dstPos + k] += tPtr[k] * wPtr[k];
+                    if (c == 0)
+                        for (int k = 0; k < chunk; ++k) wt[dstPos + k] += wtPtr[k];
+                    dstPos = (dstPos + chunk) & mask;
+                    tPtr += chunk;
+                    wPtr += chunk;
+                    wtPtr += chunk;
+                    rem -= chunk;
+                }
+                dstPos = (center + delay) & mask;
+                tPtr = src;
+                wPtr = sWin + synthesis;
+                wtPtr = sWt + synthesis;
+                rem = synthesis;
+                while (rem > 0) {
+                    const int chunk = std::min(rem, (mask + 1) - dstPos);
+                    for (int k = 0; k < chunk; ++k) outBuf[dstPos + k] += tPtr[k] * wPtr[k];
+                    if (c == 0)
+                        for (int k = 0; k < chunk; ++k) wt[dstPos + k] += wtPtr[k];
+                    dstPos = (dstPos + chunk) & mask;
+                    tPtr += chunk;
+                    wPtr += chunk;
+                    wtPtr += chunk;
+                    rem -= chunk;
+                }
+            } else {
+                for (int i = -synthesis; i < synthesis; ++i) {
+                    const int dest = (center + delay + i) & mask;
+                    const float side = support(i);
+                    const float w = sWin[i + synthesis] * side;
+                    outBuf[dest] += src[i & (n - 1)] * w;
+                    if (c == 0) wt[dest] += w * side * window[2 * radius - lookahead + i];
+                }
             }
         }
     }
@@ -451,6 +645,7 @@ public:
         mask = 2 * n - 1;
         window.resize(2 * radius);
         synthesisWindow.resize(2 * synthesis);
+        synWeight.resize(2 * synthesis);
         // Four-term Blackman-Harris analysis, short complementary synthesis.
         for (int i = -radius; i < radius; ++i) {
             const double t = twoPi * i / (2 * radius);
@@ -459,7 +654,10 @@ public:
         }
         for (int i = -synthesis; i < synthesis; ++i) {
             const double w = 0.5 + 0.5 * std::cos(twoPi * i / (2 * synthesis));
-            synthesisWindow[i + synthesis] = float(w*w*w / (0.3125 * cfg.overlap * window[i + 2 * radius - lookahead]));
+            const float winVal = window[i + 2 * radius - lookahead];
+            const float synVal = float(w*w*w / (0.3125 * cfg.overlap * winVal));
+            synthesisWindow[i + synthesis] = synVal;
+            synWeight[i + synthesis] = synVal * winVal;
         }
         audio.resize(ch);
         for (auto& a : audio) {
@@ -487,7 +685,7 @@ public:
     }
 
     void reset() {
-        stage = cursor = channels = modified = 0;
+        stage = stageIndex = nextStage = cursor = channels = modified = count = activeCount = 0;
         age = n;
         feather = transition = 0;
         decayedPeak = 0;
@@ -526,11 +724,23 @@ public:
         if (decayedPeak < 1.0e-18f) decayedPeak = 0;
         level[cursor] = decayedPeak;
 
-        // The four units run on the audio clock, independent of callback size.
-        if (stage == 0) analyse();
-        if (stage == hop / 4) { measure(); propagate(); }
-        if (stage == hop / 2) translate();
-        if (stage == 3 * hop / 4) synthesize();
+        // Eight sub-hop units run on the audio clock, independent of callback size.
+        if (stage == nextStage) {
+            const int midCh = (channels + 1) >> 1;
+            const int midCount = count >> 1;
+            switch (stageIndex) {
+                case 0: analyseInit(); analyseChannels(0, midCh); break;
+                case 1: analyseChannels(midCh, channels); break;
+                case 2: measure(); break;
+                case 3: propagateRange(0, midCount, true, false); break;
+                case 4: propagateRange(midCount, count, false, true); break;
+                case 5: translateRange(0, activeCount, true); break;
+                case 6: synthesizeChannels(0, midCh); break;
+                case 7: synthesizeChannels(midCh, channels); break;
+            }
+            stageIndex = (stageIndex + 1) & 7;
+            nextStage = stageIndex * (hop >> 3);
+        }
 
         const float scale = wet / std::max(0.01f, weight[cursor]);
         weight[cursor] = 0;
