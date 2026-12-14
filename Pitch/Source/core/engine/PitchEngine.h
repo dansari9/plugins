@@ -5,10 +5,10 @@
 namespace pitch {
 
 enum class Quality {
-    Low = 0,    // 0-sample causal PS-WSOLA + causal lattice formant filter (lowest latency/CPU)
-    Medium = 1, // Sub-10 ms asymmetric Tukey-Hann phase-locked Direct-PV + True-Envelope
-    High = 2,   // Single-resolution stereo-coherent PVDR-PGHI + 8-pt Kaiser sinc + True-Envelope
-    Ultra = 3   // Default: Original 3-path multi-res hybrid (Transient + Dual-Res PGHI + Lookahead PS-WSOLA)
+    Low = 0,    // Shortest analysis and lowest latency
+    Medium = 1, // Short-window monitoring
+    High = 2,   // Extended analysis
+    Ultra = 3   // Default, longest analysis and densest overlap
 };
 
 enum class FormantMode {
@@ -27,7 +27,7 @@ struct Parameters {
 };
 
 // Portable C++17 real-time pitch shifting engine (zero external / JUCE dependencies).
-// - prepare() allocates all buffers and precomputes windows / twiddles / sinc tables.
+// - prepare() allocates all buffers and precomputes windows / twiddles.
 // - process() is strictly real-time safe: no allocations, locks, or syscalls, denormal-safe.
 class PitchEngine {
 public:

@@ -348,7 +348,7 @@ static void testLatency()
 
     const double rates[] = { 44100.0, 48000.0, 96000.0 };
     const char* qNames[] = { "ultra", "high", "medium", "low" };
-    constexpr int expected44_48[4] = { 1824, 1440, 432, 0 };
+    constexpr int expected44_48[4] = { 1824, 1440, 432, 288 };
 
     for (double sr : rates)
     {
@@ -371,11 +371,28 @@ static void testLatency()
             setParam(p, "quality", (float) q);
             CHECK(p.latencyForQuality(q) == expected);
             CHECK(p.getLatencySamples() == expected);
-            if (sr == 44100.0 || sr == 48000.0)
+            const int scale = sr > 56000 ? 2 : 1;
+            CHECK(expected == scale * expected44_48[q]);
+            CHECK(p.getLatencySamples() == scale * expected44_48[q]);
+
+            // Check the real wet path against host PDC, including the first
+            // input sample and a second impulse away from a frame boundary.
+            refCore.reset();
+            std::vector<float> impulse((size_t) (expected + 4096));
+            impulse[0] = 1.0f;
+            impulse[1729] = -0.75f;
+            for (int pos = 0; pos < (int) impulse.size(); pos += 127)
             {
-                CHECK(expected == expected44_48[q]);
-                CHECK(p.getLatencySamples() == expected44_48[q]);
+                float* block = impulse.data() + pos;
+                refCore.process(&block, 1, std::min(127, (int) impulse.size() - pos));
             }
+            double error = 0.0;
+            for (int i = 0; i < (int) impulse.size(); ++i)
+            {
+                const double ideal = i == expected ? 1.0 : (i == expected + 1729 ? -0.75 : 0.0);
+                error += std::pow(impulse[(size_t) i] - ideal, 2);
+            }
+            CHECK(error < 1.0e-10);
             std::printf("lat  %.0f Hz %-6s -> %d samples (%.2f ms)\n",
                         sr, qNames[q], p.getLatencySamples(), 1000.0 * p.getLatencySamples() / sr);
         }
@@ -409,7 +426,7 @@ static void testLatency()
         p.removeListener(&spy);
     }
 
-    std::cout << "ok   latency per quality (1824/1440/432/0 at 44.1k & 48k, scaled at 96k, host sync+async notifications)\n";
+    std::cout << "ok   latency per quality (1824/1440/432/288 at 44.1k & 48k, scaled at 96k, impulse and host notifications)\n";
 }
 
 // ================================ 4. State Save/Restore & <PTCH> Isolation ================================
@@ -530,7 +547,7 @@ static void testDsp()
         const auto y1 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
         setParam(p, "quality", 2.0f); // medium (432)
         const auto y2 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
-        setParam(p, "quality", 3.0f); // low (0)
+        setParam(p, "quality", 3.0f); // low (288)
         const auto y3 = runAudio(p, 0, ch, 4096, [](int i) { return harmonicSignal(i, 48000); }, true);
         const auto y4 = runAudio(p, 256, ch, 2048, [](int i) { return harmonicSignal(i, 48000); }, true, true); // bypassed
         CHECK(audioAllocations.load() == 0);
@@ -567,6 +584,53 @@ static void testDsp()
     }
 
     std::cout << "ok   DSP across all 4 qualities, mono/stereo, NaN poison, bypass, dry mix, 0 audio allocs\n";
+}
+
+// Check the first departure from unity, successive steps and a return to
+// unity. A fourth difference strongly rejects the smoothly gliding partial
+// but catches the old EQ dropout, IIR startup click and persistent images.
+static void testPitchAutomation()
+{
+    constexpr int block = 64;
+    constexpr int samples = 96000;
+    for (int q = 0; q < 4; ++q)
+    {
+        pitchcore::PitchCore core;
+        core.setQuality(static_cast<pitchcore::Quality>(q));
+        core.prepare(48000, block, 2);
+        const int latency = core.latencySamples();
+        std::vector<float> left(samples), right(samples);
+        for (int i = 0; i < samples; ++i)
+            left[(size_t) i] = right[(size_t) i] = (float) (0.5 * std::sin(juce::MathConstants<double>::twoPi * 440 * i / 48000));
+        constexpr int steps[] = { 0, 1, 2, 3, 5, 7, 5, 1, 0, -1 };
+        audioAllocations = 0;
+        for (int pos = 0; pos < samples; pos += block)
+        {
+            float* data[] { left.data() + pos, right.data() + pos };
+            onAudioThread = true;
+            core.setSemitones(steps[pos / 9600]);
+            core.process(data, 2, block);
+            onAudioThread = false;
+        }
+        CHECK(audioAllocations.load() == 0);
+        CHECK(core.latencySamples() == latency);
+        CHECK(left == right);
+        double spike = 0.0, power = 0.0;
+        for (size_t i = (size_t) latency + 4800; i < left.size(); ++i)
+        {
+            const double d = left[i] - 4.0 * left[i-1] + 6.0 * left[i-2] - 4.0 * left[i-3] + left[i-4];
+            spike = std::max(spike, std::abs(d));
+            power += left[i] * left[i];
+        }
+        CHECK(spike < 0.001);
+        CHECK(power / (samples - latency - 4800) > 0.11);
+        // Count positive zero crossings in 100 ms of the +7 plateau.
+        int crossings = 0;
+        for (size_t i = (size_t) latency + 52800; i < (size_t) latency + 57600; ++i)
+            if (left[i-1] <= 0 && left[i] > 0) ++crossings;
+        CHECK(crossings == 65 || crossings == 66);
+    }
+    std::cout << "ok   semitone automation, clean transitions and stereo coherence\n";
 }
 
 // ================================ 6. Editor Layout, Interaction & Hairline Removal ================================
@@ -759,6 +823,7 @@ int main(int argc, char** argv)
     testLatency();
     testState();
     testDsp();
+    testPitchAutomation();
     testEditor();
 
     std::cout << (failures == 0 ? "All Pitch tests passed\n" : "Pitch tests FAILED\n");
