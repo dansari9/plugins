@@ -39,7 +39,7 @@ inline constexpr double foldGain = 1.25, rectGain = 2.5, rectPow = 0.45, rectFli
 inline constexpr double crushGain = 15.0, crushPow = -0.28, crushOut = 2.2;
 inline constexpr double fadeS = 0.03, fadePre = 0.15, mkMin = 0.125, mkMax = 8, mkS = 0.04, mkSnap = 1e-3, mkEps = 1e-9, mkHz = 4000, rho = 0.05, cap = 2;
 // fat (0.4.0)
-inline constexpr double triPos = 2.1, triNeg = 0.85, triDrive = 1.65, triMix = 0.62, triEven = 2.80;
+inline constexpr double triPos = 2.4, triNeg = 0.75, triDrive = 1.65, triMix = 0.76, triEven = 1.05;
 inline constexpr double triBiasL = 0.48, triBiasR = 0.52;
 inline constexpr double xfmrDrive = 1.75, xfmrBias = 0.42;
 // safety ceiling (Stage 10)
@@ -266,15 +266,16 @@ public:
         kSatAtt = 1 - std::exp(-1 / (0.010 * fs));
         kSatRel = 1 - std::exp(-1 / (0.075 * fs));
         // Stage 2 Fat pre-thump & transformer flux hysteresis
-        thumpG = pole(95);
+        thumpG = pole(120);
         xfLpG[0] = pole(260), xfLpG[1] = pole(290);
         alphaHyst = std::exp(-1 / (0.0018 * fs));
         // Stage 5 Feedback
-        fbCentHpG = pole(75), fbCentLpG = pole(1600);
-        kCent = 1 - std::exp(-1 / (0.035 * fs));
-        kEst = 1 - std::exp(-tick / (0.045 * fs));
-        kGlide = 1 - std::exp(-tick / (0.040 * fs));
-        fbLoopHpG = pole(120), fbLoopLpG = pole(4200);
+        fbCentHpG = pole(65), fbCentLpG = pole(360);
+        kCent = 1 - std::exp(-1 / (0.180 * fs));
+        kEst = 1 - std::exp(-tick / (0.220 * fs));
+        kGlideUp = 1 - std::exp(-tick / (0.650 * fs));
+        kGlideDown = 1 - std::exp(-tick / (0.450 * fs));
+        fbLoopHpG = pole(135), fbLoopLpG = pole(2100), fbDryLoG = pole(135);
         kFbGateAtt = 1 - std::exp(-1 / (0.012 * fs));
         kFbGateRel = 1 - std::exp(-1 / (0.035 * fs));
         kFbEnv = 1 - std::exp(-1 / (0.030 * fs));
@@ -283,16 +284,16 @@ public:
         svfCoeffs(250.0, 0.85, cabA1, cabA2, cabA3, cabK);
         svfCoeffs(2400.0, 1.0, presA1, presA2, presA3, presK);
         // Stage 7 Fat post
-        subHpG = pole(28), fatLoG = pole(140), dryLoG = pole(120);
-        excHpG = pole(75), excLpG = pole(250);
-        svfCoeffs(230.0, 0.9, chestA1, chestA2, chestA3, chestK);
-        fatAirG = pole(4500);
-        kNyAtt = 1 - std::exp(-1 / (0.0015 * fs));
+        subHpG = pole(28), fatLoG = pole(180), dryLoG = pole(145);
+        excHpG = pole(75), excLpG = pole(340);
+        svfCoeffs(230.0, 0.75, chestA1, chestA2, chestA3, chestK);
+        fatAirG = pole(8000);
+        kNyAtt = 1 - std::exp(-1 / (0.0030 * fs));
         kNyRel = 1 - std::exp(-1 / (0.075 * fs));
         kNySlow = 1 - std::exp(-1 / (0.350 * fs));
         ellipG = pole(150), apHpG = pole(320), apG = pole(650);
-        // Stage 8 Loudness match detector: 110 Hz HPF blended by Fat so Fat's bass weight isn't punished while fat=0 stays exact broadband RMS
-        kwHpG = pole(110);
+        // Stage 8 Loudness match detector: 340 Hz HPF blended by Fat so Fat's 80-350 Hz chest/low weight stays huge & highs stay open while fat=0 stays exact broadband RMS
+        kwHpG = pole(340);
         // Stage 9 Trash
         srNorm = std::sqrt(fs / 48000.0);
         kWowDrift = 1 - std::exp(-tick / (0.60 * fs));
@@ -330,8 +331,9 @@ public:
         pIn = 0, pInHold = 0, pInHoldK = 0, pInK = 0, pWetK = 0, agc = 1;
         pFast = 0, pSlow = 0, pEnv = 0, ref = 0, hit = 0;
         // feedback state
-        fbCentHp = 0, fbCentLp = 0, zPrev = 0, pCentZ = 0, pCentD = 0;
-        fEst = 220, fcFb = 440, bloomHold = 0, fbGateT = 0, fbGate = 0, pFb = 0;
+        fbCentHp = 0, fbCentLp = 0, fbCentLp2 = 0, zPrev = 0, pCentZ = 0, pCentD = 0;
+        fbDryHp = 0, fbDryLo = 0;
+        fEst = 180, fcFb = 360, bloomHold = 0, fbGateT = 0, fbGate = 0, pFb = 0;
         fbAmt = 0, fbOn = false;
         // fat mono/NY/M-S state
         drySubHp = 0, dryLoS = 0, loM1 = 0, loM2 = 0, excHp = 0, excLp = 0;
@@ -352,7 +354,7 @@ public:
     void process(const T* const* input, T* const* output, int channels, int n)
     {
         const int nch = std::min(2, channels);
-        double pre[2] {}, wet[2] {}, late[2] {}, ydc[2] {}, fbShine[2] {}, sig[2] {};
+        double pre[2] {}, wet[2] {}, late[2] {}, ydc[2] {}, sig[2] {};
         for (int i = 0; i < n; ++i)
         {
             if (clock == 0)
@@ -368,6 +370,7 @@ public:
                 fbGate = 0;
 
             const bool fat = fuel > 0;
+            const double fEff = fat ? fuel * (1.45 - 0.45 * fuel) : 0.0;
             const bool activeFb = fbOn;
             const bool activeTr = trAmt > 0;
             const double m = blend;
@@ -404,7 +407,7 @@ public:
                 fbScale = 1.0 / clampd(srel[0], 0.25, 2.0);
             }
             if (fat)
-                small *= 1.0 + 1.5 * fuel;
+                small *= 1.0 + 1.5 * fEff;
 
             // Stage 0, 1 & 2: Input guard, late dry, pre-clipper interactive shaping
             double pin = 0, pinLate = 0, monoLate = 0, prePow = 0;
@@ -422,7 +425,7 @@ public:
                 c.hp = lp + v, x -= lp;
                 if (fat)
                 {
-                    // Fat pre-thump low shelf at 95 Hz
+                    // Fat pre-thump low shelf at 120 Hz
                     v = (x - c.fl) * thumpG, lp = v + c.fl;
                     c.fl = lp + v, x += thumpA * lp;
                     // Low-band transformer flux-memory hysteresis (260 Hz L / 290 Hz R)
@@ -430,7 +433,7 @@ public:
                     c.xfLp = lp + v;
                     c.flux = alphaHyst * c.flux + (1.0 - alphaHyst) * lp;
                     const double yXf = (std::tanh(xfmrDrive * (lp + 0.38 * c.flux) + xfmrBias) - tanhXfmr) / xfmrDrive;
-                    x += 0.55 * fuel * (yXf - lp);
+                    x += 0.62 * fEff * (yXf - lp);
                 }
                 // Tone-interactive pre-emphasis (900 Hz high shelf)
                 v = (x - c.pe) * peG, lp = v + c.pe;
@@ -440,7 +443,7 @@ public:
             pin /= nch, pinLate /= nch, prePow /= nch;
             dryAt = (dryAt + 1) % latency;
 
-            // Stage 1: Feedback continuous Hjorth spectral centroid estimator (only when fbOn)
+            // Stage 1: Feedback continuous Hjorth spectral centroid estimator (2-pole 440 Hz LPF rejects snare noise & vocal formants)
             if (activeFb)
             {
                 double s = monoLate / nch;
@@ -448,6 +451,8 @@ public:
                 fbCentHp = lp + v, s -= lp;
                 v = (s - fbCentLp) * fbCentLpG, lp = v + fbCentLp;
                 fbCentLp = lp + v;
+                v = (lp - fbCentLp2) * fbCentLpG, lp = v + fbCentLp2;
+                fbCentLp2 = lp + v;
                 const double z = lp, dz = z - zPrev;
                 zPrev = z;
                 pCentZ += kCent * (z * z + tiny - pCentZ);
@@ -544,7 +549,7 @@ public:
                         const double dw = w0 - c.u2;
                         const double yTri = (std::abs(dw) > eps ? (f1 - c.l2) / dw : fatTriCurve(0.5 * (w0 + c.u2), bTri)) - rTri;
                         c.u2 = w0, c.l2 = f1;
-                        y += triMix * fuel * yTri;
+                        y += triMix * fEff * yTri;
                     }
                     else
                         c.fat = false;
@@ -571,53 +576,55 @@ public:
             pos = (pos + 1) & (histSize - 1), dpos = (dpos + oversampling) & (ringSize - 1);
 
             // Stage 5b: Closed-loop resonant saturator feedback (feeds next sample's Stage 3)
+            double fbAnchor = 0;
             if (activeFb)
             {
-                const double gLoop = (0.68 * fbAmt + 0.92 * fbAmt * fbAmt) * (0.85 + 0.35 * d);
-                const double mixBp = 0.45 + 0.38 * fbAmt;
-                const double shineGain = fbGate * (0.14 * fbAmt + 0.24 * fbAmt * fbAmt);
-                const double fbCeil = clampd(std::sqrt(pInHold) * effGain * 2.2, 0.06, 1.85);
-                const double fbKnee = 0.62 * fbCeil;
+                const double gLoop = (1.26 * fbAmt + 0.16 * fbAmt * fbAmt) * (0.85 + 0.35 * d);
+                const double mixBp = 0.32 + 0.26 * fbAmt;
+                const double fbCeil = clampd(std::sqrt(pInHold) * effGain * 0.74, 0.05, 0.76);
+                const double fbKnee = 0.56 * fbCeil;
+                const double delS = clampd(2.0 * fs / fcFb - (latency + 1), 2.0, (double) (fbRingSize - 4));
+                const int i0 = (int) std::floor(delS);
+                const double frac = delS - i0;
                 double fbPow = 0;
                 for (int q = 0; q < nch; ++q)
                 {
                     auto& c = ch[q];
-                    double s = nch == 2 ? (0.88 * ydc[q] + 0.12 * ydc[1 - q]) : ydc[q];
-                    // Loop band-limit (120 Hz HPF + 4200 Hz LPF)
+                    double s = nch == 2 ? (0.82 * ydc[q] + 0.18 * ydc[1 - q]) : ydc[q];
+                    // Loop band-limit (135 Hz HPF + 2100 Hz LPF — warm roaring amp loop)
                     double v = (s - c.fbLpHp) * fbLoopHpG, lp = v + c.fbLpHp;
                     c.fbLpHp = lp + v, s -= lp;
                     v = (s - c.fbLpLp) * fbLoopLpG, lp = v + c.fbLpLp;
                     c.fbLpLp = lp + v, s = lp;
                     // Asymmetric harmonic exciter
                     const double exc = std::tanh(1.65 * s + 0.24) - tanhFbExc;
-                    // Sample-rate-invariant 2-cycle fractional comb delay
+                    // Sample-rate-invariant 2-cycle fractional comb delay (identical L/R pitch -> mono-safe lows)
                     c.fbRing[(size_t) fbPos] = exc;
-                    const double delta = q == 1 ? 0.00027 * fs : 0.0;
-                    const double delS = clampd(2.0 * fs / fcFb - (latency + 1) + delta, 2.0, (double) (fbRingSize - 4));
-                    const int i0 = (int) std::floor(delS);
-                    const double frac = delS - i0;
                     const double d0 = c.fbRing[(size_t) ((fbPos - i0) & (fbRingSize - 1))];
                     const double d1 = c.fbRing[(size_t) ((fbPos - i0 - 1) & (fbRingSize - 1))];
                     const double del = d0 + frac * (d1 - d0);
-                    // Zero-phase-at-fcFb resonant SVF bandpass
+                    // Zero-phase-at-fcFb resonant SVF bandpass (Q <= 3.2, thick harmonic roar)
                     const double v3 = del - c.fbSvf2, v1 = fbR1 * c.fbSvf1 + fbR2 * v3, v2 = c.fbSvf2 + fbR2 * c.fbSvf1 + fbR3 * v3;
                     c.fbSvf1 = 2 * v1 - c.fbSvf1, c.fbSvf2 = 2 * v2 - c.fbSvf2;
                     const double bp = fbRk * v1;
                     const double r = (1.0 - mixBp) * del + mixBp * bp;
                     c.fbInject = fbGate * gLoop * (fbCeil * std::tanh(r / fbKnee));
                     fbPow += c.fbInject * c.fbInject;
-                    fbShine[q] = shineGain * std::tanh(1.2 * bp);
                 }
                 fbPos = (fbPos + 1) & (fbRingSize - 1);
                 pFb += kFbEnv * (fbPow / nch + tiny - pFb);
+                // Clean mono-safe <135 Hz low-end punch anchor (applied post-AGC before Tone stack so kick/bass stay solid)
+                double fbLow = monoLate / nch;
+                double v = (fbLow - fbDryHp) * subHpG, lp = v + fbDryHp;
+                fbDryHp = lp + v, fbLow -= lp;
+                v = (fbLow - fbDryLo) * fbDryLoG, lp = v + fbDryLo;
+                fbDryLo = lp + v, fbLow = lp;
+                fbAnchor = 0.62 * fbAmt * fbLow;
             }
             else
-            {
                 ch[0].fbInject = 0, ch[1].fbInject = 0;
-                fbShine[0] = 0, fbShine[1] = 0;
-            }
 
-            // Stage 7: Fat post-stage (weight, quadratic bass exciter, parallel NY density, mono-safe width, 14 Hz DC block)
+            // Stage 7: Fat post-stage (weight, quadratic bass exciter, chest bell, linear NY RMS density, silky air, mono-safe width, 14 Hz DC block)
             if (fat)
             {
                 // 1. Subsonic 28 Hz protection HPF on wet[q] and lateMono
@@ -635,7 +642,7 @@ public:
                     v = (dryM - dryLoS) * dryLoG, lp = v + dryLoS;
                     dryLoS = lp + v, dryM = lp;
                 }
-                // 2. Mono-safe low-end weight & quadratic even-harmonic bass exciter
+                // 2. Mono-safe low-end weight (180 Hz) & quadratic even-harmonic bass exciter (75-340 Hz)
                 double loM;
                 {
                     double v = (wetMono - loM1) * fatLoG, lp = v + loM1;
@@ -644,7 +651,8 @@ public:
                     loM2 = lp + v, loM = lp;
                 }
                 const double drySoft = std::tanh(1.8 * dryM) / 1.8;
-                const double weight = 0.52 * fuel * loM + 0.34 * fuel * (drySoft / std::max(0.50, agc));
+                const double loSoft = std::tanh(1.6 * loM) / 1.6;
+                const double weight = 0.54 * fEff * loSoft + 0.30 * fEff * (drySoft / std::max(0.65, agc));
                 const double hT = std::tanh(2.5 * loM);
                 double hBass = hT * hT * 1.6;
                 {
@@ -653,10 +661,10 @@ public:
                     v = (hBass - excLp) * excLpG, lp = v + excLp;
                     excLp = lp + v, hBass = lp;
                 }
-                const double monoBody = weight - 0.55 * fuel * hBass;
-                // Warm chest bell at 230 Hz (+2.4 * fuel dB) + HG-2 style Air sheen (+2.2 * fuel dB @ 4.5 kHz)
-                const double chestGain = db(2.4 * fuel) - 1.0;
-                const double fatAirGain = db(2.2 * fuel) - 1.0;
+                const double monoBody = weight - 0.58 * fEff * hBass;
+                // Warm chest bell at 230 Hz (Q=0.75, +5.2 dB * fEff) & silky HG-2 Air sheen AFTER NY sum (8.0 kHz, +4.2 dB * fEff)
+                const double chestGain = db(5.2 * fEff) - 1.0;
+                const double fatAirGain = db(4.2 * fEff) - 1.0;
                 double nyIn[2] {}, nyPow = 0;
                 for (int q = 0; q < nch; ++q)
                 {
@@ -664,24 +672,24 @@ public:
                     const double v3 = wet[q] - c.ch2, v1 = chestA1 * c.ch1 + chestA2 * v3, v2 = c.ch2 + chestA2 * c.ch1 + chestA3 * v3;
                     c.ch1 = 2 * v1 - c.ch1, c.ch2 = 2 * v2 - c.ch2;
                     wet[q] += chestGain * (chestK * v1);
-                    const double va = (wet[q] - c.fatAir) * fatAirG, lpa = va + c.fatAir;
-                    c.fatAir = lpa + va;
-                    wet[q] += fatAirGain * (wet[q] - lpa);
-                    nyIn[q] = wet[q] + 0.35 * loM;
+                    nyIn[q] = wet[q] + 0.40 * loM;
                     nyPow += nyIn[q] * nyIn[q];
                 }
-                // 3. Parallel New-York density crush path
-                const double nyAmp = std::sqrt(nyPow / nch);
-                envNY += (nyAmp > envNY ? kNyAtt : kNyRel) * (nyAmp - envNY);
-                envSlow += kNySlow * (nyAmp - envSlow);
-                const double gNy = clampd(std::pow((envNY + 1e-4) / (envSlow + 1e-4), -0.76), 0.12, 2.6);
-                const double norm = 1.0 / (1.0 + 0.40 * fuel);
-                const double fatGlue = 1.0 + 0.35 * fuel, gBias = 0.08 * fuel, thGb = std::tanh(gBias);
+                // 3. Parallel New-York linear VCA RMS density path (downward peak crush, zero 1x clipping -> alias-free)
+                const double nyP = nyPow / nch;
+                envNY += (nyP > envNY ? kNyAtt : kNyRel) * (nyP - envNY);
+                envSlow += kNySlow * (nyP - envSlow);
+                const double gNy = clampd(std::pow((std::sqrt(envNY) + 1e-4) / (std::sqrt(envSlow) + 1e-4), -0.68), 0.16, 1.05);
+                const double norm = 1.0 / (1.0 + 0.42 * fEff);
                 for (int q = 0; q < nch; ++q)
                 {
-                    const double nyOut = std::tanh(1.15 * nyIn[q] * gNy) / 1.15;
-                    const double summed = (wet[q] + 0.65 * fuel * nyOut + monoBody) * norm;
-                    wet[q] = (std::tanh(fatGlue * summed + gBias) - thGb) / fatGlue;
+                    auto& c = ch[q];
+                    const double nyOut = nyIn[q] * gNy;
+                    const double y = (wet[q] + 0.68 * fEff * nyOut + monoBody) * norm;
+                    // Silky HG-2 Air sheen AFTER NY sum (7.2 kHz, +1.2 dB * fEff)
+                    const double va = (y - c.fatAir) * fatAirG, lpa = va + c.fatAir;
+                    c.fatAir = lpa + va;
+                    wet[q] = y + fatAirGain * (y - lpa);
                 }
                 // 4. Mono-safe stereo dimension (nch == 2)
                 if (nch == 2)
@@ -691,14 +699,14 @@ public:
                     double v = (side - ellipS) * ellipG, lp = v + ellipS;
                     ellipS = lp + v;
                     const double sideHi = side - lp;
-                    side = side - 0.85 * fuel * (side - sideHi) + 0.35 * fuel * sideHi;
+                    side = side - 0.85 * fEff * (side - sideHi) + 0.35 * fEff * sideHi;
                     v = (mid - apHpS) * apHpG, lp = v + apHpS;
                     apHpS = lp + v;
                     const double mHi = mid - lp;
                     v = (mHi - fatAp) * apG, lp = v + fatAp;
                     fatAp = lp + v;
                     const double apM = 2.0 * lp - mHi;
-                    side += 0.14 * fuel * apM;
+                    side += 0.14 * fEff * apM;
                     wet[0] = mid + side, wet[1] = mid - side;
                 }
                 // 5. Post-Fat 14 Hz DC block
@@ -710,8 +718,8 @@ public:
                 }
             }
 
-            // Stage 8: Fat-aware loudness match (broadband RMS at fat=0; blends 110 Hz HPF with fat so bass weight stays huge & clear)
-            const double kwBlend = 0.72 * fuel;
+            // Stage 8: Fat-aware loudness match (broadband RMS at fat=0; blends 340 Hz HPF with fat so low/chest girth stays huge & highs stay open)
+            const double kwBlend = 0.76 * fEff;
             double pinK = 0, pwetK = 0;
             for (int q = 0; q < nch; ++q)
             {
@@ -729,7 +737,7 @@ public:
             pinK /= nch, pwetK /= nch;
             pIn += kRms * (pinLate + tiny - pIn);
             pInK += kRms * (pinK + tiny - pInK), pWetK += kRms * (pwetK + tiny - pWetK);
-            const double pInRef = std::max(pInK, 0.70 * fbAmt * fbGate * pInHoldK);
+            const double pInRef = std::max(pInK, 0.50 * fbAmt * fbGate * fbGate * pInHoldK);
             double want = clampd(std::sqrt((pInRef + powerFloor) / (pWetK + powerFloor * small * small)), 0.001, 4.0);
             if (! plain)
             {
@@ -743,11 +751,11 @@ public:
             }
             agc += (want > agc ? kRise : kAgc) * (want - agc);
             const double gMain = agc * trim;
-            const double shineScale = std::sqrt(pInHold) * trim;
+            const double fbLowPost = fbAnchor * trim;
             for (int q = 0; q < nch; ++q)
             {
                 auto& c = ch[q];
-                double y = wet[q] * gMain + fbShine[q] * shineScale;
+                double y = wet[q] * gMain + fbLowPost;
                 // Stage 8b: Post-AGC Baxandall tilt shelves (380 Hz lo, 3200 Hz hi) & dynamic character bells (250 Hz cab, 2.4 kHz presence)
                 double v = (y - c.tLo) * loShG, lp = v + c.tLo;
                 c.tLo = lp + v, y += (loShA - 1) * lp;
@@ -827,13 +835,13 @@ public:
                 iDraw += (mag > iDraw ? kDrawAtt : kDrawRel) * (mag - iDraw);
                 const double sAmt = smoothstep(0.15, 1.0, ta);
                 const double vAmt = smoothstep(0.35, 1.0, ta);
-                const double vSag = std::max(0.34, 1.0 - 0.64 * sAmt * std::min(1.5, 2.2 * iDraw));
-                sagNow = clampd((1.0 - vSag) / 0.62, 0.0, 1.0);
+                const double vSag = std::max(0.40, 1.0 - 0.58 * sAmt * std::min(1.5, 2.2 * iDraw));
+                sagNow = clampd((1.0 - vSag) / 0.56, 0.0, 1.0);
                 const double bStarve = 0.55 * sAmt * (1.25 - vSag);
                 const double restStarve = std::tanh(bStarve / vSag);
                 const double thDead = 0.036 * vAmt * vAmt * (1.3 - 0.5 * vSag);
                 const double thDead2 = thDead * thDead;
-                const double sagMake = std::min(1.95, 1.0 / (0.42 + 0.58 * vSag));
+                const double sagMake = std::min(1.60, 1.0 / (0.58 + 0.42 * vSag));
 
                 // 9c, 9d, 9e, 9f, 9g per channel
                 const double cAmt = smoothstep(0.25, 1.0, ta);
@@ -841,21 +849,31 @@ public:
                 const double gHiss = ngSm * (0.0018 * ta + 0.022 * ta * ta) * std::max(0.12, std::sqrt(pInHold) / 0.25);
                 const double pCr = (8.0 + 55.0 * ta * ta) / fs;
                 const double gCr = ngSm * (0.018 * std::pow(ta, 1.6) + 0.08 * jackBurst);
+                const double trMake = db(1.6 * ta + 1.7 * ta * ta);
                 double blockDrop = 0;
                 for (int q = 0; q < nch; ++q)
                 {
                     auto& c = ch[q];
                     double y = sig[q];
-                    // 9b apply sag & velcro
+                    // 9b apply sag (1st-order ADAA) & velcro
                     if (sAmt > 0)
                     {
                         const double yIn = y;
-                        const double ySag = vSag * (std::tanh((yIn + bStarve) / vSag) - restStarve);
+                        const double uSag = (yIn + bStarve) / vSag;
+                        const double fSag = lncosh(uSag);
+                        if (! c.sagInit)
+                            c.sagU = uSag, c.sagF = fSag, c.sagInit = true;
+                        const double duSag = uSag - c.sagU;
+                        const double thSag = std::abs(duSag) > eps ? (fSag - c.sagF) / duSag : std::tanh(0.5 * (uSag + c.sagU));
+                        c.sagU = uSag, c.sagF = fSag;
+                        const double ySag = vSag * (thSag - restStarve);
                         const double s2 = ySag * ySag;
                         const double gVel = s2 / (s2 + thDead2 + 1e-18);
                         const double yVel = ySag * (1.0 - 0.92 * vAmt * (1.0 - gVel));
                         y = yIn + sAmt * (yVel * sagMake - yIn);
                     }
+                    else
+                        c.sagInit = false;
                     // PRNG draws (branch-free stream per channel per sample)
                     const double nWhite = 2.0 * next01(rng) - 1.0;
                     const double uCr = next01(rng);
@@ -891,7 +909,7 @@ public:
                     {
                         const double v = (y - c.dropLp) * dropLpG, lp = v + c.dropLp;
                         c.dropLp = lp + v;
-                        y = y * (1.0 - dropEnv[q]) + 0.35 * dropEnv[q] * lp;
+                        y = (y * (1.0 - dropEnv[q]) + 0.42 * dropEnv[q] * lp) * trMake;
                     }
                     blockDrop = std::max(blockDrop, dropEnv[q]);
                     // 9f. Signal-gated tape hiss & warm damped oxide crackle
@@ -955,6 +973,8 @@ private:
         // Perceptual loudness match weighting
         double kwInHp = 0, kwWetHp = 0;
         // trash
+        double sagU = 0, sagF = 0;
+        bool sagInit = false;
         double flap = 0, coneLp = 0, cone1 = 0, cone2 = 0, wearLp = 0, wearB1 = 0, wearB2 = 0, wearHp = 0;
         double dropLp = 0, hissHp = 0, hissLp = 0, cr1 = 0, cr2 = 0, trDc = 0;
     };
@@ -996,22 +1016,23 @@ private:
         }
         gainT = db(3 + 39 * std::pow(d, 1.3));
         blendT = 0.5 * d * d;
-        const double toneComp = t < 0.5 ? -2.6 * (1.0 - 2.0 * t) : -1.7 * (2.0 * t - 1.0);
-        trimT = db(-1.5 * d + 0.5 * f + toneComp);
+        const double fEffC = f * (1.45 - 0.45 * f);
+        const double toneComp = t < 0.5 ? -1.60 * (1.0 - 2.0 * t) : -3.00 * (2.0 * t - 1.0);
+        trimT = db(-1.5 * d + 0.45 * fEffC + toneComp);
         outT = db(o);
         // Stage 2: Pre-HPF & Tone-interactive pre-emphasis
         const double hpHz = clampd((20.0 + 90.0 * d * (1.0 - 0.85 * f)) * (0.72 + 0.73 * t), 18.0, 155.0);
         hpG = pole(hpHz);
-        thumpA = db(6.5 * f) - 1.0;
-        peA = db(5.0 * d * (1.0 - 0.45 * f) + 3.0 * (2.0 * t - 1.0) * (0.35 + 0.65 * d));
+        thumpA = db((4.5 + 3.0 * d) * fEffC) - 1.0;
+        peA = db(5.0 * d * (1.0 - 0.15 * f) + 3.0 * (2.0 * t - 1.0) * (0.35 + 0.65 * d));
         // Stage 6 & 8b: De-emphasis, damped speaker LPF, post-AGC Baxandall tilt shelves & dynamic character bells
         deA = db(-3.5 * d);
-        const double loDb = t < 0.5 ? 2.5 * (1.0 - 2.0 * t) : -4.8 * (2.0 * t - 1.0);
+        const double loDb = t < 0.5 ? 2.4 * (1.0 - 2.0 * t) : -3.8 * (2.0 * t - 1.0);
         loShA = db(loDb);
-        const double hiDb = t < 0.5 ? -4.5 * (1.0 - 2.0 * t) : 2.6 * (2.0 * t - 1.0);
+        const double hiDb = t < 0.5 ? -4.5 * (1.0 - 2.0 * t) : 2.8 * (2.0 * t - 1.0);
         hiShA = db(hiDb);
-        cabGain = t < 0.5 ? db(2.5 * (1.0 - 2.0 * t)) - 1.0 : 0.0;
-        presGain = t >= 0.5 ? db(5.4 * (2.0 * t - 1.0)) - 1.0 : 0.0;
+        cabGain = t < 0.5 ? db(2.1 * (1.0 - 2.0 * t)) - 1.0 : 0.0;
+        presGain = t >= 0.5 ? db(6.5 * (2.0 * t - 1.0)) - 1.0 : 0.0;
         double lpHz = t < 0.5 ? 950.0 * std::pow(7500.0 / 950.0, 2.0 * t) : 7500.0 * std::pow(18500.0 / 7500.0, 2.0 * t - 1.0);
         lpHz = std::min({ 19500.0, 0.45 * fs, lpHz * std::pow(2.0, 0.75 * (1.0 - d)) });
         const double qLp = t > 0.15 ? 0.62 + 0.22 * std::sin(pi * std::min(1.0, (t - 0.15) / 0.85)) : 0.62;
@@ -1025,8 +1046,8 @@ private:
         {
             const double fWear = 18500.0 * std::pow(3600.0 / 18500.0, std::pow(tr, 1.25));
             wearLpG = pole(fWear);
-            wearBellGain = db(3.2 * std::pow(tr, 1.5)) - 1.0;
-            wearHpG = pole(20.0 + 45.0 * tr * tr);
+            wearBellGain = db(2.6 * std::pow(tr, 1.5)) - 1.0;
+            wearHpG = pole(20.0 + 20.0 * tr * tr);
         }
         if (first)
         {
@@ -1039,7 +1060,7 @@ private:
                 agc = 1.0 / lawSmall(type, tg, lawBias(type, tg), blend);
             }
             if (fuel > 0)
-                agc /= (1.0 + 1.5 * fuel);
+                agc /= (1.0 + 1.5 * fEffC);
         }
         else if (fade >= 1)
         {
@@ -1100,34 +1121,37 @@ private:
             if (pCentZ > 1e-7)
             {
                 const double ratio = std::sqrt(pCentD / (pCentZ + 1e-12));
-                const double fRaw = clampd((fs / pi) * std::asin(std::min(0.99, 0.5 * ratio)), 75.0, 1150.0);
-                fEst += kEst * (fRaw - fEst);
+                const double fRaw = clampd((fs / pi) * std::asin(std::min(0.99, 0.5 * ratio)), 70.0, 360.0);
+                const double estRate = kEst * (1.0 - 0.96 * smoothstep(0.01, 0.15, hit));
+                fEst += estRate * (fRaw - fEst);
             }
-            const double fTarget = clampd(2.0 * fEst, 180.0, 2200.0);
-            fcFb += kGlide * (fTarget - fcFb);
-            const double qFb = 2.6 + 7.4 * fbAmt;
+            const double fTarget = clampd(2.0 * fEst, 140.0, 720.0);
+            fcFb += (fTarget > fcFb ? kGlideUp : kGlideDown) * (fTarget - fcFb);
+            const double qFb = 1.4 + 1.8 * fbAmt;
             svfCoeffs(fcFb, qFb, fbR1, fbR2, fbR3, fbRk);
-            if (env > 0.0012 && fbAmt > 0)
+            if (env > 0.0020 && fbAmt > 0)
                 bloomHold = 1.0;
             else
             {
-                bloomHold *= std::exp(-tick / ((0.20 + 0.45 * fbAmt) * fs));
+                bloomHold *= std::exp(-tick / ((0.14 + 0.24 * fbAmt) * fs));
                 if (bloomHold < 1e-5)
                     bloomHold = 0;
             }
-            fbGateT = smoothstep(0.08, 0.45, bloomHold);
-            fbCentHp = flush(fbCentHp), fbCentLp = flush(fbCentLp), zPrev = flush(zPrev);
+            fbGateT = smoothstep(0.03, 0.72, bloomHold);
+            fbCentHp = flush(fbCentHp), fbCentLp = flush(fbCentLp), fbCentLp2 = flush(fbCentLp2), zPrev = flush(zPrev);
+            fbDryHp = flush(fbDryHp), fbDryLo = flush(fbDryLo);
             pCentZ = flush(pCentZ), pCentD = flush(pCentD), pFb = flush(pFb);
             for (auto& c : ch)
                 c.fbLpHp = flush(c.fbLpHp), c.fbLpLp = flush(c.fbLpLp), c.fbSvf1 = flush(c.fbSvf1), c.fbSvf2 = flush(c.fbSvf2);
-            feed.swell = fbAmt > 0 ? clampd(std::sqrt(pFb) / 0.85, 0.0, 1.0) : 0.0;
-            feed.fbFreq = fbAmt > 0 ? clampd(std::log2(fcFb / 180.0) / std::log2(2200.0 / 180.0), 0.0, 1.0) : 0.0;
+            feed.swell = fbAmt > 0 ? clampd(std::sqrt(pFb) / 0.55, 0.0, 1.0) : 0.0;
+            feed.fbFreq = fbAmt > 0 ? clampd(std::log2(fcFb / 140.0) / std::log2(720.0 / 140.0), 0.0, 1.0) : 0.0;
         }
         else
         {
             if (wasFb)
             {
-                fbCentHp = 0, fbCentLp = 0, zPrev = 0, pCentZ = 0, pCentD = 0, pFb = 0;
+                fbCentHp = 0, fbCentLp = 0, fbCentLp2 = 0, zPrev = 0, pCentZ = 0, pCentD = 0, pFb = 0;
+                fbDryHp = 0, fbDryLo = 0;
                 for (auto& c : ch)
                     c.fbRing.fill(0), c.fbLpHp = 0, c.fbLpLp = 0, c.fbSvf1 = 0, c.fbSvf2 = 0, c.fbInject = 0;
             }
@@ -1205,6 +1229,7 @@ private:
                 for (auto& c : ch)
                 {
                     c.wfRing.fill(0);
+                    c.sagU = 0, c.sagF = 0, c.sagInit = false;
                     c.flap = 0, c.coneLp = 0, c.cone1 = 0, c.cone2 = 0, c.wearLp = 0, c.wearB1 = 0, c.wearB2 = 0, c.wearHp = 0;
                     c.dropLp = 0, c.hissHp = 0, c.hissLp = 0, c.cr1 = 0, c.cr2 = 0, c.trDc = 0;
                 }
@@ -1225,11 +1250,11 @@ private:
     double hpG = 0, peG = 0, peA = 1, deA = 1, thumpG = 0, thumpA = 0, xfLpG[2] {}, alphaHyst = 0;
     double kSatAtt = 0, kSatRel = 0, satEnv = 0;
     // Stage 5 Feedback
-    double fbCentHpG = 0, fbCentLpG = 0, kCent = 0, kEst = 0, kGlide = 0, fbLoopHpG = 0, fbLoopLpG = 0;
+    double fbCentHpG = 0, fbCentLpG = 0, kCent = 0, kEst = 0, kGlideUp = 0, kGlideDown = 0, fbLoopHpG = 0, fbLoopLpG = 0, fbDryLoG = 0;
     double kFbGateAtt = 0, kFbGateRel = 0, kFbEnv = 0;
     double fbR1 = 0, fbR2 = 0, fbR3 = 0, fbRk = 0;
-    double fbCentHp = 0, fbCentLp = 0, zPrev = 0, pCentZ = 0, pCentD = 0;
-    double fEst = 220, fcFb = 440, bloomHold = 0, fbGateT = 0, fbGate = 0, pFb = 0;
+    double fbCentHp = 0, fbCentLp = 0, fbCentLp2 = 0, zPrev = 0, pCentZ = 0, pCentD = 0, fbDryHp = 0, fbDryLo = 0;
+    double fEst = 180, fcFb = 360, bloomHold = 0, fbGateT = 0, fbGate = 0, pFb = 0;
     // Stage 6 Tone
     double loShG = 0, loShA = 1, hiShG = 0, hiShA = 1;
     double cabA1 = 0, cabA2 = 0, cabA3 = 0, cabK = 0, cabGain = 0;
