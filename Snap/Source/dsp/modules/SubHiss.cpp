@@ -258,6 +258,12 @@ void SubHiss::reset() noexcept
         smoother->reset(smoother->targetValue());
 }
 
+void SubHiss::reset(const Settings& s) noexcept
+{
+    set(s, true);
+    reset();
+}
+
 void SubHiss::setLowLatency(bool lowLatency) noexcept
 {
     const int lookahead = latencyFor(sampleRate, lowLatency);

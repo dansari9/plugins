@@ -217,7 +217,7 @@ struct Editor : AudioProcessorEditor, Timer
         syncViewVisibility();
         refreshSheet();
 
-        const double scale = jlimit(0.75, 2.0, (double) proc.apvts.state.getProperty("ui_scale", 1.0));
+        const double scale = jlimit(0.75, 2.0, (double) proc.stateProperty("ui_scale", 1.0));
         setResizable(true, true);
         setResizeLimits(W * 3 / 4, H * 3 / 4, W * 2, H * 2);
         getConstrainer()->setFixedAspectRatio((double) W / (double) H);
@@ -338,7 +338,7 @@ struct Editor : AudioProcessorEditor, Timer
     }
 
     // ---- presets -------------------------------------------------------------------------------------------
-    String currentKey() const { return proc.apvts.state.getProperty("preset").toString(); }
+    String currentKey() const { return proc.stateProperty("preset").toString(); }
     String presetName() const
     {
         const auto* p = store.find(currentKey());
@@ -347,7 +347,7 @@ struct Editor : AudioProcessorEditor, Timer
     void load(const Preset& preset)
     {
         if (PresetStore::load(proc, preset))
-            proc.apvts.state.setProperty("preset", preset.key(), &proc.undoManager);
+            proc.setStateProperty("preset", preset.key(), true);
         markDirty();
     }
     void stepPreset(int direction)
@@ -379,7 +379,7 @@ struct Editor : AudioProcessorEditor, Timer
                                         const auto name = self->saveDialog->getTextEditorContents("name").trim().removeCharacters("/\\:*?\"<>|");
                                         if (r == 1 && name.isNotEmpty())
                                             if (const auto* saved = self->store.save(self->proc, name, tags))
-                                                self->proc.apvts.state.setProperty("preset", saved->key(), nullptr), self->markDirty();
+                                                self->proc.setStateProperty("preset", saved->key(), false), self->markDirty();
                                         MessageManager::callAsync([self] {
                                             if (self)
                                                 self->saveDialog.reset();
@@ -1081,8 +1081,8 @@ struct Editor : AudioProcessorEditor, Timer
                 g.put(12, 28, "randomize", hot(randomKey) ? primary : muted);
                 g.put(24, 28, "match", hot(matchKey) ? primary : muted);
                 g.put(33, 28, "save", hot(saveKey) ? primary : muted);
-                g.put(40, 28, "undo", proc.undoManager.canUndo() ? (hot(undoKey) ? primary : secondary) : colours::dim);
-                g.put(47, 28, "redo", proc.undoManager.canRedo() ? (hot(redoKey) ? primary : secondary) : colours::dim);
+                g.put(40, 28, "undo", proc.canUndo() ? (hot(undoKey) ? primary : secondary) : colours::dim);
+                g.put(47, 28, "redo", proc.canRedo() ? (hot(redoKey) ? primary : secondary) : colours::dim);
                 g.put(54, 28, "browse", hot(browseKey) ? primary : muted);
 
                 const bool ll = on("low_latency");
@@ -1175,7 +1175,7 @@ struct Editor : AudioProcessorEditor, Timer
         const float sx = (float) getWidth() / (float) W;
         const float sy = (float) getHeight() / (float) H;
         layer.setTransform(AffineTransform::scale(sx, sy));
-        proc.apvts.state.setProperty("ui_scale", sx, nullptr);
+        proc.setStateProperty("ui_scale", sx, false);
         markDirty();
     }
 
@@ -1205,8 +1205,8 @@ struct Editor : AudioProcessorEditor, Timer
         }
 
         String state;
-        state << proc.apvts.state.getProperty("order").toString() << currentKey() << (int) proc.clipping() << (int) browser.isVisible()
-              << (int) openView << subTab << snapshot << (proc.undoManager.canUndo() ? "u" : "") << (proc.undoManager.canRedo() ? "r" : "");
+        state << proc.stateProperty("order").toString() << currentKey() << (int) proc.clipping() << (int) browser.isVisible()
+              << (int) openView << subTab << snapshot << (proc.canUndo() ? "u" : "") << (proc.canRedo() ? "r" : "");
         for (int i = 0; i < lockCount; ++i)
             state << (int) proc.locked(i);
         for (int i = 0; i < 2; ++i)

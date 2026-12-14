@@ -69,6 +69,8 @@ public:
 
     void process(juce::AudioBuffer<float>& io, int n, const float* const* post)
     {
+        if (n <= 0 || io.getNumChannels() <= 0)
+            return;
         const juce::ScopedNoDenormals noDenormals;
         const bool stereo = io.getNumChannels() == 2;
         auto* left = io.getWritePointer(0);
