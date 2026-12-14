@@ -36,15 +36,15 @@ public:
             bitrev_[static_cast<size_t>(i)] = rev;
         }
 
-        // Twiddles for complex FFT of size half_
-        // Stage s has length len = 2 << s, halfLen = 1 << s
+        // Contiguous coefficients per stage let the inner loop load
+        // adjacent butterflies together. Stage length 2*h uses [h, 2*h).
         const double kTwoPi = 6.283185307179586476925286766559;
-        cTwiddleRe_.resize(static_cast<size_t>(half_));
-        cTwiddleIm_.resize(static_cast<size_t>(half_));
-        for (int k = 0; k < half_; ++k) {
-            double ang = -kTwoPi * static_cast<double>(k) / static_cast<double>(half_);
-            cTwiddleRe_[static_cast<size_t>(k)] = static_cast<float>(std::cos(ang));
-            cTwiddleIm_[static_cast<size_t>(k)] = static_cast<float>(std::sin(ang));
+        twiddle_.resize(static_cast<size_t>(half_));
+        for (int h = 1; h < half_; h <<= 1) {
+            for (int j = 0; j < h; ++j) {
+                const double angle = -kTwoPi * j / (2 * h);
+                twiddle_[h + j] = {float(std::cos(angle)), float(std::sin(angle))};
+            }
         }
 
         // Twiddles for real unpack/pack: exp(-j * 2*pi*k / N) for k = 0..half_/2
@@ -129,28 +129,13 @@ public:
             const float oRe = wRe * dRe - wIm * dIm;
             const float oIm = wRe * dIm + wIm * dRe;
 
-            // Z[k] = E + j*O = (eRe - oIm) + j*(eIm + oRe)
-            z[k].re = eRe - oIm;
-            z[k].im = eIm + oRe;
-            // Z[M-k] = conj(E - j*O) = (eRe + oIm) - j*(eIm - oRe)
-            z[half_ - k].re = eRe + oIm;
-            z[half_ - k].im = oRe - eIm;
+            // Write the packed spectrum in butterfly order directly.
+            z[bitrev_[k]] = {eRe - oIm, eIm + oRe};
+            z[bitrev_[half_ - k]] = {eRe + oIm, oRe - eIm};
         }
 
-        if (quarter > 0) {
-            z[quarter].re = input[quarter].re;
-            z[quarter].im = -input[quarter].im;
-        }
-
-        // Bit-reverse in place before inverse core
-        for (int i = 0; i < half_; ++i) {
-            int j = bitrev_[static_cast<size_t>(i)];
-            if (i < j) {
-                Complex tmp = z[i];
-                z[i] = z[j];
-                z[j] = tmp;
-            }
-        }
+        if (quarter > 0)
+            z[bitrev_[quarter]] = {input[quarter].re, -input[quarter].im};
 
         fftComplexCore(z, true);
 
@@ -166,13 +151,11 @@ private:
         const float imSign = inverse ? -1.0f : 1.0f;
         for (int len = 2; len <= half_; len <<= 1) {
             const int halfLen = len >> 1;
-            const int step = half_ / len;
+            const Complex* stage = twiddle_.data() + halfLen;
             for (int i = 0; i < half_; i += len) {
-                int tw = 0;
                 for (int j = 0; j < halfLen; ++j) {
-                    const float wRe = cTwiddleRe_[static_cast<size_t>(tw)];
-                    const float wIm = cTwiddleIm_[static_cast<size_t>(tw)] * imSign;
-                    tw += step;
+                    const float wRe = stage[j].re;
+                    const float wIm = stage[j].im * imSign;
 
                     const Complex u = z[i + j];
                     const Complex v = z[i + j + halfLen];
@@ -192,8 +175,7 @@ private:
     int half_ = 0;
     int log2Half_ = 0;
     std::vector<int> bitrev_;
-    std::vector<float> cTwiddleRe_;
-    std::vector<float> cTwiddleIm_;
+    std::vector<Complex> twiddle_;
     std::vector<float> rTwiddleRe_;
     std::vector<float> rTwiddleIm_;
     mutable std::vector<Complex> scratch_;
