@@ -1173,9 +1173,9 @@ static void testProcessor()
         check(type != nullptr && type->choices.size() == arsonist::numTypes && type->getIndex() == 0 && type->getCurrentChoiceName() == "soft" && type->getName(16) == "Type", "type is a choice of seven, soft by default");
         check(type != nullptr && type->choices.joinIntoString(",") == "soft,tube,hard,fuzz,fold,rectify,crush" && p.apvts.getParameter("type")->getText(type->convertTo0to1(5), 16) == "rectify", "its texts are the types' names");
         bool soft = true;
-        for (const auto& q : arsonist::presets)
-            soft = soft && q.v[6] == 0;
-        check(soft, "every factory preset is type 0");
+        for (int k = 0; k < 12; ++k)
+            soft = soft && arsonist::presets[k].v[6] == 0 && arsonist::presets[k].v[7] == 0;
+        check(soft, "first twelve factory presets stay type 0, trash 0");
         check(p.type() == 0, "the processor reads it");
         p.setType(4);
         check(p.type() == 4 && value(p, "type") == 4, "setType sets it");
@@ -1192,10 +1192,11 @@ static void testProcessor()
     check(value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100, "feedback 0, fuel 0, mix 100 by default");
     check(p.apvts.getParameter("feedback")->getText(0.7f, 16) == "70%" && p.apvts.getParameter("mix")->getText(1.0f, 16) == "100%" && p.apvts.getParameter("fuel")->getText(0.0f, 16) == "0%", "their texts");
     const float old[9][3] { { 25, 50, 0 }, { 14, 36, 0 }, { 34, 62, 0 }, { 48, 52, 0 }, { 58, 72, 0 }, { 62, 28, 0 }, { 78, 58, 0 }, { 90, 38, 0 }, { 100, 55, 0 } };
-    bool kept = arsonist::numPresets == 12;
+    bool kept = arsonist::numPresets == 20;
     for (int k = 0; k < 9; ++k)
-        kept = kept && std::equal(old[k], old[k] + 3, arsonist::presets[k].v) && arsonist::presets[k].v[3] == 0 && arsonist::presets[k].v[4] == 0 && arsonist::presets[k].v[5] == 100;
-    check(kept && p.getProgramName(9) == "coal bed" && p.getProgramName(10) == "flue howl" && p.getProgramName(11) == "wildfire", "0.1.0's nine presets keep their indexes and their sound; three follow");
+        kept = kept && std::equal(old[k], old[k] + 3, arsonist::presets[k].v) && arsonist::presets[k].v[3] == 0 && arsonist::presets[k].v[4] == 0 && arsonist::presets[k].v[5] == 100 && arsonist::presets[k].v[7] == 0;
+    check(kept && p.getProgramName(9) == "coal bed" && p.getProgramName(10) == "flue howl" && p.getProgramName(11) == "wildfire" && p.getProgramName(19) == "ash & wire",
+          "0.1.0-0.3.x presets keep their indexes and sound; eight 0.4.0 presets follow");
 
     // presets, A/B, state
     p.setCurrentProgram(7);
@@ -1204,9 +1205,11 @@ static void testProcessor()
     p.stepPreset(1), p.stepPreset(1);
     check(p.getCurrentProgram() == 0, "the arrows wrap");
     p.stepPreset(-1);
-    check(p.getCurrentProgram() == arsonist::numPresets - 1 && value(p, "drive") == 85 && value(p, "feedback") == 50 && value(p, "fuel") == 60 && value(p, "mix") == 85, "both ways; a preset sets all six dials");
+    check(p.getCurrentProgram() == arsonist::numPresets - 1 && value(p, "drive") == 82 && value(p, "feedback") == 80 && value(p, "fuel") == 90 && value(p, "mix") == 95 && p.type() == 3 && value(p, "trash") == 100,
+          "both ways; a preset sets all seven dials and type");
     p.setCurrentProgram(8);
-    check(value(p, "drive") == 100 && value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100, "and an old one puts the new three back to neutral");
+    check(value(p, "drive") == 100 && value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100 && p.type() == 0 && value(p, "trash") == 0,
+          "and an old one puts the new controls back to neutral");
     set(p, "tone", 12.3f), set(p, "output", -3.5f), set(p, "feedback", 40.0f), set(p, "fuel", 30.5f), set(p, "mix", 60.0f);
     p.setType(3);
     p.selectAb(1);
@@ -1464,9 +1467,9 @@ static void testEditor()
     check(shot.isValid() && shot.getPixelAt(4, editorHeight - 4) == page && shot.getPixelAt(editorWidth - 4, cabinHeight + 2) == page, "the row stands on the page");
     check(lit(shot, { 0, 0, editorWidth, cabinHeight }) > 100000, "the cabin fills the top");
 
-    // ---- the layout: standard header on the cabin's top line (no A/B), type window + six big dials in the 9-row strip
+    // ---- the layout: standard header on the cabin's top line (no A/B), type window + seven big dials in the 9-row strip
     const juce::StringArray headerIds { "prev", "preset", "next" };
-    const juce::StringArray stripIds { "typeWindow", "typePrev", "type", "typeNext", "drive", "feedback", "fuel", "tone", "mix", "output" };
+    const juce::StringArray stripIds { "typeWindow", "typePrev", "type", "typeNext", "drive", "feedback", "fuel", "tone", "trash", "mix", "output" };
     juce::StringArray all;
     all.addArray(headerIds), all.addArray(stripIds);
     auto* layer = find(*e, "drive")->getParentComponent();
@@ -1491,16 +1494,16 @@ static void testEditor()
     set(p, "output", 6.5f);
     check(lit(frames(*e), { 84 * 8, 16, 43 * 8, 16 }) == 0, "changing output keeps the header dB cells blank");
     set(p, "output", 0.0f);
-    // the six big dials, left to right as on the site: columns 28, 47, 66, 85, 104, 123 (pitch 19 cells), hit 14 x 8 cells
+    // the seven big dials, left to right as on the site: columns 26, 42, 58, 74, 90, 106, 122 (symmetric pitch 16 cells), hit 14 x 8 cells
     {
-        const char* order[] { "drive", "feedback", "fuel", "tone", "mix", "output" };
-        const int col[] { 28, 47, 66, 85, 104, 123 };
-        for (int k = 0; k < 6; ++k)
+        const char* order[] { "drive", "feedback", "fuel", "tone", "trash", "mix", "output" };
+        const int col[] { 26, 42, 58, 74, 90, 106, 122 };
+        for (int k = 0; k < 7; ++k)
             check(find(*e, order[k])->getBounds() == juce::Rectangle<int>((col[k] - 3) * 8, cabinHeight + 8, 112, 128), juce::String(order[k]) + "'s big dial stands at column " + juce::String(col[k]));
-        check(find(*e, "typeWindow")->getBounds() == juce::Rectangle<int>(7 * 8, cabinHeight + 8, 12 * 8, 7 * 16), "the type curve window stands at col 7 (96 x 112)");
-        check(find(*e, "typePrev")->getBounds() == juce::Rectangle<int>(6 * 8, cabinHeight + 8 + 7 * 16, 24, 16)
-                  && find(*e, "type")->getBounds() == juce::Rectangle<int>(9 * 8, cabinHeight + 8 + 7 * 16, 64, 16)
-                  && find(*e, "typeNext")->getBounds() == juce::Rectangle<int>(17 * 8, cabinHeight + 8 + 7 * 16, 24, 16),
+        check(find(*e, "typeWindow")->getBounds() == juce::Rectangle<int>(8 * 8, cabinHeight + 8, 12 * 8, 7 * 16), "the type curve window stands at col 8 (96 x 112)");
+        check(find(*e, "typePrev")->getBounds() == juce::Rectangle<int>(7 * 8, cabinHeight + 8 + 7 * 16, 24, 16)
+                  && find(*e, "type")->getBounds() == juce::Rectangle<int>(10 * 8, cabinHeight + 8 + 7 * 16, 64, 16)
+                  && find(*e, "typeNext")->getBounds() == juce::Rectangle<int>(18 * 8, cabinHeight + 8 + 7 * 16, 24, 16),
               "the type stepper sits under its curve window");
     }
     auto* menu = find(*e, "presetMenu");
@@ -1566,10 +1569,10 @@ static void testEditor()
         check(find(*e, "typeWindow")->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)) && p.type() == 0, "arrow keys step the type");
     }
 
-    // ---- the six big dials: rotary drag, double-click = default, typed value, ring fills with accent
-    for (int i = 0; i < 6; ++i)
+    // ---- the seven big dials: rotary drag, double-click = default, typed value, ring fills with accent
+    for (int pIdx : { arsonist::Drive, arsonist::Tone, arsonist::Output, arsonist::Feedback, arsonist::Fuel, arsonist::Mix, arsonist::Trash })
     {
-        const juce::String id = arsonist::ids[i];
+        const juce::String id = arsonist::ids[pIdx];
         auto* slider = dynamic_cast<juce::Slider*>(find(*e, id));
         auto* param = p.apvts.getParameter(id);
         check(slider != nullptr && slider->getSliderStyle() == juce::Slider::RotaryVerticalDrag && slider->getTextBoxPosition() == juce::Slider::TextBoxBelow, id + " is a dial, no fader");
@@ -1614,7 +1617,7 @@ static void testEditor()
         param->setValueNotifyingHost(param->getDefaultValue());
     }
 
-    // ---- the preset list: opens downward under the header (x=24, y=40, 352 x 112), all twelve presets in three groups
+    // ---- the preset list: opens downward under the header (x=24, y=40, 736 x 112), all twenty presets in five groups
     std::set<int> listed;
     int total = 0;
     for (const auto& g : arsonist::presetGroups())
@@ -1631,9 +1634,9 @@ static void testEditor()
     open();
     check(menu->isVisible() && menu->getBounds() == layer->getLocalBounds(), "the preset name opens the list");
     auto rows = items();
-    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all twelve presets");
+    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all twenty presets");
     const auto box = dynamic_cast<PresetMenu*>(menu)->boxBounds();
-    check(box == juce::Rectangle<int>(24, 40, 352, 112), "preset list box is the site's: 352 x 112 at 24, 40 (" + box.toString() + ")");
+    check(box == juce::Rectangle<int>(24, 40, 736, 112), "preset list box is the site's: 736 x 112 at 24, 40 (" + box.toString() + ")");
     check(layer->getLocalBounds().contains(box) && box.getY() == 40 && !box.intersects(prev) && !box.intersects(next) && !box.intersects(name),
           "preset list opens downward under the header, clear of its controls");
     for (auto& [id, c] : rows)
@@ -1699,7 +1702,7 @@ static void testEditor()
         openTypes();
         check(!menu->isVisible() && typeMenu->isVisible(), "opening the types list closes the preset list");
         const auto tbox = dynamic_cast<PresetMenu*>(typeMenu)->boxBounds();
-        check(tbox == juce::Rectangle<int>(56, 646, 304, 96), "types list box is the site's: 304 x 96 at 56, 646 (" + tbox.toString() + ")");
+        check(tbox == juce::Rectangle<int>(64, 646, 304, 96), "types list box is the site's: 304 x 96 at 64, 646 (" + tbox.toString() + ")");
         check(tbox.getBottom() == cabinHeight && !tbox.intersects(find(*e, "typeWindow")->getBounds()), "wholly on the cabin's foot, clear of the curve window");
         auto trows = typeItems();
         check((int) trows.size() == arsonist::numTypes, "the types list has all seven types");
@@ -1737,13 +1740,17 @@ static void testEditor()
     moved("the input's level", { 0.5, 0.5, 0, 1.0, 0, 2.0 }, 0.05);
     moved("a hit", { 0.5, 0.5, 0, 0.3, 1.0, 2.0 }, 0.05);
     moved("time", { 0.5, 0.5, 0, 0.3, 0, 2.5 }, 0.05);
-    moved("feedback", { 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, -1 }, 0.02);
+    moved("feedback", { 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, -1 }, 0.05);
     moved("fuel", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 1.0, 1, -1 }, 0.3);
     moved("mix", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 0.0, -1 }, 1.0);
-    check(difference(picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 0.0 }), picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 1.0 }), cabin) > 0.005, "and the spark column to the engine's swell");
-    check(difference(a, picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0.6 }), cabin) == 0, "which shows nothing at feedback 0");
-    check(difference(picture({ 0.0, 0.5, 0, 0.3, 0, 2.0 }), picture({ 0.9, 0.5, 0, 0.3, 0, 2.0, 0.8, 0.7, 0.0, -1 }), cabin) == 0, "mix 0 is the cabin at drive 0, whatever the rest");
-    check(difference(a, picture({ 1.0, 0.0, 12, 1.0, 1.0, 7.0, 1.0, 1.0, 0.5, 0.5 }), row) == 0, "and the row does not");
+    moved("trash (idle)", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, -1, 0, 0.8 }, 0.5);
+    moved("trash dropout", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.85, 0.0, 0.0 }, 0.5);
+    moved("trash crackle", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.0, 0.9, 0.0 }, 0.3);
+    moved("trash sag", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.0, 0.0, 0.8 }, 0.5);
+    check(difference(picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 0.0 }), picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 1.0 }), cabin) > 0.05, "and the chimney plume answers to the engine's swell");
+    check(difference(a, picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0.6 }), cabin) == 0, "which shows nothing at feedback 0 and trash 0");
+    check(difference(picture({ 0.0, 0.5, 0, 0.3, 0, 2.0 }), picture({ 0.9, 0.5, 0, 0.3, 0, 2.0, 0.8, 0.7, 0.0, -1, 0, 1.0 }), cabin) == 0, "mix 0 is the cabin at drive 0, whatever the rest");
+    check(difference(a, picture({ 1.0, 0.0, 12, 1.0, 1.0, 7.0, 1.0, 1.0, 0.5, 0.5, 0, 1.0 }), row) == 0, "and the row does not");
 
     // let go, it runs from the parameters and the feed: full drive reaches the roof, and live audio leaves the freed header cells blank
     arsonist::holdPicture(*e, nullptr);
@@ -1788,9 +1795,9 @@ static void testEditor()
     }
     const auto liveShot = frames(*e);
     check(liveShot.isValid() && lit(liveShot, { 108 * 8, 16, 16 * 8, 16 }) == 0, "and live audio leaves the freed header cells blank");
-    // free running, feedback lights the column over the flue (columns 95..109, rows 0..10 of the cabin's cells)
+    // free running, feedback billows fire & smoke from the flue and drifts rightward across the sky; trash decays the cabin
     {
-        const juce::Rectangle<int> flue { 95 * 7, 0, 15 * 7, 11 * 14 };
+        const juce::Rectangle<int> flue { 95 * 7, 2 * 14, 58 * 7, 9 * 14 };
         p.setCurrentProgram(3);
         for (int k = 0; k < 30; ++k)
             juce::Thread::sleep(12), timer.timerCallback();
@@ -1807,8 +1814,17 @@ static void testEditor()
                         ++n;
             return n;
         };
-        check(warm(lit2) > warm(dark) + 25, "running free, the feedback parameter stands the spark column on the flue (" + juce::String(warm(dark)) + " -> " + juce::String(warm(lit2)) + " hot pixels)");
+        check(warm(lit2) > warm(dark) + 150, "running free, feedback billows chaotic smoke & fire from the flue (" + juce::String(warm(dark)) + " -> " + juce::String(warm(lit2)) + " hot pixels)");
         set(p, "feedback", 0.0f);
+        for (int k = 0; k < 30; ++k)
+            juce::Thread::sleep(12), timer.timerCallback();
+        const auto cleanCabin = frames(*e);
+        set(p, "trash", 100.0f);
+        for (int k = 0; k < 30; ++k)
+            juce::Thread::sleep(12), timer.timerCallback();
+        const auto trashed = frames(*e);
+        check(difference(cleanCabin, trashed, cabin) > 1.0, "running free, trash visibly degrades & sags the cabin");
+        set(p, "trash", 0.0f);
     }
 
     // ---- sizes: half and double, the same picture and layout; the width is remembered
@@ -1824,7 +1840,7 @@ static void testEditor()
 }
 
 // The editor as a PNG with its picture held at one state:
-//   ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu|types|- [feedback fuel mix [swell [type [level]]]]]]]
+//   ArsonistTests --shot out.png drive tone output [env hit seconds [width [menu|types|- [feedback fuel mix [swell [type [level [trash [dropout crackle sag fbFreq]]]]]]]]]
 static int shotFile(const juce::StringArray& a)
 {
     ArsonistProcessor p;
@@ -1837,12 +1853,22 @@ static int shotFile(const juce::StringArray& a)
     }
     if (a.size() > 14)
         p.setType(a[14].getIntValue());
+    const float trashVal = a.size() > 16 ? a[16].getFloatValue() : 0.0f;
+    {
+        auto* param = p.apvts.getParameter(arsonist::ids[arsonist::Trash]);
+        param->setValueNotifyingHost(param->convertTo0to1(trashVal));
+    }
     if (a.size() > 8 && a[8].getIntValue() > 0)
         p.editorWidth = a[8].getIntValue();
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     e->setVisible(true);
     arsonist::Picture at { values[0] / 100.0, values[1] / 100.0, values[2], a.size() > 5 ? a[5].getDoubleValue() : 0.0, a.size() > 6 ? a[6].getDoubleValue() : 0.0, a.size() > 7 ? a[7].getDoubleValue() : 0.0,
-                           values[3] / 100.0, values[4] / 100.0, values[5] / 100.0, a.size() > 13 ? a[13].getDoubleValue() : -1.0, a.size() > 15 ? a[15].getDoubleValue() : 0.0 };
+                           values[3] / 100.0, values[4] / 100.0, values[5] / 100.0, a.size() > 13 ? a[13].getDoubleValue() : -1.0, a.size() > 15 ? a[15].getDoubleValue() : 0.0,
+                           trashVal / 100.0,
+                           a.size() > 20 ? a[20].getDoubleValue() : -1.0,
+                           a.size() > 17 ? a[17].getDoubleValue() : -1.0,
+                           a.size() > 18 ? a[18].getDoubleValue() : -1.0,
+                           a.size() > 19 ? a[19].getDoubleValue() : -1.0 };
     arsonist::holdPicture(*e, &at);
     if (a.size() > 9 && a[9] == "menu")
         dynamic_cast<juce::Button*>(find(*e, "preset"))->onClick();

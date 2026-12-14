@@ -29,10 +29,10 @@ static bool readFile(const std::string& path, std::string& out)
     std::fclose(f);
     return true;
 }
-static double number(const std::string& json, const char* key)
+static double number(const std::string& json, const char* key, double fallback = 0.0)
 {
     const auto at = json.find(std::string("\"") + key + "\":");
-    return at == std::string::npos ? 0.0 : std::strtod(json.c_str() + at + std::strlen(key) + 3, nullptr);
+    return at == std::string::npos ? fallback : std::strtod(json.c_str() + at + std::strlen(key) + 3, nullptr);
 }
 static std::vector<std::uint8_t> bytes(const std::string& json, const char* key)
 {
@@ -83,11 +83,13 @@ static int wide(const std::string& file, int count)
         const double drive = rnd(), tone = rnd(), out = -24 + 36 * rnd(), env = rnd(), hit = rnd(), t = 40 * rnd();
         Fx fx;
         fx.feedback = rnd(), fx.fuel = rnd(), fx.mix = rnd(), fx.swell = rnd();
-        const int kind = k % 5;
-        if (kind == 0) fx.swell = -1;
+        fx.trash = rnd(), fx.fbFreq = rnd(), fx.dropout = rnd(), fx.crackle = rnd(), fx.sag = rnd();
+        const int kind = k % 6;
+        if (kind == 0) fx.swell = -1, fx.fbFreq = -1, fx.dropout = -1, fx.crackle = -1, fx.sag = -1;
         if (kind == 1) fx.mix = 1;
         if (kind == 2) fx.feedback = 0, fx.mix = 1;
         if (kind == 3) fx.fuel = 0, fx.mix = 1;
+        if (kind == 4) fx.trash = 0, fx.dropout = 0, fx.crackle = 0, fx.sag = 0, fx.mix = 1;
         const Grid& g = cabin->frame(drive, tone, out, env, hit, t, fx);
         const auto* w = reinterpret_cast<const std::uint8_t*>(want.data()) + (size_t) k * (size_t) cells * 7;
         int a = 0, b = 0, c = 0;
@@ -160,10 +162,10 @@ int main(int argc, char** argv)
         }
     }
 
-    // 0.2.0: the fx knobs against the site's grids
+    // 0.2.0 / 0.4.0: the fx knobs (feedback, fuel, mix, trash + live telemetry) against the site's grids
     {
         auto fxCabin = std::make_unique<FxCabin>();
-        for (const char* name : { "feedback", "fuel", "mix-half", "combined", "swell", "late" })
+        for (const char* name : { "feedback", "fuel", "mix-half", "combined", "swell", "late", "trash-idle", "trash-live" })
         {
             std::string json;
             if (! readFile(dir + "-fx/cabin-fx-" + name + ".json", json))
@@ -173,7 +175,9 @@ int main(int argc, char** argv)
                 continue;
             }
             Fx fx;
-            fx.feedback = number(json, "feedback"), fx.fuel = number(json, "fuel"), fx.mix = number(json, "mix"), fx.swell = number(json, "swell");
+            fx.feedback = number(json, "feedback"), fx.fuel = number(json, "fuel"), fx.mix = number(json, "mix", 1.0), fx.swell = number(json, "swell", -1.0);
+            fx.trash = number(json, "trash", 0.0), fx.fbFreq = number(json, "fbFreq", -1.0);
+            fx.dropout = number(json, "dropout", -1.0), fx.crackle = number(json, "crackle", -1.0), fx.sag = number(json, "sag", -1.0);
             const Grid& grid = fxCabin->frame(number(json, "drive"), number(json, "tone"), number(json, "output_db"), number(json, "env"), number(json, "hit"), number(json, "t"), fx);
             const auto glyph = bytes(json, "glyph"), ink = bytes(json, "ink"), bg = bytes(json, "bg");
             if ((int) glyph.size() != cells || (int) ink.size() != cells * 3 || (int) bg.size() != cells * 3)
@@ -216,22 +220,34 @@ int main(int argc, char** argv)
         }
         failed += differ != 0;
         std::printf("%s fx neutral   %d grids at feedback 0, fuel 0, mix 1 against the plain cabin: %d differ\n", differ == 0 ? "ok  " : "FAIL", compared, differ);
-        // each knob and the swell move the picture; mix 0 is the cabin at drive 0
-        const auto shot = [&](double feedback, double fuel, double mix, double swell) {
+        // each knob, swell, and trash telemetry move the picture; mix 0 is the cabin at drive 0; header rows 0..1 stay clear
+        const auto shot = [&](double feedback, double fuel, double mix, double swell, double trash = 0, double drop = -1, double crack = -1, double sag = -1, double fbFreq = -1) {
             Fx fx;
             fx.feedback = feedback, fx.fuel = fuel, fx.mix = mix, fx.swell = swell;
+            fx.trash = trash, fx.dropout = drop, fx.crackle = crack, fx.sag = sag, fx.fbFreq = fbFreq;
             return fxCabin->frame(0.6, 0.5, 0, 0.35, 0.2, 3.75, fx);
         };
         const Grid base = shot(0, 0, 1, -1), fb = shot(1, 0, 1, -1), fuel = shot(0, 1, 1, -1), mix = shot(0, 0, 0, -1), lo = shot(1, 0, 1, 0), hi = shot(1, 0, 1, 1);
+        const Grid trIdle = shot(0, 0, 1, -1, 0.8), trDrop = shot(0, 0, 1, 0, 0.6, 0.8, 0, 0), trCrack = shot(0, 0, 1, 0, 0.6, 0, 0.9, 0), trSag = shot(0, 0, 1, 0, 0.6, 0, 0, 0.8);
+        const Grid trBase = shot(0, 0, 1, 0, 0.6, 0, 0, 0);
         const int a = cellsChanged(base, fb), b = cellsChanged(base, fuel), c = cellsChanged(base, mix), d = cellsChanged(lo, hi);
+        const int eTr = cellsChanged(base, trIdle), eDr = cellsChanged(trBase, trDrop), eCr = cellsChanged(trBase, trCrack), eSg = cellsChanged(trBase, trSag);
+        // Check chimney plume spreads well beyond col 102 (curling/billowing) and leaves header rows 0..1 clear
+        int plumeSpread = 0, headerHit = 0;
+        for (int r = 2; r <= 10; ++r)
+            for (int col = 108; col < 155; ++col)
+                plumeSpread += fb.glyph[r * cols + col] != base.glyph[r * cols + col];
+        for (int r = 0; r <= 1; ++r)
+            for (int col = 0; col < cols; ++col)
+                headerHit += fb.glyph[r * cols + col] != base.glyph[r * cols + col] || trIdle.glyph[r * cols + col] != base.glyph[r * cols + col];
         const bool dry = sameGrid(mix, cabin.frame(0, 0.5, 0, 0.35, 0.2, 3.75));
-        const double own = 0.5 + 0.5 * std::sin(3.75 * 2 * 3.141592653589793 / 2.6 - 1.2);
+        const double own = 0.50 + 0.34 * std::sin(3.75 * 2.3 - 1.1) + 0.16 * std::sin(3.75 * 5.7 + 0.6);
         const Grid free = shot(0.7, 0.3, 1, -1);
         const bool stands = sameGrid(free, shot(0.7, 0.3, 1, own));
-        const bool ok = a > 20 && b > 300 && c > 300 && d > 10 && dry && stands;
+        const bool ok = a > 120 && b > 300 && c > 300 && d > 50 && eTr > 500 && eDr > 200 && eCr > 20 && eSg > 1000 && plumeSpread > 60 && headerHit == 0 && dry && stands;
         failed += ! ok;
-        std::printf("%s fx knobs     cells changed: feedback %d, fuel %d, mix %d, swell 0 -> 1 %d; mix 0 is the cabin at drive 0: %d; a given swell stands in for the free one: %d\n",
-                    ok ? "ok  " : "FAIL", a, b, c, d, (int) dry, (int) stands);
+        std::printf("%s fx knobs     changed: fb %d (spread %d), fuel %d, mix %d, swell %d, trash %d, drop %d, crack %d, sag %d; headClear %d; dry %d; swell-standin %d\n",
+                    ok ? "ok  " : "FAIL", a, plumeSpread, b, c, d, eTr, eDr, eCr, eSg, (int) (headerHit == 0), (int) dry, (int) stands);
     }
 
     // the drawing: at 1x and 2x of Astra's raster the masks are his atlas, so the pixels must be his to the last one

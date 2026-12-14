@@ -1,5 +1,12 @@
 # arsonist: the sound
 
+**0.4.0 changelog:** Rebuilt Feedback (closed-loop cabinet/harmonic roar), Fat (transformer hysteresis + 8x Class-A
+Triode ADAA + mono-safe low/chest/air weight + linear NY crush + stereo width), and Tone (coupled pre-voicing + damped
+speaker LPF + Baxandall tilt & cab/presence bells); added Trash (post-AGC analog degradation with Mulberry32 parity,
+index 7, ParameterID v4, `stateVersion = 4`); added live telemetry (`fbFreq`, `dropout`, `crackle`, `sag`), billowing
+chimney smoke/fire and Trash decay visuals, symmetric 8-slot strip with Trash dial, and 8 new factory presets (20 total
+in 5 groups).
+
 One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, plain doubles) and the site's
 `public/dsp/arsonist-core.js`, the same lines in the same order. Both are held to four reference vector sets by
 `ArsonistTests` and the site's `tools/arsonist/engine-test.mjs`, agreeing to `<= 1e-8` (measured `<= 4.04e-11` on x86_64):
