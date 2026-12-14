@@ -170,9 +170,9 @@ struct PresetBrowser::Impl
         const auto close = browser.onClose;
         if (cancel)
         {
-            while (proc.undoManager.getUndoDescriptions().size() > undoDepth && proc.undo())
+            while (proc.undoDepth() > undoDepth && proc.undo())
                 ;
-            proc.apvts.state.setProperty("preset", openKey, nullptr);
+            proc.setStateProperty("preset", openKey, false);
         }
         if (close)
             close();
@@ -345,7 +345,7 @@ void PresetBrowser::open(const String& currentKey)
 {
     auto& p = *impl;
     p.proc.beginUndoStep(); // edits before the browser opened stay out of what cancel undoes
-    p.undoDepth = p.proc.undoManager.getUndoDescriptions().size();
+    p.undoDepth = p.proc.undoDepth();
     p.store.rescan();
     p.filter = {};
     p.search.setText({}, false);

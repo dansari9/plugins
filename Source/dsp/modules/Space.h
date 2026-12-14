@@ -30,8 +30,10 @@ public:
     // Prepare and destruction are lifecycle operations off the audio thread.
     void prepare(const juce::dsp::ProcessSpec&, const Settings& initial);
     void prepare(const juce::dsp::ProcessSpec& spec) { prepare(spec, {}); }
+    void stopWorker();
     void reset();
-    void process(juce::AudioBuffer<float>&, const Settings&);
+    void reset(const Settings&);
+    void process(juce::AudioBuffer<float>&, const Settings&, bool nonRealtime = false);
     float wetPeak() const { return wetMeter; } // audio thread: the largest wet sample the last process call added
     static constexpr int getLatencySamples() { return 0; }
 
@@ -46,8 +48,9 @@ private:
     };
 
     static Request encode(const Settings&);
-    void stopWorker();
+    void wakeWorker() noexcept;
     void buildResponses();
+    void waitForRequest(Request);
     void startTransition(Request);
     void finishTransition();
     void setContinuousTargets(const Settings&);
@@ -57,12 +60,14 @@ private:
     // releases that slot only after its final read. The worker owns reclamation.
     std::array<Slot, 2> slots;
     std::atomic<Request> requested { 0 };
+    std::atomic<std::uint32_t> wakeSeq { 0 };
     std::atomic<bool> stopRequested { false };
-    juce::WaitableEvent responseReady; // Only used by the worker and prepare().
+    juce::WaitableEvent responseReady; // Only used by the worker, prepare(), and non-realtime renders.
     juce::dsp::ProcessSpec preparedSpec {};
+    Request lastRequested = ~Request(0);
     unsigned active = 0;
     int warmupLeft = 0, fadePosition = 0, warmupLength = 0, fadeLength = 0;
-    bool transitioning = false, idle = true;
+    bool transitioning = false, idle = true, justReset = false;
 
     LRCrossover highpass, lowpass;
     Ducker ducker;

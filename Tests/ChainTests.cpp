@@ -193,6 +193,7 @@ void testLatencyIdentity()
 
         // Low Latency Mode: exactly 64, and shift does nothing.
         set(p, "low_latency", 1);
+        flushMessages();
         CHECK(p.getLatencySamples() == 64);
         auto shifted = [&](float amount) {
             Proc q;
@@ -202,11 +203,13 @@ void testLatencyIdentity()
         };
         CHECK(shifted(100) == shifted(0));
         set(p, "low_latency", 0);
+        flushMessages();
         CHECK(p.getLatencySamples() == normal);
 
         // Oversampling: another constant latency; the half-band filters are not exact, so a 1 kHz sine all-off comes back
         // within -60 dB of full scale (measured about -100 dB).
         set(p, "oversampling", 1);
+        flushMessages();
         const int over = p.getLatencySamples();
         CHECK(over != normal);
         for (auto& o : orders)
@@ -217,8 +220,10 @@ void testLatencyIdentity()
         setAll(p, allOff);
         CHECK(residual(p, render(p, fs, 128, 2, 0.5, [](Proc&, int) {}, sine1k), fs, sine1k, (size_t) (0.3 * fs)) <= 1.0e-3f);
         set(p, "low_latency", 1);
+        flushMessages();
         CHECK(p.getLatencySamples() == 64);
         set(p, "low_latency", 0);
+        flushMessages();
         CHECK(p.getLatencySamples() == over);
         setAll(p, pushed);
         bool finite = true;
