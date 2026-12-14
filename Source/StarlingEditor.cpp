@@ -220,21 +220,37 @@ struct Key : Button
         else Button::mouseWheelMove(e, w);
     }
 };
-// A v6 dial in an 11-cell module: name, an 11-dot 270 degree arc over 3 rows (centred: from the top), value.
-void knob(Grid& g, int x, int y, float norm, const String& name, const String& value, bool centred, bool dim, bool named, bool focused, float defaultDot)
+// A v6 dial in an 11-cell module: name, an 11-dot 270 degree arc over 3 rows (centred: from the top; spread: symmetric +/- from the top), value.
+void knob(Grid& g, int x, int y, float norm, const String& name, const String& value, bool centred, bool dim, bool named, bool focused, float defaultDot, bool spread = false)
 {
-    const double cx = 2 * x + 10, cy = 4 * (y + 1) + 6.6, r = 5.3, v = 270.0 * norm;
-    for (int t = 0; t <= 270; t += 6)
+    const double cx = 2 * x + 10, cy = 4 * (y + 1) + 6.6, r = 5.3, v = 270.0 * norm, span = 135.0 * norm;
+    if (spread)
     {
-        const double a = degreesToRadians(225.0 + t);
-        const bool on = centred ? jmin(135.0, v) <= t && t <= jmax(135.0, v) : t <= v;
-        g.dot(py(cx + r * std::sin(a)), py(cy - r * std::cos(a)), on ? (dim ? dark : red) : (dim ? rule : dark));
+        for (int t = 0; t <= 270; t += 6)
+        {
+            const double a = degreesToRadians(225.0 + t);
+            g.dot(py(cx + r * std::sin(a)), py(cy - r * std::cos(a)), dim ? rule : dark);
+        }
+        if (norm > 0.0f)
+            for (int t = 0; t <= 270; t += 6)
+                if (std::abs(t - 135.0) <= jmax(3.0, span))
+                {
+                    const double a = degreesToRadians(225.0 + t);
+                    g.dot(py(cx + r * std::sin(a)), py(cy - r * std::cos(a)), dim ? dark : red);
+                }
     }
-    const double a = degreesToRadians(225 + v);
+    else
+        for (int t = 0; t <= 270; t += 6)
+        {
+            const double a = degreesToRadians(225.0 + t);
+            const bool on = centred ? (jmin(135.0, v) <= t && t <= jmax(135.0, v)) : (t <= v);
+            g.dot(py(cx + r * std::sin(a)), py(cy - r * std::cos(a)), on ? (dim ? dark : red) : (dim ? rule : dark));
+        }
+    const double a = degreesToRadians(spread ? 360.0 : 225 + v);
     for (int k = 0; k < 5; ++k) g.dot(py(cx + (r - 1.5) * std::sin(a) * k / 4), py(cy - (r - 1.6) * std::cos(a) * k / 4), dim ? grey : white);
     if (defaultDot >= 0)
     {
-        const double d = degreesToRadians(225 + 270.0 * defaultDot);
+        const double d = degreesToRadians(spread ? 360.0 : 225 + 270.0 * defaultDot);
         g.dot(py(cx + r * std::sin(d)), py(cy - r * std::cos(d)), white);
     }
     if (named) g.centre(x, 11, y, name, dim ? dark : grey);
@@ -784,7 +800,7 @@ struct Dial : Component, Timer
     }
     void timerCallback() override { stopTimer(), attachment.endGesture(); }
 };
-struct DialSpec { const char *id, *name; int x, y; bool centred = false; std::function<String()> idle = {}; bool named = true; }; // idle: why it does nothing now
+struct DialSpec { const char *id, *name; int x, y; bool centred = false; std::function<String()> idle = {}; bool named = true; bool spread = false; }; // idle: why it does nothing now
 struct ListSpec
 {
     const char *id, *name;
@@ -845,7 +861,7 @@ struct Controls : Group
                 if (q.paramID == "centre" && text.endsWith("0 kHz"))
                     text = text.upToFirstOccurrenceOf(" ", false, false).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + " kHz";
                 knob(g, d.x, d.y, q.getValue(), d.name, text, d.centred,
-                     !hovering && d.idle && d.idle().isNotEmpty(), d.named, focused, hovering ? q.getDefaultValue() : -1);
+                     !hovering && d.idle && d.idle().isNotEmpty(), d.named, focused, hovering ? q.getDefaultValue() : -1, d.spread);
             }
             else
             {
@@ -909,13 +925,13 @@ struct Editor : AudioProcessorEditor, Timer
                 { "lock", "lock", 44, 20, { "density sets the rate", "density sets grains per size", "one grain per period of the played note" } },
                 { "onset", "onset", 56, 20, { "build the cloud over time", "fill the cloud on note-on or freeze release" } },
                 { "sprayDir", "spray", 56, 27, { "scatter around the anchor", "scatter toward older audio", "scatter toward newer audio" } } }),
-        tier2(p, "tier2", { { "pitch", "pitch", 3, 36, true }, { "band", "band", 42, 36 },
+        tier2(p, "tier2", { { "pitch", "pitch", 3, 36, true }, { "detuneSpread", "detune", 14, 36, false, {}, true, true }, { "band", "band", 42, 36 },
                               { "centre", "centre", 53, 36, false, [this] { return tier2.value("band") <= 0 && tier2.value("spectra") <= 0 ? String("idle while band and spectra = 0") : String(); } },
                               { "spectra", "spectra", 42, 43 }, { "filter", "filter", 53, 43, true }, { "width", "width", 70, 36 },
                               { "reverb", "reverb", 81, 36, false, [this] { return tier2.value("reverbOn") < .5f ? String("idle while reverb is off") : String(); }, false },
                               { "feedback", "feedback", 81, 43 }, { "mix", "mix", 92, 36 }, { "output", "output", 92, 43, true } },
               { { "pitchMode", "", 3, 41, { "shift pitch at fixed grain length", "pitch sets grain playback speed" }, 1, 0, true },
-                { "pitchSnap", "snap", 16, 36, { "pitch moves in semitones", "pitch moves freely" } },
+                { "pitchSnap", "snap", 27, 36, { "pitch moves in semitones", "pitch moves freely" } },
                 { "heads", "heads", 6, 43, { "one read head", "share grains between two heads", "share grains between three heads", "share grains between four heads" } },
                 { "space", "stereo", 71, 43, { "stereo panning", "use timing and level cues for stereo position" } } })
     {
@@ -1302,15 +1318,22 @@ struct Editor : AudioProcessorEditor, Timer
                 g.fillRect(x - half, top + row, 2 * half + 1, 1);
             }
         }
-        else if (c.c == 0x2039 || c.c == 0x203a || c.c == 0x21b3 || c.c == 0xd7) // ‹ › ↳ × (not in Geist Mono)
+        else if (c.c == 0x2039 || c.c == 0x203a || c.c == 0x21b3 || c.c == 0xd7 || c.c == 0xb1) // ‹ › ↳ × ± (not in Geist Mono)
         {
-            const float side = c.c == 0x2039 ? 1.0f : -1.0f, a = (c.c == 0xd7 ? .26f : .14f) * fw, b = .14f * fh;
+            const float side = c.c == 0x2039 ? 1.0f : -1.0f, a = (c.c == 0xd7 || c.c == 0xb1 ? .26f : .14f) * fw, b = .14f * fh;
             Path p;
             if (c.c == 0x21b3) p.startNewSubPath(cx - 1.6f * a, cy - 1.8f * b), p.lineTo(cx - 1.6f * a, cy + .6f * b), p.lineTo(cx + 2 * a, cy + .6f * b),
                                p.startNewSubPath(cx + a, cy - .2f * b), p.lineTo(cx + 2 * a, cy + .6f * b), p.lineTo(cx + a, cy + 1.4f * b);
             else if (c.c == 0xd7) p.startNewSubPath(cx - a, cy - a), p.lineTo(cx + a, cy + a), p.startNewSubPath(cx + a, cy - a), p.lineTo(cx - a, cy + a);
+            else if (c.c == 0xb1)
+            {
+                const float hw = .32f * fw, py_ = cy - .07f * fh;
+                p.startNewSubPath(cx - hw, py_), p.lineTo(cx + hw, py_);
+                p.startNewSubPath(cx, py_ - hw), p.lineTo(cx, py_ + hw);
+                p.startNewSubPath(cx - hw, cy + .20f * fh), p.lineTo(cx + hw, cy + .20f * fh);
+            }
             else p.startNewSubPath(cx + side * a, cy - b), p.lineTo(cx - side * a, cy + 0.02f * fh), p.lineTo(cx + side * a, cy + 0.18f * fh);
-            g.strokePath(p, PathStrokeType(lw));
+            g.strokePath(p, PathStrokeType(c.c == 0xb1 && c.bold ? lw * 1.15f : lw));
         }
         else if (const auto id = fonts[c.bold ? 1 : 0].getTypefacePtr()->getNominalGlyphForCodepoint(c.c))
         {
