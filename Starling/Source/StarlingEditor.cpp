@@ -422,14 +422,17 @@ struct Header : Group
 // Double-click the cloud: freeze. Click or drag the timeline: position (⇧ fine).
 struct Cloud : Group
 {
-    ParameterAttachment &freeze, &position;
-    Key& freezeKey;
+    static constexpr int timelineSpan = 77; // cells 0 .. 77 for 8 s .. now; leaves room for reverse & freeze toggles
+    ParameterAttachment &backwards, &freeze, &position;
+    Key &backwardsKey, &freezeKey;
     std::function<void(int)> focusHead;
     std::array<int, 4> carets { -1, -1, -1, -1 };
     bool scrubbing = false;
     double scrubbed = 0;
     explicit Cloud(StarlingProcessor& proc) : Group(proc, "cloud", cells(3, 5, 100, 12)),
-        freeze(attach("freeze")), position(attach("position")), freezeKey(toggle("freeze", "freeze", 92, 11, freeze, u(" · shift holds")))
+        backwards(attach("backwards")), freeze(attach("freeze")), position(attach("position")),
+        backwardsKey(toggle("backwards", "reverse", 81, 11, backwards)),
+        freezeKey(toggle("freeze", "freeze", 92, 11, freeze, u(" · shift holds")))
     {
         setTitle("cloud"), setInterceptsMouseClicks(true, true);
         freezeKey.hold = [this, restore = 0.0f](bool pressed) mutable {
@@ -450,7 +453,7 @@ struct Cloud : Group
     }
     void mouseDown(const MouseEvent& e) override
     {
-        if (e.y < cells(0, 11, 1, 1).getY() || e.position.x >= cw * 88) return;
+        if (e.y < cells(0, 11, 1, 1).getY() || e.position.x >= cw * (timelineSpan + 1)) return;
         const auto hit = std::find(carets.begin(), carets.end(), (int) (e.position.x / cw));
         if (hit != carets.end()) { if (focusHead) focusHead((int) (hit - carets.begin())); return; }
         scrubbing = true, scrubbed = value("position"), position.beginGesture(), mouseDrag(e);
@@ -458,7 +461,7 @@ struct Cloud : Group
     void mouseDrag(const MouseEvent& e) override
     {
         if (!scrubbing) return;
-        const double at = 8000 * (1 - e.position.x / (cw * 87)); // ms behind now under the pointer
+        const double at = 8000 * (1 - e.position.x / (cw * timelineSpan)); // ms behind now under the pointer
         scrubbed = e.mods.isShiftDown() ? scrubbed + (at - scrubbed) * .1 : at;
         const double step = e.mods.isShiftDown() ? 125 : 500; // the sync position parameter is referenced to 120 BPM
         const double back = value("sizeSync") < .5f ? std::round(scrubbed / step) * step : scrubbed;
@@ -524,8 +527,8 @@ struct Cloud : Group
                     }
             }
         }
-        // The timeline: cells 0 .. 87 for 8 s .. now, labels breaking the rule.
-        constexpr int span = 87;
+        // The timeline: cells 0 .. timelineSpan for 8 s .. now, labels breaking the rule.
+        constexpr int span = timelineSpan;
         g.rule(0, span + 1, h);
         const char* labels[] { "8 s ", "6 s ", "4 s ", "2 s " };
         for (int i = 0; i < 4; ++i) g.put(py(i * span / 4.0), h, labels[i], grey);
@@ -553,6 +556,7 @@ struct Cloud : Group
             if (g.at[g.oy + h][g.ox + x].line)
                 g.put(x, h, caret, heads[k]);
         }
+        drawToggle(g, backwardsKey, "reverse", 81, h);
         drawToggle(g, freezeKey, "freeze", 92, h);
     }
 };
@@ -897,31 +901,52 @@ struct Editor : AudioProcessorEditor, Timer
         cloud(p),
         tier1(p, "tier1", { { "size", "size", 20, 20 }, { "density", "density", 31, 20, false, [this] { return tier1.value("trigger") > .5f ? String("idle while trigger = ") + (tier1.value("trigger") > 1.5f ? "sidechain" : "transient") : String(); } },
                               { "position", "position", 20, 27 }, { "scan", "scan", 31, 27, true }, { "scatter", "scatter", 42, 27 },
-                              { "shape", "shape", 70, 20 }, { "tilt", "tilt", 81, 20, true }, { "reverse", "reverse", 70, 27 }, { "drop", "drop", 81, 27 }, { "repeat", "repeat", 92, 27 } },
+                              { "shape", "shape", 70, 20 }, { "tilt", "tilt", 81, 20, true },
+                              { "reverse", "reverse", 70, 27, false, [this] { return tier1.value("backwards") > .5f ? String("idle while reverse all is on") : String(); } },
+                              { "drop", "drop", 81, 27 }, { "repeat", "repeat", 92, 27 } },
               { { "trigger", "trigger", 3, 20, { "spawn on the grain clock", "spawn on input transients", "spawn from the sidechain" } },
                 { "sizeSync", "", 20, 25, { "size in notes", "size in time" }, 1, 0, true },
                 { "lock", "lock", 44, 20, { "density sets the rate", "density sets grains per size", "one grain per period of the played note" } },
                 { "onset", "onset", 56, 20, { "build the cloud over time", "fill the cloud on note-on or freeze release" } },
                 { "sprayDir", "spray", 56, 27, { "scatter around the anchor", "scatter toward older audio", "scatter toward newer audio" } } }),
-        tier2(p, "tier2", { { "pitch", "pitch", 3, 36, true }, { "detune", "detune", 14, 36 }, { "band", "band", 42, 36 },
+        tier2(p, "tier2", { { "pitch", "pitch", 3, 36, true }, { "band", "band", 42, 36 },
                               { "centre", "centre", 53, 36, false, [this] { return tier2.value("band") <= 0 && tier2.value("spectra") <= 0 ? String("idle while band and spectra = 0") : String(); } },
                               { "spectra", "spectra", 42, 43 }, { "filter", "filter", 53, 43, true }, { "width", "width", 70, 36 },
                               { "reverb", "reverb", 81, 36, false, [this] { return tier2.value("reverbOn") < .5f ? String("idle while reverb is off") : String(); }, false },
                               { "feedback", "feedback", 81, 43 }, { "mix", "mix", 92, 36 }, { "output", "output", 92, 43, true } },
               { { "pitchMode", "", 3, 41, { "shift pitch at fixed grain length", "pitch sets grain playback speed" }, 1, 0, true },
+                { "pitchSnap", "snap", 16, 36, { "pitch moves in semitones", "pitch moves freely" } },
                 { "heads", "heads", 6, 43, { "one read head", "share grains between two heads", "share grains between three heads", "share grains between four heads" } },
-                { "harmony", "harmony", 16, 43, { "all heads play the same pitch", "add fifths", "add octaves", "major chord", "minor chord", "one head per held MIDI note" }, 2, 9 },
                 { "space", "stereo", 71, 43, { "stereo panning", "use timing and level cues for stereo position" } } })
     {
         drawnParams.fill(-1);
         tier1.extra = [this](Grid& g) {
             title(g, 3, 18, "input", 17, ""), title(g, 20, 18, "grain", 67, "→"), title(g, 70, 18, "window", 103, "→");
-            // The window's shape: bell to flat top, its peak moved by tilt (v6 lib.window_glyph), filled down to the base.
-            const double flat = tier1.value("shape") / 100, peak = .5 + .4 * tier1.value("tilt") / 100;
+            // 0.5.0: Hann cloud (0%) -> sharp percussive expodec with silent gap (100%), tilted by tilt.
+            const double s = tier1.value("shape") / 100.0, tilt = tier1.value("tilt") / 100.0;
+            const double duty = std::pow(0.25, s), minEdge = 0.04;
+            const double basePeak = 0.5 * std::pow(minEdge / 0.5, s);
+            const double peak = jlimit(minEdge, 1.0 - minEdge, tilt < 0 ? basePeak + (-tilt) * (minEdge - basePeak)
+                                                                        : basePeak + tilt * ((1.0 - minEdge) - basePeak));
+            const double expDecay = tilt < 0 ? jmin(8.0, 6.5 * s + 4.5 * (-tilt)) : tilt > 0 ? 6.5 * s * (1.0 - tilt) : 6.5 * s;
+            const double expRise = tilt > 0 ? jmin(8.0, (6.5 * s + 4.5) * tilt) : 0.0;
+            const int peakCol = jlimit(1, 14, py(peak * duty * 15.0));
             for (int i = 0; i < 16; ++i)
             {
-                const double t = i / 15.0, s = t < peak ? t / peak : (1 - t) / (1 - peak), q = jmin(1.0, s / (1 - flat * .85));
-                const int top = py((.5 + .5 * std::cos(MathConstants<double>::pi * q)) * 11);
+                const double t = i / 15.0, at = t / duty;
+                double w = 0.0;
+                if (i == peakCol && (s > 0.05 || std::abs(tilt) > 0.05))
+                    w = 1.0;
+                else if (at < 1.0)
+                {
+                    const bool rising = at < peak;
+                    const double u = rising ? at / peak : (at - peak) / (1.0 - peak);
+                    w = rising ? 0.5 - 0.5 * std::cos(MathConstants<double>::pi * u)
+                               : 0.5 + 0.5 * std::cos(MathConstants<double>::pi * u);
+                    if (rising && expRise > 0.0) w *= std::exp(-expRise * (1.0 - u));
+                    if (!rising && expDecay > 0.0) w *= std::exp(-expDecay * u);
+                }
+                const int top = py((1.0 - w) * 11);
                 g.dot(188 + i, 84 + top, red);
                 for (int y = top + 2; y <= 11; y += 2) g.dot(188 + i, 84 + y, rule, 8);
             }
@@ -938,17 +963,17 @@ struct Editor : AudioProcessorEditor, Timer
             g.put(1, 34, u("↳"), grey), title(g, 3, 34, "voices", 39, ""), title(g, 42, 34, "colour", 67, "→");
             title(g, 70, 34, "space", 89, "→"), title(g, 92, 34, "out", 103, "→");
             tier2.drawToggle(g, reverbKey, "reverb", 83, 36);
-            g.put(25, 36, "scale", grey);
-            const int chosen = scaleIndex();
-            for (int i = 0; i < (int) scaleKeys.size(); ++i)
+            g.put(16, 43, "harmony", grey);
+            const int chosen = harmonySlot();
+            for (int i = 0; i < (int) harmonyKeys.size(); ++i)
             {
-                auto& key = *scaleKeys[(size_t) i];
+                auto& key = *harmonyKeys[(size_t) i];
                 key.active = i == chosen;
-                g.put(25, 37 + i, scaleItems[i], key.active ? red : key.isMouseOver() ? white : light, key.active);
-                if (key.hasKeyboardFocus(false)) g.underline(25, (int) strlen(scaleItems[i]), 37 + i);
+                g.put(16, 44 + i, harmonyItems[i], key.active ? red : key.isMouseOver() ? white : light, key.active);
+                if (key.hasKeyboardFocus(false)) g.underline(16, (int) strlen(harmonyItems[i]), 44 + i);
             }
         };
-        buildScale();
+        buildHarmony();
         setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         setOpaque(true), addAndMakeVisible(layer), addMouseListener(this, true), layer.setBounds(0, 0, W, H);
         for (auto* group : std::array<Group*, 4> { &header, &cloud, &tier1, &tier2 })
@@ -985,37 +1010,36 @@ struct Editor : AudioProcessorEditor, Timer
         const int width = stored > 0 ? jlimit(W / 2, W * 2, roundToInt(stored * (double) W / 1024)) : W;
         setSize(width, roundToInt((double) width * H / W)), timerCallback(), startTimerHz(30);
     }
-    // scale with semi / free in one list (0.4.2, David's notes3b): free and semi are scale free with pitchSnap free / semi;
-    // chromatic, major, minor and pentatonic are those scales with pitchSnap semi. Both parameters stay as they were.
-    static constexpr const char* scaleItems[] { "free", "semi", "chromatic", "major", "minor", "pentatonic" };
-    static constexpr const char* scaleMeanings[] { "pitch moves freely", "pitch moves in semitones", "pitch and spread in semitones",
-                                                   "snap to the major scale", "snap to the minor scale", "snap to the pentatonic scale" };
-    std::array<Key*, 6> scaleKeys {};
-    ParameterAttachment *scaleAttachment = nullptr, *snapAttachment = nullptr;
-    int scaleIndex() const
+    // 0.5.0: harmony only exposes unison (0), octave (2) and held (5); legacy fifth/major/minor (1/3/4) play and display as octave.
+    static constexpr const char* harmonyItems[] { "unison", "octave", "held" };
+    static constexpr int harmonyValues[] { 0, 2, 5 };
+    static constexpr const char* harmonyMeanings[] { "all heads play the same pitch", "add octaves", "one head per held MIDI note" };
+    std::array<Key*, 3> harmonyKeys {};
+    ParameterAttachment* harmonyAttachment = nullptr;
+    int harmonySlot() const
     {
-        const int s = roundToInt(tier2.value("scale"));
-        return s > 0 ? s + 1 : tier2.value("pitchSnap") > .5f ? 0 : 1;
+        const int h = roundToInt(tier2.value("harmony"));
+        return h == 0 ? 0 : h == 5 ? 2 : 1;
     }
-    void chooseScale(int i)
+    void chooseHarmony(int slot)
     {
-        i = jlimit(0, 5, i);
-        snapAttachment->setValueAsCompleteGesture(i == 0 ? 1.0f : 0.0f);
-        scaleAttachment->setValueAsCompleteGesture((float) jmax(0, i - 1));
+        slot = jlimit(0, 2, slot);
+        harmonyAttachment->setValueAsCompleteGesture((float) harmonyValues[slot]);
     }
-    void buildScale()
+    void buildHarmony()
     {
-        scaleAttachment = &tier2.attach("scale"), snapAttachment = &tier2.attach("pitchSnap");
-        for (int i = 0; i < 6; ++i)
+        harmonyAttachment = &tier2.attach("harmony");
+        for (int i = 0; i < 3; ++i)
         {
-            auto& k = tier2.key("scale:" + String(i), 25, 37 + i, 11, [this, i](const ModifierKeys& mods) { chooseScale(Group::resetting(mods) ? 1 : i); },
-                                String(scaleItems[i]) + u(" · ") + scaleMeanings[i] + u(" · click · wheel · alt/cmd reset"));
-            k.setTitle("Scale, " + String(scaleItems[i]) + ", " + String(i + 1) + " of 6");
+            const int paramIndex = harmonyValues[i];
+            auto& k = tier2.key("harmony:" + String(paramIndex), 16, 44 + i, 7, [this, i](const ModifierKeys& mods) { chooseHarmony(Group::resetting(mods) ? 0 : i); },
+                                String(harmonyItems[i]) + u(" · ") + harmonyMeanings[i] + u(" · click · wheel · alt/cmd reset"));
+            k.setTitle("Harmony, " + String(harmonyItems[i]) + ", " + String(i + 1) + " of 3");
             k.setToggleable(true), k.setWantsKeyboardFocus(true), k.setMouseClickGrabsKeyboardFocus(true);
-            k.active = scaleIndex() == i;
-            k.wheel = k.choose = [this](int d) { chooseScale(scaleIndex() + d); };
+            k.active = harmonySlot() == i;
+            k.wheel = k.choose = [this](int d) { chooseHarmony(harmonySlot() + d); };
             k.setExplicitFocusOrder(tier2.getNumChildComponents());
-            scaleKeys[(size_t) i] = &k;
+            harmonyKeys[(size_t) i] = &k;
         }
     }
     std::array<Controls*, 2> controls() { return { &tier1, &tier2 }; }

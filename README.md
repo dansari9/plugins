@@ -10,7 +10,7 @@ Audio effect plugins. Each plugin is a separate directory with its own CMake pro
 
 ## Starling
 
-A granular effect by daveydidit (called silt until 0.4.3): live capture, clouds, freeze, MIDI and sidechain grains. Logic Pro AU install and the fixed MIDI map are in [Starling/README.md](Starling/README.md). Version 0.4.6.
+A granular effect by daveydidit (called silt until 0.4.3): live capture, clouds, freeze, MIDI and sidechain grains. Logic Pro AU install and the fixed MIDI map are in [Starling/README.md](Starling/README.md). Version 0.5.0.
 
 ## Spring Tank
 
