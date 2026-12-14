@@ -1161,12 +1161,13 @@ struct Editor : AudioProcessorEditor, Timer
     void paint(Graphics& g) override
     {
         sheet.paint(g, getLocalBounds());
-        // Lowercase "snap" title in Inter Medium at col 3, row 1 (matching Rust, Arsonist, Pitch and site .ptitle)
+        // Lowercase "snap" title in Inter Medium at col 3, row 1 (18.72 px at 100%, matching family header size)
         const float sx = (float) getWidth() / (float) COLS;
         const float sy = (float) getHeight() / (float) ROWS;
+        const float em = 18.72f * ((float) getWidth() / (float) W);
         const Rectangle<float> titleArea((float) titleCol * sx, (float) headerRow * sy, 14.0f * sx, sy);
         g.setColour(hot(titleKey) ? cream : primary);
-        g.setFont(Font(FontOptions(titleFace()).withPointHeight(1.8f * sx)));
+        g.setFont(Font(FontOptions(titleFace()).withPointHeight(em)));
         g.drawText("snap", titleArea, Justification::centredLeft, false);
     }
 
