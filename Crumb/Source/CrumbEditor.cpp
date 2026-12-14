@@ -870,7 +870,7 @@ struct Editor : AudioProcessorEditor, Timer
         {
             image = Image(Image::RGB, iw, ih, false, SoftwareImageType()); // software: the dots are written in place
             fonts[0] = mono((float) iw / C / 0.6f, false), fonts[1] = mono((float) iw / C / 0.6f, true);
-            titleFont = titleFace((float) iw / C * 1.8f);
+            titleFont = titleFace(18.72f * (float) iw / (float) W);
             cutPlates(iw, ih);
             Graphics ig(image);
             for (int j = 0; j < R; ++j)
@@ -1021,7 +1021,7 @@ struct Editor : AudioProcessorEditor, Timer
         const float w = (float) image.getWidth() / C, h = (float) image.getHeight() / R, x = (float) r.getX(), y = (float) r.getY();
         if (titleCell)
         {
-            const float titleSize = 1.8f * w;
+            const float titleSize = 18.72f * (float) image.getWidth() / (float) W;
             GlyphArrangement titleLine;
             titleLine.addLineOfText(titleFont, "Crumb", 3.0f * w, h + (h - 1.21f * titleSize) / 2.0f + 0.96875f * titleSize);
             g.setColour(primary);

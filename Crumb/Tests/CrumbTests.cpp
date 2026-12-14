@@ -2661,18 +2661,18 @@ struct Golden { int program, channels; const char* hash; };
     { 23, 2, "3dd38314799190f0b3a37c7cdacbc1465a9fc03864e2b7a1ba2d85def5c6e6e6" },
     { 24, 2, "4a59ca93339bccf65af8b3c5d2fead29d818041909037212529c3291d908666e" },
 };
-// Editor snapshots of the 0.7.2 UI, same environment gate as the audio.
+// Editor snapshots of the 0.7.2 UI (with 18.72 px title), same environment gate as the audio.
 struct Shot { Variant variant; int percent; const char* hash; };
 [[maybe_unused]] static const Shot shots[] = {
-    { mainPage, 100, "ba0c6e9c201a353148393447fc4395bfcb6f5f24752f9a67b0d195573406496e" },
-    { mainPage, 50, "c99d157283100fd65c3932f5c45cd736f07320bd540cf31a1a291f6a5521b331" },
-    { mainPage, 200, "fa50e5af0aa2c549a6277c15cfa9affd71e72154f8322bff473c73c95e92cc23" },
-    { clipping, 100, "16f1e6b5c8adf6645805e4623aeb130a4081dc1edd5f7b5106fd10d607b20dec" },
-    { quiet, 100, "d2a71b37671872864d3a2de65e9dbc4f41ed3b56c7746709c24f49c5c91efc77" },
-    { spectrumOf, 100, "292b7b4e9e40fdba25f576b540c68ba60a2115dbef66fe12e44dde514a45327a" },
-    { stepsOf, 100, "76c992ca0845b2a83e832b8d5d89f19a45dda13ae6a9e543ef4e3af8261fd1bf" },
-    { packetsOf, 100, "cd2bfbe3a209c416715c6e9aa5d93d3d34b0252427ac97c3b198ee96e99f49bd" },
-    { crush, 100, "d1cc2335936b9c776a9ccd5abcb25b55cb2825e8dfa357bcce234cb5d9158a57" },
+    { mainPage, 100, "a956e998576b33d06c28c36dcdf5bff346440f6a5156c7404550521650410793" },
+    { mainPage, 50, "b4d93cb96b0b3e4db39eae4e48999702dbd0964f866540389557ff86d17a7cf4" },
+    { mainPage, 200, "65df30ec68a8021010ce7f485a4ade0ed6371537ca91010192d51701a9523342" },
+    { clipping, 100, "476b3dcfd1cc8e28c0ea98ea7f9008b06e02bfca048e843ffbd9aa96bf8cd28a" },
+    { quiet, 100, "ba5f8456b0b599fb33252f5988a3fbfe9dac0e384743c6d02c5dc0c9ea9f26f7" },
+    { spectrumOf, 100, "daeabb2b63dade161cde5e91aee5a5f5e19ff5d0c25f05030fd23e421ad2d7f1" },
+    { stepsOf, 100, "db8929e6c883f4966f007e300636bd26ba1476cdb605fa17af1ead86c8a77a82" },
+    { packetsOf, 100, "86ab8b96a0a50feb9816d1ac64979ef916c4fac2012c63605fcafda761ebac88" },
+    { crush, 100, "2b111552dd400a2646f1ca9b962c23afcbd45c13fa08f3bd9219c1e2dac6d80e" },
 };
 static void testGoldens()
 {
