@@ -243,6 +243,61 @@ void testAutomationAndBounds()
                               [](float v) { return std::isfinite(v) && std::abs(v) < 2.0f; }));
         }
 }
+void testAntialiasingAndOpenTop()
+{
+    // High-frequency sine (10 kHz, -6 dBFS): folded harmonics land at 2, 4, 6, 8, 12, 14, 16, 18 kHz.
+    // All non-crumble modes must suppress folded aliases cleanly (2x halfband + ADAA1).
+    constexpr int n = 4800;
+    Buffer tone(1, 3 * n);
+    for (int i = 0; i < tone.getNumSamples(); ++i)
+        tone.setSample(0, i, 0.5f * sine(i, 10000));
+    for (int mode : { 0, 1, 2, 3, 5 })
+    {
+        Drive::Params p;
+        p.mode = mode, p.amount = 0.8f, p.flavor = 0.0f;
+        const auto out = render(tone, p, 256);
+        const double fund = bin(out, 10000, n);
+        double aliasSq = 0;
+        for (double hz : { 2000.0, 4000.0, 6000.0, 8000.0, 12000.0, 14000.0, 16000.0, 18000.0 })
+        {
+            const double a = bin(out, hz, n);
+            aliasSq += a * a;
+        }
+        const double aliasDb = 20.0 * std::log10((std::sqrt(aliasSq) + 1.0e-12) / std::max(fund, 1.0e-12));
+        const double limitDb = mode == 5 ? -25.0 : -45.0;
+        if (aliasDb >= limitDb)
+            std::cerr << "Drive mode " << mode << " 10 kHz alias " << aliasDb << " dB (limit " << limitDb << ")\n";
+        CHECK(aliasDb < limitDb);
+    }
+
+    // Open voicing: pocket, reel, glow keep high-frequency presence (10 kHz + 150 Hz two-tone) instead of muffling highs.
+    Buffer twoTone(1, 3 * n);
+    for (int i = 0; i < twoTone.getNumSamples(); ++i)
+        twoTone.setSample(0, i, 0.35f * sine(i, 150) + 0.25f * sine(i, 10000));
+    for (int mode : { 1, 2, 3 })
+    {
+        Drive::Params p;
+        p.mode = mode, p.amount = 0.6f, p.flavor = 0.0f;
+        const auto out = render(twoTone, p, 256);
+        const double hiGainDb = 20.0 * std::log10(bin(out, 10000, n) / 0.25);
+        if (hiGainDb < -3.0)
+            std::cerr << "Drive mode " << mode << " 10 kHz retention " << hiGainDb << " dB\n";
+        CHECK(hiGainDb > -3.0);
+    }
+
+    // Parallel mix alignment: zero comb-filter notch at 50/50 mix across 1..15 kHz.
+    for (double hz : { 1000.0, 5000.0, 10000.0, 15000.0 })
+    {
+        Buffer s(1, 2 * n);
+        for (int i = 0; i < s.getNumSamples(); ++i)
+            s.setSample(0, i, 0.2f * sine(i, hz));
+        Drive::Params p;
+        p.mode = 0, p.amount = 0.5f, p.mix = 0.5f;
+        const auto out = render(s, p, 256);
+        const double gainDb = 20.0 * std::log10(bin(out, hz, n) / 0.2);
+        CHECK(gainDb > -3.0 && gainDb < 3.0);
+    }
+}
 } // namespace
 
 void testDrive()
@@ -251,4 +306,5 @@ void testDrive()
     testFocusAndTarget();
     testVoices();
     testAutomationAndBounds();
+    testAntialiasingAndOpenTop();
 }
