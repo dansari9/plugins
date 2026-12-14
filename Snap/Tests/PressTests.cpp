@@ -1,4 +1,5 @@
 #include "Check.h"
+#include "dsp/common/LoudnessMeter.h"
 #include "dsp/modules/Press.h"
 #include "loops/Loops.h"
 #include <cstring>
@@ -98,7 +99,7 @@ void testBroadband()
         Buffer sample(out.getArrayOfWritePointers(), 2, i, 1);
         press.process(sample, 1);
         deepest = std::min(deepest, press.downwardDb());
-        const double gain = std::pow(10.0, (press.downwardDb() + snap::pressConstants::modes[0].makeupDb) / 20.0);
+        const double gain = std::pow(10.0, (press.downwardDb() + press.makeupDb()) / 20.0);
         for (int c = 0; c < out.getNumChannels(); ++c)
         {
             const double error = out.getSample(c, i) - dry.getSample(c, i) * gain;
@@ -159,8 +160,9 @@ void testDirections()
     const float downPeak = reduced.getMagnitude(0, hitStart, hitsEnd - hitStart);
     const double peakRatio = downPeak / dryPeak;
     const double energyRatio = energy(reduced, hitStart, hitsEnd) / energy(dry, hitStart, hitsEnd);
-    CHECK(peakRatio < 0.5);
-    CHECK(energyDb(peakRatio * peakRatio / energyRatio) < -1);
+    CHECK(peakRatio < 0.75);
+    CHECK(std::abs(energyDb(energyRatio)) < 2.0);
+    CHECK(energyDb(peakRatio * peakRatio / energyRatio) < -2);
     CHECK(downMeters.down < -3 && downMeters.up == 0);
 
     Press up;
@@ -302,6 +304,70 @@ void testLullHasNoDc() // the even-harmonic shaper must not leave an offset
         mean += wet.getSample(0, i);
     CHECK(std::abs(mean / 24000) < 1.0e-3);
 }
+
+void testAutoMakeup() // sweeping amount keeps perceived loudness (BS.1770 LUFS) steady across all modes and multiband
+{
+    const auto dry = loops::make(2, fs, 4.0);
+    const auto lufs = [](const Buffer& audio) {
+        snap::LoudnessMeter meter;
+        meter.prepare(fs, 2);
+        meter.process(audio, audio.getNumSamples());
+        return meter.lufs();
+    };
+    const float dryLufs = lufs(dry);
+    for (int mode = 0; mode < 6; ++mode)
+        for (const float amt : { 0.35f, 0.70f, 1.0f })
+        {
+            Press press;
+            press.setParams({ .amount = amt, .mode = mode, .bands = mode == 5 ? 1.0f : 0.0f });
+            press.prepare(fs, 2, block, false);
+            Buffer wet(dry);
+            const auto meters = render(press, wet);
+            const float deltaLufs = lufs(wet) - dryLufs;
+            CHECK(std::abs(deltaLufs) < 1.5f);
+            if (amt >= 0.70f)
+                CHECK(meters.down < -3.0f);
+        }
+}
+
+void testSidechainHpf() // sub kick energy pumps high-frequency hats much less than mid-range snare energy
+{
+    const int total = static_cast<int>(fs * 4.0);
+    Buffer kit(2, total);
+    for (int i = 0; i < total; ++i)
+    {
+        const double t = i / fs;
+        float kickEnv = 0, snareEnv = 0;
+        for (const double beat : { 0.0, 1.0, 2.0, 3.0 })
+            if (t >= beat)
+            {
+                const double dt = t - beat;
+                kickEnv += static_cast<float>((1.0 - std::exp(-dt / 0.004)) * std::exp(-dt / 0.12));
+            }
+        for (const double beat : { 0.5, 1.5, 2.5, 3.5 })
+            if (t >= beat)
+            {
+                const double dt = t - beat;
+                snareEnv += static_cast<float>((1.0 - std::exp(-dt / 0.004)) * std::exp(-dt / 0.10));
+            }
+        const float x = 0.75f * kickEnv * sine(i, 50.0) + 0.50f * snareEnv * sine(i, 200.0) + 0.08f * sine(i, 8000.0);
+        kit.setSample(0, i, x), kit.setSample(1, i, x);
+    }
+    const auto hatDuckDb = [](const Buffer& audio, double pre0, double pre1, double hit0, double hit1) {
+        return energyDb(toneEnergy(audio, static_cast<int>(fs * hit0), static_cast<int>(fs * hit1))
+                        / toneEnergy(audio, static_cast<int>(fs * pre0), static_cast<int>(fs * pre1)));
+    };
+    for (const int mode : { 0, 1, 2, 3, 5 }) // tight, glue, crush, silk, stack
+    {
+        const auto wet = render(kit, { .amount = 0.7f, .mode = mode });
+        const double kickDuck = hatDuckDb(wet, 1.80, 1.95, 2.03, 2.12);
+        const double snareDuck = hatDuckDb(wet, 2.30, 2.45, 2.53, 2.62);
+        CHECK(kickDuck > snareDuck + 1.5); // 50 Hz kick pumps 8 kHz hats much less than 200 Hz snare
+    }
+    // Mode-dependent HPF: glue/crush/silk use deeper sidechain HPF than tight/stack.
+    CHECK(snap::pressConstants::modes[1].scHpfHz > snap::pressConstants::modes[0].scHpfHz);
+    CHECK(snap::pressConstants::modes[2].scHpfHz > snap::pressConstants::modes[0].scHpfHz);
+}
 } // namespace
 
 void testPress()
@@ -316,4 +382,6 @@ void testPress()
     testAllocations();
     testBounded();
     testLullHasNoDc();
+    testAutoMakeup();
+    testSidechainHpf();
 }
