@@ -35,13 +35,15 @@ constexpr int makerRightX = 136;
 
 // Strip sheet: half a row down into the 9-row strip (y = cabinH + 8 .. cabinH + 136, cols 5..134).
 constexpr int dialsX = 5, dialsY = cabinH + 8, dialsCols = 130, dialsRows = 8;
-constexpr int typeX = 7, typeW = 12, typeH = 7;
+constexpr int typeX = 8, typeW = 12, typeH = 7;
 
-// The six dials by parameter index (drive, tone, output, feedback, fuel, mix); on the page they stand left to right as
-// drive (28), feedback (47), fat (66), tone (85), mix (104), output (123).
-constexpr int numDials = 6;
-constexpr int dialX[numDials] { 28, 85, 123, 47, 66, 104 };
-constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix" };
+// The seven dials mapped to their parameter indices (drive, tone, output, feedback, fuel, mix, trash); on the page
+// they stand left to right in symmetric 16-col steps: type (8..20, centre 14), drive (26, centre 30), feedback (42, 46),
+// fat (58, 62), tone (74, 78), trash (90, 94), mix (106, 110), output (122, 126).
+constexpr int numDials = 7;
+constexpr int dialParam[numDials] { arsonist::Drive, arsonist::Tone, arsonist::Output, arsonist::Feedback, arsonist::Fuel, arsonist::Mix, arsonist::Trash };
+constexpr int dialX[numDials] { 26, 74, 122, 42, 58, 106, 90 };
+constexpr const char* dialNames[numDials] { "drive", "tone", "output", "feedback", "fat", "mix", "trash" };
 
 const Colour page { 0xff0d0d0d }, primary { 0xffececec }, muted { 0xff7a7a7a };
 const Colour dim { 0xff454545 }, rule2 { 0xff2a2a2a }, accent { 0xffff3d1f };
@@ -363,9 +365,10 @@ struct Editor : AudioProcessorEditor, Timer
         for (int i = 0; i < numDials; ++i)
         {
             auto& k = knobs[i];
-            auto* param = proc.apvts.getParameter(arsonist::ids[i]);
+            const int pIdx = dialParam[i];
+            auto* param = proc.apvts.getParameter(arsonist::ids[pIdx]);
             k.setSliderStyle(Slider::RotaryVerticalDrag), k.setTextBoxStyle(Slider::TextBoxBelow, false, 14 * (int) cw, (int) ch);
-            k.setTitle(dialNames[i]), k.setComponentID(arsonist::ids[i]), k.setRepaintsOnMouseActivity(false);
+            k.setTitle(dialNames[i]), k.setComponentID(arsonist::ids[pIdx]), k.setRepaintsOnMouseActivity(false);
             k.setRange(0, 1, 0);
             k.textFromValueFunction = [param](double) { return minus(param->getCurrentValueAsText()); };
             k.valueFromTextFunction = [param](const String& t) { return (double) param->getValueForText(t); };
@@ -485,22 +488,41 @@ struct Editor : AudioProcessorEditor, Timer
         const bool live = now - heardAt < 150 && !proc.bypassed.load(std::memory_order_relaxed);
         const double energy = live ? (double) proc.feed.energy.load(std::memory_order_relaxed) : 0.0;
         const double onset = live ? (double) proc.feed.hit.load(std::memory_order_relaxed) : 0.0;
-        const double target[6] { value(arsonist::Drive) / 100.0, value(arsonist::Tone) / 100.0, (double) value(arsonist::Output),
-                                 value(arsonist::Feedback) / 100.0, value(arsonist::Fuel) / 100.0, value(arsonist::Mix) / 100.0 };
-        double* at[6] { &picture.drive, &picture.tone, &picture.outputDb, &picture.feedback, &picture.fuel, &picture.mix };
+        const double target[numDials] { value(arsonist::Drive) / 100.0, value(arsonist::Tone) / 100.0, (double) value(arsonist::Output),
+                                        value(arsonist::Feedback) / 100.0, value(arsonist::Fuel) / 100.0, value(arsonist::Mix) / 100.0, value(arsonist::Trash) / 100.0 };
+        double* at[numDials] { &picture.drive, &picture.tone, &picture.outputDb, &picture.feedback, &picture.fuel, &picture.mix, &picture.trash };
         const double ease = started ? 1.0 - std::exp(-seconds / 0.08) : 1.0;
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < numDials; ++i)
         {
             *at[i] += (target[i] - *at[i]) * ease;
             if (std::abs(target[i] - *at[i]) < (i == 2 ? 0.01 : 0.0005))
                 *at[i] = target[i];
         }
         if (!live)
-            picture.swell = -1.0;
+        {
+            picture.swell = -1.0, picture.fbFreq = -1.0, picture.dropout = -1.0, picture.crackle = -1.0, picture.sag = -1.0;
+        }
         else
         {
-            const double to = jlimit(0.0, 1.0, (double) proc.feed.swell.load(std::memory_order_relaxed));
-            picture.swell = picture.swell < 0 ? to : picture.swell + (to - picture.swell) * (1.0 - std::exp(-seconds / 0.12));
+            const double swTo = jlimit(0.0, 1.0, (double) proc.feed.swell.load(std::memory_order_relaxed));
+            picture.swell = picture.swell < 0 ? swTo : picture.swell + (swTo - picture.swell) * (1.0 - std::exp(-seconds / 0.12));
+            const double ffTo = jlimit(0.0, 1.0, (double) proc.feed.fbFreq.load(std::memory_order_relaxed));
+            picture.fbFreq = picture.fbFreq < 0 ? ffTo : picture.fbFreq + (ffTo - picture.fbFreq) * (1.0 - std::exp(-seconds / 0.09));
+            const double drTo = jlimit(0.0, 1.0, (double) proc.feed.dropout.load(std::memory_order_relaxed));
+            if (picture.dropout < 0)
+                picture.dropout = drTo;
+            else
+                picture.dropout += (drTo - picture.dropout) * (1.0 - std::exp(-seconds / (drTo > picture.dropout ? 0.015 : 0.06)));
+            if (picture.dropout < 1e-4 && drTo <= 0.0)
+                picture.dropout = 0.0;
+            const double crTo = jlimit(0.0, 1.0, (double) proc.feed.crackle.load(std::memory_order_relaxed));
+            picture.crackle = picture.crackle < 0 ? crTo : jmax(crTo, picture.crackle * std::exp(-seconds / 0.07));
+            if (picture.crackle < 1e-3 && crTo <= 0.0)
+                picture.crackle = 0.0;
+            const double sgTo = jlimit(0.0, 1.0, (double) proc.feed.sag.load(std::memory_order_relaxed));
+            picture.sag = picture.sag < 0 ? sgTo : picture.sag + (sgTo - picture.sag) * (1.0 - std::exp(-seconds / 0.045));
+            if (picture.sag < 1e-4 && sgTo <= 0.0)
+                picture.sag = 0.0;
         }
         picture.env += (energy - picture.env) * (1.0 - std::pow(0.31, seconds / 0.05));
         if (picture.env < 1e-4 && energy <= 0.0)
@@ -525,12 +547,13 @@ struct Editor : AudioProcessorEditor, Timer
         tickAt = now;
         for (int i = 0; i < numDials; ++i)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
-                if (const double v = proc.apvts.getParameter(arsonist::ids[i])->getValue(); std::abs(v - k.getValue()) > 1e-6)
+                if (const double v = proc.apvts.getParameter(arsonist::ids[dialParam[i]])->getValue(); std::abs(v - k.getValue()) > 1e-6)
                     k.setValue(v, dontSendNotification);
         if (!held)
             advance(seconds, now);
         arsonist::cabin::Fx fx;
         fx.feedback = picture.feedback, fx.fuel = picture.fuel, fx.mix = picture.mix, fx.swell = picture.swell;
+        fx.trash = picture.trash, fx.fbFreq = picture.fbFreq, fx.dropout = picture.dropout, fx.crackle = picture.crackle, fx.sag = picture.sag;
         const auto& g = cabin.frame(picture.drive, picture.tone, picture.outputDb, picture.env, picture.hit, picture.seconds, fx);
         int top = arsonist::cabin::rows, bottom = -1;
         const int cols = arsonist::cabin::cols;
@@ -576,7 +599,7 @@ struct Editor : AudioProcessorEditor, Timer
 
         for (int i = 0; i < numDials; ++i)
         {
-            const auto* param = proc.apvts.getParameter(arsonist::ids[i]);
+            const auto* param = proc.apvts.getParameter(arsonist::ids[dialParam[i]]);
             const int xc = dialX[i] + 4 - dialsX;
             bigKnob(dg, xc, 18, (double) param->getValue());
             dg.centre(xc - 7, 14, 0, dialNames[i], muted);

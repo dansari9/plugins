@@ -37,11 +37,12 @@ struct Grid
     std::uint8_t bg[cells * 3];  // rgb backing of the cell
 };
 
-// [fx] the three 0.2.0 knobs, 0..1 each. mix 1 = all fire. swell: how far the engine's feedback tone has come in; below 0
-// there is none to follow and the spark column breathes on its own 2.6 s swell.
+// [fx] 0.2.0 / 0.4.0 knobs & telemetry, 0..1 each. mix 1 = all fire. swell / fbFreq / dropout / crackle / sag:
+// below 0 there is no live engine feed to follow, so idle previews breathe/flicker deterministically from (t, feedback, trash).
 struct Fx
 {
     double feedback = 0, fuel = 0, mix = 1, swell = -1;
+    double trash = 0, fbFreq = -1, dropout = -1, crackle = -1, sag = -1;
 };
 
 namespace detail {
@@ -127,7 +128,8 @@ struct Statics
     double eave[cols], eavefront[cols];
     Ramp snowRamp { U"·:-~=+x*%$" }, paneRamp { U"·:-+=o*$@" }, smokeRamp { U"·:~ox*%" }, flameRamp { U"·:~x+=*%$@" };
     std::uint8_t tick = glyphOf(U'\''), dot = glyphOf(U'·'), plus = glyphOf(U'+');
-    std::uint8_t star = glyphOf(U'*'), bar = glyphOf(U'|'), bang = glyphOf(U'!'), colon = glyphOf(U':'); // [fx] feedback
+    std::uint8_t star = glyphOf(U'*'), bar = glyphOf(U'|'), bang = glyphOf(U'!'), colon = glyphOf(U':'); // [fx] feedback/trash
+    std::uint8_t period = glyphOf(U'.'), comma = glyphOf(U','), semi = glyphOf(U';'), tilde = glyphOf(U'~'); // [fx] trash
     Statics()
     {
         for (auto* v : { &edge, &lip, &drifts, &snowfield, &cast, &wallcast, &moon, &glow84, &smoke82, &snowLight, &spill, &spillSnow, &beam1, &beam2, &polarA, &polarR, &skyfade })
@@ -238,8 +240,29 @@ public:
         tongues(w.windows, windowFires, 5, std::pow(d, 0.76), t, flicker, e);
         tongues(w.corner, wrappingFires, 4, d, t, flicker, e);
         const double spread = smooth(0.55, 0.93, d), inside = smooth(0.025, 0.44, d), smokeLevel = std::pow(d, 1.8) * std::pow(1 - tone, 1.6);
-        // [fx] feedback and fuel
+        // [fx] feedback, fuel, and 0.4.0 trash + live telemetry
         const double fb = fx != nullptr && fx->feedback == fx->feedback ? clamp(fx->feedback, 0, 1) : 0, fuel = fx != nullptr && fx->fuel == fx->fuel ? clamp(fx->fuel, 0, 1) : 0;
+        const double tr = fx != nullptr && fx->trash == fx->trash ? clamp(fx->trash, 0, 1) : 0;
+        const bool swellLive = fx != nullptr && fx->swell == fx->swell && fx->swell >= 0;
+        const bool swellNan = fx != nullptr && fx->swell != fx->swell;
+        const bool idle = ! swellLive && ! swellNan;
+        const double swell = swellLive ? clamp(fx->swell, 0, 1) : (swellNan ? 0.0 : 0.50 + 0.34 * sin(t * 2.3 - 1.1) + 0.16 * sin(t * 5.7 + 0.6));
+        const double fbFreq = (fx != nullptr && fx->fbFreq == fx->fbFreq && fx->fbFreq >= 0) ? clamp(fx->fbFreq, 0, 1) : 0.5;
+        double sag = 0.0, drop = 0.0, crack = 0.0;
+        if (fx != nullptr && fx->sag == fx->sag && fx->sag >= 0) sag = clamp(fx->sag, 0, 1);
+        else if (tr > 0 && idle) sag = smooth(0.08, 1.0, tr) * (0.32 + 0.38 * (0.5 + 0.5 * sin(t * 2.1 + 0.9 * sin(t * 0.77))) + 0.18 * (0.5 + 0.5 * sin(t * 6.3 + 1.4)));
+        if (fx != nullptr && fx->dropout == fx->dropout && fx->dropout >= 0) drop = clamp(fx->dropout, 0, 1);
+        else if (tr > 0 && idle)
+        {
+            const double dAmt = smooth(0.15, 1.0, tr);
+            drop = smooth(0.76 - 0.34 * dAmt, 0.96, hash2((int) std::floor(t * (3.0 + 5.0 * dAmt)), 77)) * (0.45 + 0.55 * dAmt);
+        }
+        if (fx != nullptr && fx->crackle == fx->crackle && fx->crackle >= 0) crack = clamp(fx->crackle, 0, 1);
+        else if (tr > 0 && idle)
+        {
+            const double cAmt = smooth(0.12, 1.0, tr);
+            crack = (0.20 * cAmt + 0.80 * smooth(0.60 - 0.35 * cAmt, 0.95, hash2((int) std::floor(t * 18.0), 91))) * cAmt;
+        }
         const double fuelCover = std::pow(fuel, 0.45) * (0.45 + 0.55 * smooth(0, 0.5, d)), fuelLean = 0.45 + 0.35 * fuel, roofFan = 0.20 + 0.15 * fuel;
         const double roofX = 85 + 3 * fuel, roofRx = 22 + 13 * fuel, roofReach = 8 + 62 * std::pow(fuel, 0.7), plumeLen = 16 + 44 * std::pow(fuel, 0.7);
         const double structureLum = (1 - 0.27 * d) * (0.67 + 0.56 * norm), airLum = 0.67 + 0.56 * norm, snowLum = (15 + 125 * d) * castlevel;
@@ -427,54 +450,140 @@ public:
         }
         if (fb > 0)
         {
-            // [fx] feedback: the chimney whistles. A thin standing column of sparks straight up from the flue (column 102,
-            // rows 10 and up), as tall and as bright as the knob; it holds, and the tone's swell breathes through it (the
-            // engine's when something plays, a slow 2.6 s one otherwise).
-            const double swell = ! (fx->swell >= 0) ? (fx->swell != fx->swell ? 0 : 0.5 + 0.5 * sin(t * 2 * pi / 2.6 - 1.2)) : clamp(fx->swell, 0, 1);
-            const double tall = fb * (9.3 + 0.7 * swell), level = (0.50 + 0.50 * fb) * (0.70 + 0.30 * swell);
-            const double top = 10 - tall;
-            const int core = 102;
-            for (int r = std::max(0, (int) std::floor(top) - 1); r <= 13; ++r)
+            // [fx] 0.4.0 feedback: billowing, turbulent, curling smoke and wild chaotic fire pouring from the chimney
+            // flue (cols 97..107, Y = 22.5), drifting rightward in the wind and surging with bloom swell & fbFreq.
+            const double intensity = fb * (0.48 + 0.52 * swell);
+            const double whip = 2.6 + (3.8 + 2.4 * fbFreq) * fb + 1.8 * swell * fb;
+            const double driftT = t * (3.2 + 4.8 * fb + 2.0 * swell * fb);
+            const double maxH = (4.8 + 13.5 * std::pow(intensity, 0.82)) * (0.88 + 0.24 * sin(t * 3.7 + 0.5));
+            const double fbPow = std::pow(fb, 0.65);
+            static const double mouthX[3] = { 99.8, 102.5, 105.2 };
+            static const double mouthPh[3] = { 0.4, 2.3, 4.7 };
+            static const double mouthScale[3] = { 0.86, 1.08, 0.92 };
+            for (int r = 3; r <= 14; ++r)
             {
-                const double u = clamp((10 - r) / std::max(tall, 0.01), 0, 1), body = r <= 10 ? (r < top + 1 ? clamp(r + 1 - top, 0, 1) : 1) : 0;
-                for (int c = core - 7; c <= core + 7; ++c)
+                const double Y = 2 * r + 1, z = 22.5 - Y, zp = std::max(z, 0.0), topClear = smooth(5.0, 10.5, Y);
+                const double curlGrow = smooth(0.0, 5.5, zp);
+                const double spine = 102.5 + (0.65 + 1.15 * fb) * std::pow(zp, 1.15)
+                                     + curlGrow * ((1.6 + 4.2 * fb) * sin(0.32 * zp - t * whip * 0.55)
+                                                   + (0.7 + 2.1 * fb) * sin(0.71 * zp - t * whip * 1.15 + 1.9));
+                const double rSmoke = 3.4 + (0.68 + 0.84 * fb) * zp + 1.6 * fb * swell * curlGrow;
+                const double reachFade = smooth(0.0, 2.2, z) * (1.0 - smooth(7.0 + 13.0 * fbPow, 11.5 + 13.5 * fbPow, zp));
+                for (int c = 40; c < cols; ++c)
                 {
-                    const int i = r * cols + c, o = i * 3, dx = c - core;
-                    const double halo = (0.62 * std::exp(-sq(dx / 1.5)) + 0.38 * std::exp(-sq(dx / 4.2)))
-                                        * (r <= 10 ? (1 - 0.45 * u) * std::min(1.0, 10.9 - top > 0 ? (r - top + 1.5) / 1.5 : 0.0) : std::exp(-(r - 10) * 0.9)) * level
-                                        * (data::surface[i] >= 2 ? 0.45 : 1) * (r < 2 ? (r + 1) / 3.0 : 1);
-                    if (halo > 0.01) w.bg[o] += rint(halo * 58), w.bg[o + 1] += rint(halo * 27), w.bg[o + 2] += rint(halo * 10);
-                    if (r > 10 || r < 1 || body <= 0 || data::surface[i] >= 2) continue;
-                    std::uint8_t gl = 0;
-                    double heat = 0, shine = 0;
-                    if (dx == 0)
+                    const int i = r * cols + c, o = i * 3;
+                    const double X = c + 0.5, fl = w.flow[i], sm = w.small[i], mid = w.middle[i], edge = S.edge[i];
+                    const bool structure = data::surface[i] >= 2;
+                    // Warm flickering firelight halo over the chimney cap, brickwork, and flue mouth
+                    const double halo = (0.58 * std::exp(-sq((X - (102.5 + 0.35 * zp)) / (5.5 + 5.5 * fb)))
+                                         + 0.42 * std::exp(-sq((X - (102.5 + 0.65 * zp)) / (11.0 + 12.0 * fb))))
+                                        * (z >= 0 ? (1.0 - smooth(3.0, 16.5, zp)) : std::exp(z * 0.45)) * intensity
+                                        * (0.85 + 0.15 * sin(t * 7.3 + fl * 3.0)) * topClear * edge;
+                    if (halo > 0.01)
                     {
-                        // the held tone: a solid line low down, thinning to dots at the tip, with sparks climbing through it
-                        const double climb = r + t * 2.6;
-                        const bool spark = climb / 3 - std::floor(climb / 3) < 0.34;
-                        gl = spark ? (u < 0.6 ? S.star : S.plus) : u < 0.58 ? S.bar : u < 0.78 ? S.bang : u < 0.92 ? S.colon : S.tick;
-                        heat = 0.80 + 0.20 * (1 - u), shine = (spark ? 1 : 0.82) * (1 - 0.42 * u * u) * body;
+                        const double hm = structure ? 0.55 : 1.0;
+                        w.bg[o] += rint(halo * 64.0 * hm), w.bg[o + 1] += rint(halo * 28.0 * hm), w.bg[o + 2] += rint(halo * 9.0 * hm);
+                        if (structure && r >= 11 && r <= 14 && c >= 95 && c <= 110)
+                        {
+                            const double bw = clamp(halo * 0.75, 0, 0.75);
+                            hotInk(hotTable, clamp(0.35 + 0.45 * intensity, 0, 1));
+                            w.ink[o] += (hot[0] - w.ink[o]) * bw, w.ink[o + 1] += (hot[1] - w.ink[o + 1]) * bw, w.ink[o + 2] += (hot[2] - w.ink[o + 2]) * bw;
+                        }
                     }
-                    else if (dx == 1 || dx == -1)
+                    if (structure || z <= 0.0 || c < 80) continue;
+                    // Layer 1: billowing, curling, fire-lit turbulent smoke plume
+                    const double dxS = X - spine;
+                    const double envS = std::exp(-sq(dxS / rSmoke)) * reachFade;
+                    if (envS > 0.015)
                     {
-                        const double drift = sin(r * 2.3 - t * 1.9 + dx * 1.7 + 0.6 * sin(t * 0.7 + r));
-                        if (drift > 1.02 - 0.34 * fb && u < 0.9) gl = drift > 0.93 ? S.tick : S.dot, heat = 0.62, shine = 0.62 * (1 - 0.5 * u) * body;
+                        const double swirl = sin(zp * 0.28 - t * (1.8 + 2.4 * fb) + dxS * 0.14) * (0.55 + 0.75 * fb);
+                        const double n1 = puff((X - 0.55 * driftT) * 0.13 + swirl * 0.65 + 17.3, (Y + 0.72 * driftT) * 0.11 - swirl * 0.45 + 31.7);
+                        const double n2 = puff((X - 0.85 * driftT) * 0.27 - swirl * 0.90 + 5.1, (Y + 1.10 * driftT) * 0.23 + swirl * 0.60 + 12.4);
+                        const double turb = 0.62 * n1 + 0.38 * n2;
+                        const double coverS = envS * (0.42 + 0.68 * fbPow) * (0.75 + 0.35 * swell);
+                        const double cutS = 0.54 - 0.32 * coverS;
+                        const double qFb = (0.30 + 0.95 * coverS) * smooth(cutS, cutS + 0.34, turb) * topClear * edge;
+                        if (qFb > 0.13)
+                        {
+                            const double gr = 30.0 + 82.0 * std::min(qFb, 1.0) * (0.85 + 0.30 * n2) * (1.0 - 0.18 * fb * smooth(0.55, 1.0, qFb));
+                            const double heatNear = std::exp(-sq((X - (102.5 + 0.55 * zp)) / (7.5 + 7.5 * fb)) - sq(zp / (5.5 + 9.5 * intensity)));
+                            const double glowLit = clamp(heatNear * (0.35 + 0.85 * intensity) * (0.65 + 0.55 * (1.0 - n1)), 0, 0.88);
+                            hotInk(hotTable, clamp(0.18 + 0.55 * glowLit + 0.18 * fbFreq, 0, 0.92));
+                            G[i] = S.smokeRamp.pick(clamp(qFb, 0, 1)), w.exposed[i] = 1;
+                            w.ink[o] = gr + (hot[0] - gr) * glowLit, w.ink[o + 1] = gr + (hot[1] - gr) * glowLit, w.ink[o + 2] = gr + (hot[2] - gr) * glowLit;
+                            if (glowLit > 0.1)
+                                w.bg[o] += rint(glowLit * qFb * 22.0), w.bg[o + 1] += rint(glowLit * qFb * 9.0), w.bg[o + 2] += rint(glowLit * qFb * 3.0);
+                        }
                     }
-                    if (gl == 0) continue;
-                    hotInk(hotTable, heat);
-                    const double glare = 0.9 * level * shine, lvl = (0.40 + 0.60 * level) * shine;
-                    G[i] = gl, w.exposed[i] = 1;
-                    for (int ch = 0; ch < 3; ++ch) w.ink[o + ch] = (hot[ch] + (whiteHot[ch] - hot[ch]) * glare) * lvl + 13 * (1 - lvl);
-                    if (dx == 0)
+                    // Layer 2: three writhing, chaotic chimney fire tongues bursting from the flue
+                    double fCh = 0;
+                    for (int k = 0; k < 3; ++k)
                     {
-                        const double back = 0.20 * lvl;
-                        for (int ch = 0; ch < 3; ++ch) w.bg[o + ch] += (w.ink[o + ch] - w.bg[o + ch]) * back;
+                        const double hK = maxH * mouthScale[k] * (0.86 + 0.14 * sin(t * (4.1 + 1.7 * k) + mouthPh[k]));
+                        const double v = (z + 0.9 * (fl - 0.5)) / std::max(hK, 0.5);
+                        if (! (v >= -0.05 && v < 1.0)) continue;
+                        const double vk = v < 0 ? 0 : v;
+                        const double whipAmp = (1.2 + 3.6 * fb) * (0.65 + 0.55 * swell) * vk * smooth(0.0, 3.5, zp);
+                        const double leanK = (0.55 + 0.95 * fb) * zp
+                                             + whipAmp * (0.65 * sin(z * 0.48 - t * whip + mouthPh[k]) + 0.35 * sin(z * 1.05 - t * whip * 1.65 + mouthPh[k] * 1.7));
+                        const double streamK = ((fl - 0.5) * (2.0 + 4.2 * fb) * (0.25 + 0.95 * vk) + (sm - 0.5) * 1.5) * smooth(0.0, 2.5, zp);
+                        const double wK = (1.9 + 2.1 * fb) * (0.88 + 0.42 * sin(pi * std::pow(vk, 0.72))) * std::pow(1.0 - vk, 0.65);
+                        const double coreK = 1.0 - std::abs((X - mouthX[k] - leanK - streamK) / std::max(wK, 0.2));
+                        const double fK = (coreK * (1.0 - 0.32 * vk) + 0.16 * (fl - 0.5)) * smooth(-0.05, 0.14, v);
+                        if (fK > fCh) fCh = fK;
+                    }
+                    if (fCh > 0)
+                    {
+                        const double ripples = sin(0.42 * X + 0.22 * Y + fl * 5.8 - t * (3.2 + 2.5 * fb));
+                        const double vein = clamp(0.50 + 0.38 * ripples + 0.22 * (sm - 0.5), 0, 1);
+                        const double split = smooth(0.42, 0.76, fl) * smooth(-0.05, 0.85, ripples) * (0.32 + 0.36 * mid);
+                        fCh = clamp((fCh - 0.52 * split * (1.0 - 0.35 * fCh)) * topClear * edge, 0, 1);
+                        if (fCh > 0.06)
+                        {
+                            const double heat = clamp(-0.05 + 0.95 * fCh + 0.32 * vein + 0.24 * (mid - 0.5) + 0.18 * swell + 0.12 * fbFreq, 0, 1);
+                            hotInk(hotTable, heat);
+                            const double white = smooth(0.62, 0.96, heat) * (0.42 + 0.48 * intensity);
+                            const double ir = hot[0] + (whiteHot[0] - hot[0]) * white;
+                            const double ig = hot[1] + (whiteHot[1] - hot[1]) * white;
+                            const double ib = hot[2] + (whiteHot[2] - hot[2]) * white;
+                            G[i] = fCh < 0.22 && fl > 0.52 ? S.tick : S.flameRamp.pick(clamp(0.04 + 0.78 * fCh + 0.28 * vein + 0.14 * (fl - 0.5), 0, 1));
+                            w.exposed[i] = 1;
+                            w.ink[o] = ir, w.ink[o + 1] = ig, w.ink[o + 2] = ib;
+                            const double back = (0.08 + 0.30 * std::pow(fCh, 1.15)) * (0.65 + 0.45 * intensity);
+                            w.bg[o] += (ir - w.bg[o]) * back, w.bg[o + 1] += (ig - w.bg[o + 1]) * back, w.bg[o + 2] += (ib - w.bg[o + 2]) * back;
+                            if (fCh > w.fire[i]) w.fire[i] = fCh;
+                        }
                     }
                 }
             }
+            // Layer 3: whipping ballistic sparks erupting from the flue across the upper-right sky
+            const int nSparks = std::min((int) std::floor(8.0 + 34.0 * fb * (0.52 + 0.48 * swell)), 48);
+            for (int j = 0; j < nSparks; ++j)
+            {
+                const double* m = data::embol + j * 7;
+                const double a = m[0], b = m[1], cc = m[2], ph = m[3], v = m[4], dc = m[5], sz = m[6];
+                const double speed = 0.58 + 0.95 * fb + 0.45 * v + 0.38 * swell * fb;
+                const double turn = ph + t * speed, age = turn - std::floor(turn);
+                const double sx = 98.5 + 8.0 * a + age * (10.0 + 36.0 * fb * (0.55 + 0.65 * b))
+                                  + (1.8 + 4.2 * fb) * sin(age * (6.5 + 5.0 * cc) + dc * 9.0 + t * (2.2 + 2.5 * fb));
+                const double sy = 21.5 - age * (7.0 + 13.0 * (0.5 + 0.5 * cc) * (0.55 + 0.45 * fb))
+                                  + (1.4 + 2.2 * fb) * std::cos(age * 8.0 + ph * 6.0);
+                if (! (sx > -1 && sx < cols && sy > -2 && sy < 2 * rows)) continue;
+                const int ix = (int) sx, iy = (int) (sy / 2.0);
+                if (! (ix >= 0 && ix < cols && iy >= 3 && iy <= 10)) continue;
+                const int idx = iy * cols + ix;
+                if (data::surface[idx] >= 2 || w.fire[idx] > 0.25) continue;
+                G[idx] = age < 0.32 && sz > 0.45 ? S.star : sz > 0.72 ? S.plus : sz > 0.36 ? S.tick : S.dot;
+                hotInk(hotTable, clamp(0.42 + 0.58 * sz + 0.15 * swell, 0, 1));
+                const double white = clamp((1.0 - age) * (0.45 + 0.45 * swell), 0, 0.9);
+                const double fade = (0.48 + 0.52 * sin(age * pi)) * (0.72 + 0.28 * intensity);
+                w.exposed[idx] = 1;
+                for (int ch = 0; ch < 3; ++ch)
+                    w.ink[idx * 3 + ch] = (hot[ch] + (whiteHot[ch] - hot[ch]) * white) * fade + 13.0 * (1.0 - fade);
+            }
         }
         // very low-frequency light scattered by the smoke around the hot forms
-        const bool glow = d > 0.2;
+        const bool glow = d > 0.2 || fb > 0;
         if (glow)
         {
             const double paneEnergy = 0.04 + 0.38 * inside;
@@ -491,16 +600,190 @@ public:
                 std::uint8_t* dst = (pass & 1) ? w.blurB : w.blurA;
                 for (int c = 0; c < cols; ++c) blurLine(src, dst, c, cols, rows);
             }
-        }
-        const double air = (0.35 + 1.08 * norm) * d;
-        for (int i = 0, o = 0; i < cells; ++i, o += 3)
-        {
-            if (glow)
+            const double air = (0.35 + 1.08 * norm) * (fb > 0 ? std::max(d, 0.45 * fb) : d);
+            for (int i = 0, o = 0; i < cells; ++i, o += 3)
             {
                 double atmosphere = (double) ((float) w.blurA[i] / 255.0f) * (data::surface[i] >= 2 ? 0.28 : 1) * air;
                 if (fuel > 0) atmosphere *= 1 - 0.6 * fuel * clamp(w.veil[i], 0, 1); // [fx] fuel: thick smoke keeps the glow back
                 w.bg[o] += rint(atmosphere * 68), w.bg[o + 1] += rint(atmosphere * 24), w.bg[o + 2] += rint(atmosphere * 9);
             }
+        }
+        // [fx] 0.4.0 trash: dying-battery voltage sag, physical weathering, magnetic dropout flicker & crackle sparks
+        if (tr > 0 || sag > 0 || drop > 0 || crack > 0)
+        {
+            const auto clampInt = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
+            // A. Dying-battery voltage sag & window filament sputter
+            if (sag > 0)
+            {
+                const double sagDim = 1.0 - 0.56 * sag, bgDim = 1.0 - 0.48 * sag;
+                const double gShift = 1.0 - 0.16 * sag, bShift = 1.0 - 0.28 * sag;
+                const int sagTick = (int) std::floor(t * 24.0);
+                for (int r = 0, i = 0; r < rows; ++r)
+                    for (int c = 0; c < cols; ++c, ++i)
+                    {
+                        const int o = i * 3;
+                        double dimI = sagDim, dimB = bgDim;
+                        if (sag > 0.22 && (data::flags[i] & 1) != 0)
+                        {
+                            const double sput = 0.58 + 0.42 * hash2(r * 7 + (c / 4), sagTick);
+                            dimI *= sput, dimB *= sput;
+                        }
+                        w.ink[o] = 13.0 + (w.ink[o] - 13.0) * dimI;
+                        w.ink[o + 1] = 13.0 + (w.ink[o + 1] - 13.0) * dimI * gShift;
+                        w.ink[o + 2] = 13.0 + (w.ink[o + 2] - 13.0) * dimI * bShift;
+                        w.bg[o] = 13.0 + (w.bg[o] - 13.0) * dimB;
+                        w.bg[o + 1] = 13.0 + (w.bg[o + 1] - 13.0) * dimB * gShift;
+                        w.bg[o + 2] = 13.0 + (w.bg[o + 2] - 13.0) * dimB * bShift;
+                    }
+            }
+            // B. Progressive physical weathering: worn grainy cells, dust specks & vertical tape wear scratches
+            if (tr > 0)
+            {
+                const int wearTick = (int) std::floor(t * 2.5);
+                const double wearRate = 0.28 * std::pow(tr, 1.35);
+                const double dustRate = tr > 0.15 ? 0.045 * std::pow(tr, 1.5) : 0.0;
+                const std::uint8_t wornG[6] = { S.colon, S.period, S.comma, S.dot, S.semi, 0 };
+                for (int r = 3; r < rows; ++r)
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        const int i = r * cols + c, o = i * 3;
+                        const double hW = hash2(c * 3 + (r & 1), r * 5 + wearTick);
+                        if (G[i] != 0)
+                        {
+                            if (hW < wearRate)
+                            {
+                                const double hG = hash2(c * 7 + 13, r * 11 + wearTick);
+                                const int pickIdx = clampInt((int) std::floor(hG * (tr > 0.65 ? 6.0 : 5.0)), 0, 5);
+                                G[i] = wornG[pickIdx];
+                                const double ash = 68.0 + 36.0 * hG;
+                                for (int ch = 0; ch < 3; ++ch) w.ink[o + ch] += (ash - w.ink[o + ch]) * 0.36;
+                            }
+                        }
+                        else if (dustRate > 0 && hW < dustRate)
+                        {
+                            const double hD = hash2(c * 13 + 5, r * 7 + wearTick);
+                            G[i] = hD > 0.66 ? S.dot : hD > 0.33 ? S.period : S.comma;
+                            w.exposed[i] = 1;
+                            const double dg = 58.0 + 48.0 * hD * tr;
+                            w.ink[o] = dg, w.ink[o + 1] = dg * 0.96, w.ink[o + 2] = dg * 0.90;
+                        }
+                    }
+                if (tr > 0.22)
+                {
+                    const int nStreaks = 1 + (int) std::floor(5.0 * smooth(0.22, 1.0, tr));
+                    const int sTick = (int) std::floor(t * 7.0);
+                    for (int k = 0; k < nStreaks; ++k)
+                    {
+                        if (hash2(k * 17 + 3, sTick) < 0.30) continue;
+                        const double pos = hash2(k * 23 + 7, 41) + t * (0.04 + 0.07 * hash2(k * 11 + 1, 43));
+                        const int sc = clampInt(4 + (int) std::floor((pos - std::floor(pos)) * 151.0), 4, 155);
+                        const double scratchBright = (52.0 + 46.0 * tr) * (0.65 + 0.35 * hash2(k, sTick + 5));
+                        for (int r = 3; r < rows - 1; ++r)
+                        {
+                            if (hash2(sc + r * 3, sTick) < 0.28) continue;
+                            const int i = r * cols + sc, o = i * 3;
+                            if (w.fire[i] > 0.35) continue;
+                            G[i] = (r & 1) ? S.colon : S.bar;
+                            w.exposed[i] = 1;
+                            w.ink[o] = scratchBright, w.ink[o + 1] = scratchBright * 0.95, w.ink[o + 2] = scratchBright * 0.88;
+                        }
+                    }
+                }
+            }
+            // C. Magnetic tape dropout scanline flicker & horizontal tracking slip
+            if (drop > 0.03)
+            {
+                const int dropTick = (int) std::floor(t * 20.0);
+                const double thresh = 0.20 + 0.62 * drop;
+                for (int r = 3; r < rows; ++r)
+                {
+                    const double hBand = hash2(r / 3, dropTick);
+                    const double hRow = hash2(r, dropTick + 13);
+                    const double bandMask = (hBand < thresh ? 1.0 : 0.0) * (0.55 + 0.45 * hRow);
+                    if (bandMask <= 0) continue;
+                    const double fade = 1.0 - 0.86 * drop * bandMask;
+                    const int shift = (drop > 0.25 && hBand < thresh * 0.72) ? ((hRow < 0.5 ? -1 : 1) * (drop > 0.62 ? 2 : 1)) : 0;
+                    const int baseI = r * cols;
+                    if (shift != 0)
+                    {
+                        std::memcpy(w.rowG, G + baseI, (size_t) cols);
+                        std::memcpy(w.rowExp, w.exposed + baseI, (size_t) cols);
+                        std::memcpy(w.rowInk, w.ink + baseI * 3, (size_t) (cols * 3) * sizeof(double));
+                        std::memcpy(w.rowBg, w.bg + baseI * 3, (size_t) (cols * 3) * sizeof(double));
+                    }
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        const int i = baseI + c, o = i * 3;
+                        if (shift != 0)
+                        {
+                            const int sc = clampInt(c - shift, 0, cols - 1);
+                            G[i] = w.rowG[sc], w.exposed[i] = w.rowExp[sc];
+                            w.ink[o] = w.rowInk[sc * 3], w.ink[o + 1] = w.rowInk[sc * 3 + 1], w.ink[o + 2] = w.rowInk[sc * 3 + 2];
+                            w.bg[o] = w.rowBg[sc * 3], w.bg[o + 1] = w.rowBg[sc * 3 + 1], w.bg[o + 2] = w.rowBg[sc * 3 + 2];
+                        }
+                        for (int ch = 0; ch < 3; ++ch)
+                        {
+                            w.ink[o + ch] = 13.0 + (w.ink[o + ch] - 13.0) * fade;
+                            w.bg[o + ch] = 13.0 + (w.bg[o + ch] - 13.0) * fade;
+                        }
+                        if (drop * bandMask > 0.52)
+                        {
+                            const double hE = hash2(c * 5 + r, dropTick + 31);
+                            if (hE < 0.55 * drop) G[i] = 0;
+                            else if (G[i] != 0 && hE < 0.85) G[i] = hE > 0.70 ? S.dot : S.period;
+                        }
+                    }
+                }
+            }
+            // D. Live crackle sparks & torn-speaker timber edge shudder
+            if (crack > 0.04)
+            {
+                const int cTick = (int) std::floor(t * 24.0);
+                if (crack > 0.28)
+                {
+                    const double shRate = 0.14 * crack;
+                    const std::uint8_t shG[4] = { S.semi, S.colon, S.tick, S.tilde };
+                    for (int r = 10; r < rows - 2; ++r)
+                        for (int c = 1; c < cols - 1; ++c)
+                        {
+                            const int i = r * cols + c, s = data::surface[i];
+                            if ((s == 2 || s == 3) && (data::surface[i - 1] != s || data::surface[i + 1] != s))
+                            {
+                                const double hSh = hash2(c * 11 + r * 3, cTick);
+                                if (hSh < shRate)
+                                {
+                                    const int o = i * 3;
+                                    G[i] = shG[clampInt((int) std::floor(hSh / shRate * 4.0), 0, 3)];
+                                    w.exposed[i] = 1;
+                                    w.ink[o] = std::min(255.0, w.ink[o] + 95.0 * crack);
+                                    w.ink[o + 1] = std::min(255.0, w.ink[o + 1] + 55.0 * crack);
+                                    w.ink[o + 2] = std::min(255.0, w.ink[o + 2] + 20.0 * crack);
+                                }
+                            }
+                        }
+                }
+                const int nCrack = (int) std::floor(6.0 + 48.0 * crack * (0.45 + 0.55 * std::max(tr, crack)));
+                const std::uint8_t spG[6] = { S.star, S.plus, S.tick, S.comma, S.period, S.semi };
+                for (int k = 0; k < nCrack; ++k)
+                {
+                    const int sc = clampInt(2 + (int) std::floor(hash2(k * 7 + 3, cTick) * 156.0), 2, 157);
+                    const int sr = clampInt(3 + (int) std::floor(hash2(k * 11 + 19, cTick) * (double) (rows - 5)), 3, rows - 3);
+                    const int idx = sr * cols + sc, o = idx * 3;
+                    const double hK = hash2(k * 13 + 7, cTick + 5);
+                    G[idx] = spG[clampInt((int) std::floor(hK * 6.0), 0, 5)];
+                    w.exposed[idx] = 1;
+                    hotInk(hotTable, clamp(0.55 + 0.45 * hK, 0, 1));
+                    const double wMix = 0.25 + 0.65 * hK * crack;
+                    w.ink[o] = hot[0] + (whiteHot[0] - hot[0]) * wMix;
+                    w.ink[o + 1] = hot[1] + (whiteHot[1] - hot[1]) * wMix;
+                    w.ink[o + 2] = hot[2] + (whiteHot[2] - hot[2]) * wMix;
+                    if (hK < 0.34)
+                        w.bg[o] += rint(14.0 * crack), w.bg[o + 1] += rint(7.0 * crack), w.bg[o + 2] += rint(2.0 * crack);
+                }
+            }
+        }
+        for (int i = 0, o = 0; i < cells; ++i, o += 3)
+        {
             const double k = w.exposed[i] ? exposure : 1;
             for (int ch = 0; ch < 3; ++ch)
             {
@@ -521,6 +804,8 @@ private:
         double ink[cells * 3], bg[cells * 3];
         double veil[cells]; // [fx] fuel: how much of the fire's scattered light the heavy smoke keeps back
         std::uint8_t exposed[cells], blurA[cells], blurB[cells];
+        std::uint8_t rowG[cols], rowExp[cols]; // [fx] trash: row scratch for dropout horizontal shift
+        double rowInk[cols * 3], rowBg[cols * 3];
         float lattice[64 * 40];
     };
 
