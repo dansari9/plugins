@@ -172,7 +172,7 @@ static void testContract()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
     CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.5.1" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.5.2" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
     CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
@@ -1550,6 +1550,38 @@ static void testDenseBlocks()
         std::cout<<"Near-fold rejection "<<mode<<" / "<<pitch<<": "<<10*std::log10((stopEnergy+1e-30)/passEnergy)<<" dB\n";
         CHECK(stopEnergy<passEnergy*1e-6);
     }
+    // Octave-down sinc batched paths (period 2 at -12 st, period 4 at -24 st) match single-sample reads bit-identically.
+    for(float pitch:{-12.0f,-24.0f})for(int mode:{0,1})for(float rev:{0.0f,1.0f})
+    {
+        Audio reference;
+        for(int block:{512,1,17,0})
+        {
+            Proc p;set(p,plain);set(p,{{"size",300},{"pitch",pitch},{"pitchMode",(float)mode},{"density",24},{"scatter",30},{"backwards",rev}});
+            prepare(p);run(p,48000,block);
+            Run r;r.offset=48000;auto output=run(p,24000,block,r);
+            if(block==512)reference=std::move(output);else CHECK(output==reference);
+        }
+    }
+    // Octave-shifted sinc fidelity: +12 st keeps 18 kHz air (within 2 dB of 1 kHz) and -12 st rejects 16->8 kHz image.
+    {
+        Proc pLo,pHi;
+        for(auto* p:{&pLo,&pHi})set(*p,plain),set(*p,{{"pitch",12},{"pitchMode",1},{"size",200},{"density",12},{"scatter",20}}),prepare(*p);
+        Run rLo,rHi;
+        rLo.input=[](int i,int){return (float)(.15*std::sin(2*pi*500*i/48000));};
+        rHi.input=[](int i,int){return (float)(.15*std::sin(2*pi*9000*i/48000));};
+        run(pLo,48000,512,rLo);run(pHi,48000,512,rHi);rLo.offset=rHi.offset=48000;
+        const double eLo=std::pow(Level(run(pLo,48000,512,rLo)).rms,2),eHi=std::pow(Level(run(pHi,48000,512,rHi)).rms,2);
+        const double hfDb=10*std::log10((eHi+1e-30)/(eLo+1e-30));
+        std::cout<<"Octave-up +12 st 18 kHz retention: "<<hfDb<<" dB\n";
+        CHECK(hfDb>-2.5);
+        Proc pDown;set(pDown,plain),set(pDown,{{"pitch",-12},{"pitchMode",1},{"size",200},{"density",12},{"scatter",0},{"position",300}}),prepare(pDown);
+        Run r16;r16.input=[](int i,int){return (float)(.15*std::sin(2*pi*16000*i/48000));};
+        run(pDown,48000,512,r16);r16.offset=48000;const auto out=run(pDown,48000,512,r16);
+        const double sig=power(out.l,8000,0),img=power(out.l,16000,0);
+        const double imgDb=10*std::log10((img+1e-30)/(sig+1e-30));
+        std::cout<<"Octave-down -12 st 16->8 kHz image rejection: "<<imgDb<<" dB\n";
+        CHECK(sig>1e-5 && imgDb<-35.0);
+    }
 }
 static void pump() { juce::MessageManager::getInstance()->runDispatchLoopUntil(5); }
 template <typename Done> static void pumpUntil(Done done)
@@ -2133,13 +2165,13 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="69da446ea9b3d8837c7846dccbd6bed82829199089ed2e1e87dd0f1d4946811a";
-    const char* expectedShots[]{"17d67a8c2f045212732896e7419c7d505c0b298ef7ed47bb429cd5ae2949f817","8620d450d45ea08d0e0e599cadf94e40c498584d40aa8a348f683d5450f28d95","7bb674cf1a886a0ad3b7679563d4f10bc875c1c8a4a7a44aab0510298267d165"}; // 0.5.2 (gauntlet r3): WSOLA phase-coherent grain alignment, input-locked tone lock, coherence-aware overlap norm
+    const char* expectedShots[]{"17d67a8c2f045212732896e7419c7d505c0b298ef7ed47bb429cd5ae2949f817","8620d450d45ea08d0e0e599cadf94e40c498584d40aa8a348f683d5450f28d95","7bb674cf1a886a0ad3b7679563d4f10bc875c1c8a4a7a44aab0510298267d165"}; // merged r2+r3 (will re-record after r3b)
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
         const auto audio=soundHash();std::cout<<"Golden sound: "<<audio<<"\n";
         if(!record)CHECK(audio==expectedSound);
-        const char* expectedLegacy[]{"3c2b9e0204dbb5ca","4024a83a4dbeaa76","2a1727bd034b25e2","7c8d0547b20086b3","6332e89a475fb856","7fe8a2de59a41768","18495485e96a8728","bcc88c085f848243","b50e244fc47f5a1a","4024a83a4dbeaa76","750d3e5aedfedfe0","47e8f9dd211a40de"}; // 0.5.2 (gauntlet r3): WSOLA phase coherence & coherence-aware overlap norm
+        const char* expectedLegacy[]{"3c2b9e0204dbb5ca","4024a83a4dbeaa76","2a1727bd034b25e2","7c8d0547b20086b3","6332e89a475fb856","7fe8a2de59a41768","18495485e96a8728","bcc88c085f848243","b50e244fc47f5a1a","4024a83a4dbeaa76","750d3e5aedfedfe0","47e8f9dd211a40de"}; // merged r2+r3 (will re-record after r3b)
         const auto legacy=legacyHashes();CHECK(legacy.size()==std::size(expectedLegacy));
         for(size_t k=0;k<legacy.size();++k)
         {
