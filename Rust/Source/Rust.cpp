@@ -22,8 +22,8 @@ enum { Preamp, Bits, DcShift, Dither, Rate, Jitter, ApproxOn, ApproxDev, ImagesO
 static_assert(numParams == rust::numParams);
 constexpr int numSound = numParams - 1; // presets and A/B slots: every parameter but bypass, k -> ids[k < Bypass ? k : k + 1]
 int sound(int k) { return k < Bypass ? k : k + 1; }
-// Smoothed per-sample controls. Rate and cutoff are smoothed as log2(Hz); the last four mix the filter outputs.
-enum { SPre, SRate, SDither, SJitter, SApprox, SDev, SImages, SShift, SCut, SReso, SOrder, SMix, SOut, SBypass, SDry, SLP, SBP, SHP, SClip, SAuto, SLoss, SDrop, SMono, SLow, SHigh, numSmoothed };
+// Smoothed per-sample controls. Rate and cutoff are smoothed as log2(Hz); the filter gains mix the outputs; SDriveComp/SDriveTrimW use 40 ms ramps.
+enum { SPre, SRate, SDither, SJitter, SApprox, SDev, SImages, SShift, SCut, SReso, SOrder, SMix, SOut, SBypass, SDry, SLP, SBP, SHP, SClip, SAuto, SLoss, SDrop, SMono, SLow, SHigh, SDriveComp, SDriveTrimW, numSmoothed };
 constexpr double pi = MathConstants<double>::pi;
 constexpr int taps = 64, over = 64, ringMask = taps - 1; // minBLEP length (host samples) and table oversampling
 
@@ -328,6 +328,7 @@ struct RustProcessor::Dsp
     uint32 ringAt = 0;
     double engaged = 0, engageStep = 0;
     double gateEnv = 0, gateGain = 1, gateCoef = 0, gateAttack = 0, gateRelease = 0;
+    double driveEnv1 = 0, driveEnv2 = 0, driveEnvCoef = 0, driveEnvRef = 0, driveEnvGate = 0, driveTrimMinRatio = 0, driveTrimMaxRatio = 0;
     double fs = 48000, clipOn = 0;
     double dcCoef = 0, jitCoef = 0, jitNorm = 0;
     std::array<double, 7> coefKeys {};
@@ -349,6 +350,12 @@ struct RustProcessor::Dsp
         preRing.assign((size_t) (4 * codec.latency), 0.0f);
         engageStep = 1 / (0.02 * fs);
         gateCoef = 1 - std::exp(-1 / (0.005 * fs)), gateAttack = 1 - std::exp(-1 / (0.001 * fs)), gateRelease = 1 - std::exp(-1 / (0.08 * fs));
+        driveEnvCoef = 1.0 - std::exp(-1.0 / (rust::macros::Curve::DRIVE_ENV_TAU * fs));
+        driveEnvRef = std::pow(10.0, rust::macros::Curve::DRIVE_ENV_REF_DB / 10.0);
+        driveEnvGate = std::pow(10.0, rust::macros::Curve::DRIVE_ENV_GATE_DB / 10.0);
+        driveTrimMinRatio = std::pow(10.0, -rust::macros::Curve::DRIVE_TRIM_MAX / 10.0);
+        driveTrimMaxRatio = std::pow(10.0, rust::macros::Curve::DRIVE_TRIM_MAX / 10.0);
+        driveEnv1 = driveEnvRef, driveEnv2 = driveEnvRef;
     }
     double param(int i) const noexcept { return (double) raw[(size_t) i]->load(); }
     rust::macros::Derived derived() const noexcept
@@ -385,6 +392,7 @@ struct RustProcessor::Dsp
         for (auto* r : { &cutRing, &preRing, &heldRing }) std::fill(r->begin(), r->end(), 0.0f);
         ringAt = 0, warm = 0, engaged = (m.loss > 0.0 || m.drop > 0.0) ? 1 : 0;
         gateEnv = 0, gateGain = 1;
+        driveEnv1 = driveEnvRef, driveEnv2 = driveEnvRef;
         targets(true, m);
     }
     void targets(bool jump, const rust::macros::Derived& m)
@@ -394,7 +402,9 @@ struct RustProcessor::Dsp
                                         m.approxDev / 100.0, (double) m.imagesOn, m.imagesShift / 100.0, std::log2(m.cutoff), m.reso / 100.0, (double) m.fOrder,
                                         m.mix / 100.0, Decibels::decibelsToGain(m.output), param(Bypass), type == 0 ? 1.0 : 0.0,
                                         type == 1 || type == 4 ? 1.0 : 0.0, type == 2 ? 1.0 : 0.0, type == 3 || type == 4 ? 1.0 : 0.0, clipOn, (double) m.autoGain * (m.autoAmt / 100.0),
-                                        m.loss / 100.0, m.drop / 100.0, m.stereo > 1 ? 1.0 : 0.0, std::log2(m.lowCut), std::log2(m.highCut) };
+                                        m.loss / 100.0, m.drop / 100.0, m.stereo > 1 ? 1.0 : 0.0, std::log2(m.lowCut), std::log2(m.highCut),
+                                        Decibels::decibelsToGain(rust::macros::driveCompDb(m.preamp)),
+                                        rust::macros::driveTrimWeight(m.preamp) };
         for (int k = 0; k < numSmoothed; ++k)
             jump ? smooth[(size_t) k].setCurrentAndTargetValue(t[k]) : smooth[(size_t) k].setTargetValue(t[k]);
     }
@@ -450,12 +460,25 @@ struct RustProcessor::Dsp
             d.next(f);
             d.bandPre.next(configPre, f.gLow, f.gHigh, f.v[SReso]), d.bandPost.next(configPost, f.gLow, f.gHigh, f.v[SReso]);
             const double on = 1 - f.v[SBypass], mix = f.v[SMix] * on, gain = 1 + on * (f.v[SOut] - 1);
-            const double wet = 1 + f.v[SAuto] * (1 / f.v[SPre] - 1);
             BlepWeights shared;
             const bool locked = channels == 2 && exactlyEqual(f.v[SJitter], 0.0) && exactlyEqual(d.ch[0].phase, d.ch[1].phase);
-            double dry[2] {}, y[2] {}, loudest = 0;
+            double dry[2] {}, y[2] {}, loudest = 0, instE = 0;
             for (int c = 0; c < channels; ++c)
-                dry[c] = std::isfinite(x[c][i]) ? jlimit(-1000.0f, 1000.0f, x[c][i]) : 0.0f, loudest = jmax(loudest, dry[c] * dry[c]);
+            {
+                dry[c] = std::isfinite(x[c][i]) ? jlimit(-1000.0f, 1000.0f, x[c][i]) : 0.0f;
+                const double s2 = dry[c] * dry[c];
+                loudest = jmax(loudest, s2);
+                instE += s2;
+            }
+            instE = jmin(4.0, instE / (double) channels);
+            if (instE >= d.driveEnvGate)
+                d.driveEnv1 += d.driveEnvCoef * (instE - d.driveEnv1);
+            d.driveEnv2 += d.driveEnvCoef * (d.driveEnv1 - d.driveEnv2);
+            const double trimW = f.v[SDriveTrimW];
+            const double driveTrim = trimW > 0.0
+                ? 1.0 + trimW * (std::sqrt(jlimit(d.driveTrimMinRatio, d.driveTrimMaxRatio, d.driveEnv2 / d.driveEnvRef)) - 1.0)
+                : 1.0;
+            const double wet = (1.0 + f.v[SAuto] * (1.0 / f.v[SPre] - 1.0)) * f.v[SDriveComp] * driveTrim;
             const float rawL = (float) dry[0], rawR = (float) dry[channels > 1 ? 1 : 0];
             const double mono = channels == 2 ? f.v[SMono] : 0, middle = 0.5 * (dry[0] + dry[1]);
             float cut = 0, pre = 0, held = 0;
@@ -533,6 +556,7 @@ RustProcessor::~RustProcessor()
 
 bool RustProcessor::codecOn() const { return dsp->codecWanted(); }
 rust::macros::Derived RustProcessor::derivedParams() const { return dsp->derived(); }
+RustProcessor::DriveEnvState RustProcessor::driveEnvState() const { return { dsp->driveEnv1, dsp->driveEnv2, dsp->driveEnvRef }; }
 void RustProcessor::values(float* to) const
 {
     for (int i = 0; i < numParams; ++i) to[i] = dsp->raw[(size_t) i]->load();
@@ -562,8 +586,8 @@ void RustProcessor::prepareToPlay(double fs, int)
     auto& d = *dsp;
     d.bindSampleRate(fs);
     sampleRate = d.fs;
-    for (auto& s : d.smooth)
-        s.reset(d.fs, 0.02);
+    for (int k = 0; k < numSmoothed; ++k)
+        d.smooth[(size_t) k].reset(d.fs, (k == SDriveComp || k == SDriveTrimW) ? 0.04 : 0.02);
     updateLatency();
     resetPending = true;
 }

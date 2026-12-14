@@ -9,6 +9,7 @@ JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wsha
 #include "Wagon.Paint.h"
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 #include <juce_cryptography/juce_cryptography.h>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -236,7 +237,7 @@ static void testMappingVectors()
     CHECK(vecFile.existsAsFile());
     const auto parsed = juce::JSON::parse(vecFile);
     CHECK(parsed.isObject());
-    CHECK(parsed.getProperty("version", "").toString() == "0.2.0");
+    CHECK(parsed.getProperty("version", "").toString() == "0.2.1");
     const double tol = (double) parsed.getProperty("tolerance", 1e-6);
 
     const auto* deriveArr = parsed.getProperty("derive", {}).getArray();
@@ -321,6 +322,304 @@ static void testMappingVectors()
         }
     }
     std::cout << "ok   C++ mapping == mapping-vectors.json (89 derive + 10 migrate vectors within 1e-6)\n";
+}
+
+// ================================ 1c. Drive Auto-Gain Golden Parity & DSP Invariants ================================
+static void testDriveComp()
+{
+    using C = rust::macros::Curve;
+    const juce::File dcFile = juce::File(RUST_GOLDEN_DIR).getChildFile("golden-driveComp.json");
+    CHECK(dcFile.existsAsFile());
+    const auto parsed = juce::JSON::parse(dcFile);
+    CHECK(parsed.isObject());
+    CHECK(parsed.getProperty("version", "").toString() == "0.2.1");
+    const double tol = (double) parsed.getProperty("tolerance", 1e-6);
+    const auto close = [](double a, double b, double eps) { return std::abs(a - b) <= eps; };
+
+    // Verify curve constants match golden JSON verbatim
+    const auto curveObj = parsed.getProperty("curve", {});
+    CHECK(close(C::DRIVE_COMP_MAX,    (double) curveObj.getProperty("DRIVE_COMP_MAX", 0.0),    1e-12));
+    CHECK(close(C::DRIVE_COMP_SCALE,  (double) curveObj.getProperty("DRIVE_COMP_SCALE", 0.0),  1e-12));
+    CHECK(close(C::DRIVE_TRIM_MAX,    (double) curveObj.getProperty("DRIVE_TRIM_MAX", 0.0),    1e-12));
+    CHECK(close(C::DRIVE_TRIM_SCALE,  (double) curveObj.getProperty("DRIVE_TRIM_SCALE", 0.0),  1e-12));
+    CHECK(close(C::DRIVE_ENV_TAU,     (double) curveObj.getProperty("DRIVE_ENV_TAU", 0.0),     1e-12));
+    CHECK(close(C::DRIVE_ENV_REF_DB,  (double) curveObj.getProperty("DRIVE_ENV_REF_DB", 0.0),  1e-12));
+    CHECK(close(C::DRIVE_ENV_GATE_DB, (double) curveObj.getProperty("DRIVE_ENV_GATE_DB", 0.0), 1e-12));
+
+    // Verify all 20 driveCompDb / compGain / driveTrimWeight golden vectors (C++ == JS)
+    const auto* dcArr = parsed.getProperty("driveComp", {}).getArray();
+    CHECK(dcArr != nullptr && dcArr->size() == 20);
+    if (dcArr != nullptr)
+    {
+        for (const auto& entry : *dcArr)
+        {
+            const double preamp = (double) entry.getProperty("preamp", 0.0);
+            const double expDb = (double) entry.getProperty("compDb", 0.0);
+            const double expGain = (double) entry.getProperty("compGain", 1.0);
+            const double expW = (double) entry.getProperty("trimWeight", 0.0);
+            const double gotDb = rust::macros::driveCompDb(preamp);
+            const double gotGain = juce::Decibels::decibelsToGain(gotDb);
+            const double gotW = rust::macros::driveTrimWeight(preamp);
+            CHECK(close(gotDb, expDb, tol));
+            CHECK(close(gotGain, expGain, tol));
+            CHECK(close(gotW, expW, tol));
+        }
+    }
+    // Non-finite fallback & strict monotonicity over 0..48 dB
+    CHECK(rust::macros::driveCompDb(NAN) == 0.0 && rust::macros::driveTrimWeight(NAN) == 0.0);
+    CHECK(rust::macros::driveCompDb(INFINITY) == 0.0 && rust::macros::driveTrimWeight(-INFINITY) == 0.0);
+    double prevDb = 0.0, prevW = 0.0;
+    for (int step = 1; step <= 480; ++step)
+    {
+        const double d = step * 0.1;
+        const double db = rust::macros::driveCompDb(d);
+        const double w = rust::macros::driveTrimWeight(d);
+        CHECK(db < prevDb && w > prevW && w <= 1.0);
+        prevDb = db, prevW = w;
+    }
+
+    // Verify 2-pole feed-forward RMS detector parity across 44.1 / 48 / 96 kHz against golden-driveComp.json
+    const double minR = std::pow(10.0, -C::DRIVE_TRIM_MAX / 10.0);
+    const double maxR = std::pow(10.0,  C::DRIVE_TRIM_MAX / 10.0);
+    const double w24 = rust::macros::driveTrimWeight(24.0);
+    const double w48 = rust::macros::driveTrimWeight(48.0);
+    const auto* dpArr = parsed.getProperty("detectorParity", {}).getArray();
+    CHECK(dpArr != nullptr && dpArr->size() == 3);
+    if (dpArr != nullptr)
+    {
+        for (const auto& srEntry : *dpArr)
+        {
+            const double sr = (double) srEntry.getProperty("sampleRate", 48000.0);
+            const auto* cps = srEntry.getProperty("checkpoints", {}).getArray();
+            CHECK(cps != nullptr && cps->size() == 8);
+            if (cps == nullptr) continue;
+
+            Proc p;
+            set(p, cleanMacros);
+            set(p, "preamp", 24.0f);
+            prepare(p, sr, 256, 2);
+            const double aQuiet = std::pow(10.0, -30.0 / 20.0) * std::sqrt(2.0);
+            const double aLoud  = std::pow(10.0, -12.0 / 20.0) * std::sqrt(2.0);
+            const double aNom   = std::pow(10.0, -16.5 / 20.0) * std::sqrt(2.0);
+            const double twoPi220 = 2.0 * juce::MathConstants<double>::pi * 220.0 / sr;
+            const int total = (int) std::llround(sr * 3.0);
+            juce::AudioBuffer<float> buf(2, 256);
+            juce::MidiBuffer midi;
+            int nextCp = 0, pos = 0;
+            while (pos < total)
+            {
+                int stopAt = std::min(total, pos + 256);
+                if (nextCp < cps->size())
+                {
+                    const int cpEnd = (int) (*cps)[nextCp].getProperty("sampleIndex", -1) + 1;
+                    if (cpEnd > pos && cpEnd < stopAt) stopAt = cpEnd;
+                }
+                const int m = stopAt - pos;
+                buf.setSize(2, m, false, false, true);
+                for (int i = 0; i < m; ++i)
+                {
+                    const int idx = pos + i;
+                    const double t = (double) idx / sr;
+                    const double amp = t < 1.0 ? aQuiet : t < 2.0 ? aLoud : t < 2.5 ? 0.0 : aNom;
+                    buf.setSample(0, i, (float) (amp * std::sin(twoPi220 * idx)));
+                    buf.setSample(1, i, (float) (amp * std::cos(twoPi220 * idx)));
+                }
+                p.processBlock(buf, midi);
+                pos = stopAt;
+                if (nextCp < cps->size() && pos == (int) (*cps)[nextCp].getProperty("sampleIndex", -1) + 1)
+                {
+                    const auto& cp = (*cps)[nextCp++];
+                    const auto st = p.driveEnvState();
+                    const double ratio = juce::jlimit(minR, maxR, st.env2 / st.ref);
+                    const double trim24 = 1.0 + w24 * (std::sqrt(ratio) - 1.0);
+                    const double trim48 = 1.0 + w48 * (std::sqrt(ratio) - 1.0);
+                    CHECK(close(st.env1, (double) cp.getProperty("driveEnv1", 0.0), 1e-6));
+                    CHECK(close(st.env2, (double) cp.getProperty("driveEnv2", 0.0), 1e-6));
+                    CHECK(close(trim24,  (double) cp.getProperty("trimGain24Db", 1.0), 1e-6));
+                    CHECK(close(trim48,  (double) cp.getProperty("trimGain48Db", 1.0), 1e-6));
+                }
+            }
+            CHECK(nextCp == cps->size());
+        }
+    }
+
+    // Wet-path only: Mix=0% dry signal untouched at Drive 48 dB; Mix=50% == 0.5*dry + 0.5*wet; Output independent
+    {
+        const auto runStereo = [](const Settings& s, double sr, int block, const std::vector<float>& inL, const std::vector<float>& inR) {
+            Proc p;
+            set(p, cleanMacros);
+            set(p, s);
+            prepare(p, sr, block, 2);
+            const int n = (int) inL.size();
+            std::vector<float> outL((size_t) n), outR((size_t) n);
+            juce::AudioBuffer<float> buf(2, block);
+            juce::MidiBuffer midi;
+            for (int off = 0; off < n; off += block)
+            {
+                const int m = std::min(block, n - off);
+                buf.setSize(2, m, false, false, true);
+                std::memcpy(buf.getWritePointer(0), inL.data() + off, (size_t) m * sizeof(float));
+                std::memcpy(buf.getWritePointer(1), inR.data() + off, (size_t) m * sizeof(float));
+                p.processBlock(buf, midi);
+                std::memcpy(outL.data() + off, buf.getReadPointer(0), (size_t) m * sizeof(float));
+                std::memcpy(outR.data() + off, buf.getReadPointer(1), (size_t) m * sizeof(float));
+            }
+            return std::tuple { outL, outR, p.driveEnvState() };
+        };
+
+        const int n = 4800;
+        std::vector<float> qL((size_t) n), qR((size_t) n), mL((size_t) n), mR((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double ph1 = 2.0 * juce::MathConstants<double>::pi * 440.0 * i / 48000.0;
+            const double ph2 = 2.0 * juce::MathConstants<double>::pi * 330.0 * i / 48000.0;
+            qL[(size_t) i] = (float) (0.05 * std::sin(ph1));
+            qR[(size_t) i] = (float) (0.05 * std::cos(ph1));
+            mL[(size_t) i] = (float) (0.25 * std::sin(ph2));
+            mR[(size_t) i] = mL[(size_t) i];
+        }
+
+        // Mix=0% at Drive 48 dB
+        {
+            const auto [oL, oR, _] = runStereo({ { "preamp", 48.0f }, { "mix", 0.0f } }, 48000.0, 128, qL, qR);
+            float maxDiff = 0.0f;
+            for (int i = 0; i < n; ++i)
+                maxDiff = std::max({ maxDiff, std::abs(oL[(size_t) i] - qL[(size_t) i]), std::abs(oR[(size_t) i] - qR[(size_t) i]) });
+            CHECK(maxDiff < 1e-6f);
+        }
+        // Mix=50% == 0.5*dry + 0.5*compensated_wet
+        {
+            const auto [wL, wR, _1] = runStereo({ { "preamp", 36.0f }, { "mix", 100.0f } }, 48000.0, 128, mL, mR);
+            const auto [hL, hR, _2] = runStereo({ { "preamp", 36.0f }, { "mix", 50.0f } }, 48000.0, 128, mL, mR);
+            float maxErr = 0.0f;
+            for (int i = 2400; i < n; ++i)
+                maxErr = std::max(maxErr, std::abs(hL[(size_t) i] - (0.5f * mL[(size_t) i] + 0.5f * wL[(size_t) i])));
+            CHECK(maxErr < 1e-6f);
+        }
+        // Output param (-6 dB) stacks cleanly & independently
+        {
+            const auto [o0L, o0R, _1] = runStereo({ { "preamp", 24.0f }, { "output", 0.0f } }, 48000.0, 128, mL, mR);
+            const auto [o6L, o6R, _2] = runStereo({ { "preamp", 24.0f }, { "output", -6.0f } }, 48000.0, 128, mL, mR);
+            const float ratio = (float) std::pow(10.0, -6.0 / 20.0);
+            float maxErr = 0.0f;
+            for (int i = 2400; i < n; ++i)
+                maxErr = std::max(maxErr, std::abs(o6L[(size_t) i] - o0L[(size_t) i] * ratio));
+            CHECK(maxErr < 1e-5f);
+        }
+
+        // Sample-rate independence (44.1/48/96k) & block-size invariance (1..2048), zero NaNs/denormals
+        double envMin = 1e9, envMax = -1e9;
+        for (double sr : { 44100.0, 48000.0, 96000.0 })
+        {
+            const int len2s = (int) std::llround(sr * 2.0);
+            const double amp = std::pow(10.0, -24.0 / 20.0) * std::sqrt(2.0);
+            std::vector<float> sL((size_t) len2s), sR((size_t) len2s);
+            for (int i = 0; i < len2s; ++i)
+            {
+                const double ph = 2.0 * juce::MathConstants<double>::pi * 220.0 * i / sr;
+                sL[(size_t) i] = (float) (amp * std::sin(ph));
+                sR[(size_t) i] = (float) (amp * std::cos(ph));
+            }
+            const auto [uL, uR, st] = runStereo({ { "preamp", 30.0f } }, sr, 128, sL, sR);
+            envMin = std::min(envMin, st.env2);
+            envMax = std::max(envMax, st.env2);
+
+            std::vector<float> subL(sL.begin(), sL.begin() + 4096), subR(sR.begin(), sR.begin() + 4096);
+            const Settings heavy { { "preamp", 28.8f }, { "crushAmt", 40.0f }, { "lossAmt", 35.0f }, { "lossStyle", 2.0f }, { "djFilter", -25.0f } };
+            const auto [refL, refR, _ref] = runStereo(heavy, sr, 128, subL, subR);
+            for (int bs : { 1, 7, 64, 512, 2048 })
+            {
+                const auto [gotL, gotR, _g] = runStereo(heavy, sr, bs, subL, subR);
+                float maxDiff = 0.0f;
+                for (int i = 0; i < 4096; ++i)
+                {
+                    const float vl = gotL[(size_t) i], vr = gotR[(size_t) i];
+                    CHECK(std::isfinite(vl) && std::isfinite(vr));
+                    CHECK(vl == 0.0f || std::abs(vl) >= FLT_MIN);
+                    CHECK(vr == 0.0f || std::abs(vr) >= FLT_MIN);
+                    maxDiff = std::max({ maxDiff, std::abs(vl - refL[(size_t) i]), std::abs(vr - refR[(size_t) i]) });
+                }
+                CHECK(maxDiff < 1e-5f);
+            }
+        }
+        CHECK(envMax - envMin < 1e-5);
+
+        // Silence hold (zero drift / zero denormals) & +40 dBFS spike clamp
+        {
+            std::vector<float> sil(48000 * 3, 0.0f);
+            const auto [oL, oR, st] = runStereo({ { "preamp", 36.0f } }, 48000.0, 128, sil, sil);
+            CHECK(st.env1 == st.ref && st.env2 == st.ref);
+
+            std::vector<float> spk(48000, 0.0f);
+            std::fill(spk.begin(), spk.begin() + 256, 100.0f);
+            const auto [sL, sR, sst] = runStereo({ { "preamp", 36.0f } }, 48000.0, 128, spk, spk);
+            CHECK(std::isfinite(sst.env1) && std::isfinite(sst.env2) && sst.env1 <= 4.0 && sst.env2 <= 4.0);
+        }
+    }
+
+    // Click detector on abrupt 0 <-> 48 dB Drive step & continuous DC sweep (40 ms ramp >= 30 ms), zero audio-thread allocs
+    {
+        const double sr = 48000.0;
+        const int n = 48000 * 2;
+        Proc p;
+        set(p, cleanMacros);
+        prepare(p, sr, 128, 2);
+        std::vector<float> outL((size_t) n);
+        juce::AudioBuffer<float> buf(2, 128);
+        juce::MidiBuffer midi;
+        audioAllocations = 0;
+        for (int off = 0; off < n; off += 128)
+        {
+            const int m = std::min(128, n - off);
+            set(p, "preamp", (off >= 24000 && off < 57600) ? 48.0f : 0.0f);
+            buf.setSize(2, m, false, false, true);
+            for (int i = 0; i < m; ++i)
+            {
+                const float s = (float) (0.25 * std::sin(2.0 * juce::MathConstants<double>::pi * 100.0 * (off + i) / sr));
+                buf.setSample(0, i, s), buf.setSample(1, i, s);
+            }
+            onAudioThread = true;
+            p.processBlock(buf, midi);
+            onAudioThread = false;
+            std::memcpy(outL.data() + off, buf.getReadPointer(0), (size_t) m * sizeof(float));
+        }
+        CHECK(audioAllocations.load() == 0);
+        auto boundaryD2 = [&](int b) {
+            float mx = 0.0f;
+            for (int i = b - 4; i <= b + 4; ++i)
+                mx = std::max(mx, std::abs(outL[(size_t) i] - 2.0f * outL[(size_t) (i - 1)] + outL[(size_t) (i - 2)]));
+            return mx;
+        };
+        CHECK(boundaryD2(24000) < 1e-3f && boundaryD2(57600) < 1e-3f);
+
+        // Continuous 0 -> 48 -> 0 dB triangle sweep on DC input
+        Proc dcP;
+        set(dcP, cleanMacros);
+        prepare(dcP, sr, 128, 2);
+        std::vector<float> dcOut((size_t) n);
+        for (int off = 0; off < n; off += 128)
+        {
+            const int m = std::min(128, n - off);
+            const double u = (double) off / (double) n;
+            const double tri = u < 0.5 ? u * 2.0 : (1.0 - u) * 2.0;
+            const float preamp = (float) (std::round(tri * 48.0 * 10.0) / 10.0);
+            set(dcP, "preamp", preamp);
+            buf.setSize(2, m, false, false, true);
+            for (int i = 0; i < m; ++i) buf.setSample(0, i, 0.25f), buf.setSample(1, i, 0.25f);
+            dcP.processBlock(buf, midi);
+            std::memcpy(dcOut.data() + off, buf.getReadPointer(0), (size_t) m * sizeof(float));
+        }
+        float maxD1 = 0.0f, maxD2 = 0.0f;
+        for (int i = 512; i < n; ++i)
+        {
+            CHECK(std::isfinite(dcOut[(size_t) i]));
+            maxD1 = std::max(maxD1, std::abs(dcOut[(size_t) i] - dcOut[(size_t) (i - 1)]));
+            maxD2 = std::max(maxD2, std::abs(dcOut[(size_t) i] - 2.0f * dcOut[(size_t) (i - 1)] + dcOut[(size_t) (i - 2)]));
+        }
+        CHECK(maxD1 < 1e-4f && maxD2 < 1e-4f);
+    }
+
+    std::cout << "ok   C++ driveComp == golden-driveComp.json (20 curve + 3-rate detectorParity, wet-only, click-free, SR/block-invariant)\n";
 }
 
 // ================================ 2. State & Crumb Cross-Load Isolation ================================
@@ -1267,6 +1566,7 @@ int main(int argc, char** argv)
 
     testIdentity();
     testMappingVectors();
+    testDriveComp();
     testState();
     testDsp();
     testWagonParity();
