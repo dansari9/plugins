@@ -224,10 +224,102 @@ void testAutomationAndBounds()
                 p = {};
                 p.mult = mult, p.amount = 1, p.tone = tone;
                 const auto out = render(noise, p, 4096, false, rate);
-                // Full-scale noise: the stages stop at the 1.12 ceiling; tone's inverse shelf (6 dB since 0.5) can lift the highs x2 after it.
+                // Full-scale noise: the stages stop at the smooth ceiling; tone's post-shelf stays well within bounds.
                 CHECK(std::all_of(out.getReadPointer(0), out.getReadPointer(0) + out.getNumSamples(),
                                   [](float v) { return std::isfinite(v) && std::abs(v) < 2.5f; }));
             }
+}
+
+void testAntialiasingCeilingAndDensity()
+{
+    // 1. High-frequency sine aliasing check at x4 80%: 9 kHz tone's 3rd harmonic (27 kHz) folds to 21 kHz and
+    //    5th harmonic (45 kHz) folds to 3 kHz at 1x SR; with 2x halfband OS + ADAA1, fold-back stays deeply suppressed.
+    Buffer hf(1, 16384);
+    for (int i = 0; i < hf.getNumSamples(); ++i)
+        hf.setSample(0, i, 0.5f * sine(i, 9000));
+    Push::Params p;
+    p.amount = 0.8f, p.mult = 2;
+    const auto hfOut = render(hf, p);
+    const double fund = bin(hfOut, 9000, 8192);
+    const double fold3 = bin(hfOut, 21000, 8192); // 48k - 27k
+    const double fold5 = bin(hfOut, 3000, 8192);  // 48k - 45k
+    CHECK(fund > 0.35);
+    CHECK(20.0 * std::log10((fold3 + 1e-12) / fund) < -33.0);
+    CHECK(20.0 * std::log10((fold5 + 1e-12) / fund) < -60.0);
+
+    // 2. Click-free 20 Hz -> 20 kHz logarithmic sine sweep at x4 80%: zero isolated 2nd-difference click spikes.
+    const int sweepLen = 48000;
+    Buffer sweep(1, sweepLen);
+    const double f0 = 20.0, f1 = 20000.0, dur = sweepLen / fs, k = std::log(f1 / f0) / dur;
+    const int fade = 960;
+    for (int i = 0; i < sweepLen; ++i)
+    {
+        const double t = i / fs;
+        double w = 1.0;
+        if (i < fade)
+            w = 0.5 - 0.5 * std::cos(juce::MathConstants<double>::pi * i / fade);
+        else if (i >= sweepLen - fade)
+            w = 0.5 - 0.5 * std::cos(juce::MathConstants<double>::pi * (sweepLen - 1 - i) / fade);
+        sweep.setSample(0, i, static_cast<float>(0.5 * w * std::sin(twoPi * f0 * (std::exp(k * t) - 1.0) / k)));
+    }
+    const auto sweepOut = render(sweep, p, 256);
+    const int d2Len = sweepLen - delay - 2;
+    std::vector<float> absD2(static_cast<size_t>(d2Len), 0.0f);
+    for (int i = 0; i < d2Len; ++i)
+    {
+        const int idx = delay + 2 + i;
+        const float d2 = std::abs(sweepOut.getSample(0, idx) - 2.0f * sweepOut.getSample(0, idx - 1) + sweepOut.getSample(0, idx - 2));
+        CHECK(std::isfinite(d2));
+        absD2[static_cast<size_t>(i)] = d2;
+    }
+    // Check that no sample has an isolated 2nd-difference click (|d2| >= 0.08 and >= 10x its 2 ms neighborhood RMS).
+    int sweepClicks = 0;
+    const int halfWin = 48;
+    for (int i = halfWin; i < d2Len - halfWin; ++i)
+    {
+        const float v = absD2[static_cast<size_t>(i)];
+        if (v < 0.08f)
+            continue;
+        double bgSq = 0.0;
+        int count = 0;
+        for (int j = i - halfWin; j <= i + halfWin; ++j)
+            if (std::abs(j - i) > 3)
+                bgSq += static_cast<double>(absD2[static_cast<size_t>(j)]) * absD2[static_cast<size_t>(j)], ++count;
+        const float bgRms = std::max(1.0e-3f, static_cast<float>(std::sqrt(bgSq / count)));
+        if (v / bgRms >= 10.0f)
+            ++sweepClicks;
+    }
+    CHECK(sweepClicks == 0);
+
+    // 3. Smooth ceiling and limitDb() meter on hot drum input (> 0 dBFS peaks).
+    Push hotPush;
+    p = {};
+    p.amount = 0.8f, p.mult = 1;
+    hotPush.setParams(p);
+    hotPush.prepare(fs, 2, 256, false);
+    auto hotLoop = loops::make(2, fs, 0.5);
+    hotLoop.applyGain(1.8f); // push hot peaks above 0 dBFS into the smooth C2 ceiling
+    float maxOut = 0.0f;
+    float minLimitDb = 0.0f;
+    for (int start = 0; start < hotLoop.getNumSamples(); start += 256)
+    {
+        const int n = std::min(256, hotLoop.getNumSamples() - start);
+        Buffer view(hotLoop.getArrayOfWritePointers(), 2, start, n);
+        hotPush.process(view, n);
+        maxOut = std::max(maxOut, view.getMagnitude(0, n));
+        minLimitDb = std::min(minLimitDb, hotPush.limitDb());
+    }
+    CHECK(maxOut <= 1.25f);
+    CHECK(minLimitDb < -1.0f);
+
+    // Idle push reports 0 dB limiting.
+    p.amount = 0.0f;
+    hotPush.setParams(p);
+    hotPush.reset();
+    Buffer idleBuf(2, 256);
+    idleBuf.clear();
+    hotPush.process(idleBuf, 256);
+    CHECK(hotPush.limitDb() == 0.0f);
 }
 } // namespace
 
@@ -237,4 +329,5 @@ void testPush()
     testFocusAndTarget();
     testStages();
     testAutomationAndBounds();
+    testAntialiasingCeilingAndDensity();
 }
