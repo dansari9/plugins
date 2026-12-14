@@ -622,11 +622,11 @@ struct Editor : AudioProcessorEditor, Timer
             reinkArea(image.getBounds());
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
-        // The title, exactly as Liven sets it (0.5.2, LivenEditor.cpp / Reeds.h, and the site's panelTitle at 1920): Inter
-        // Medium at 1.8 of Liven's 8 px cells (14.4 px at 100 %), column 3 (24 px) on its 16 px header row, the line box one
-        // row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in it), unprinted white (#ececec).
+        // The title, exactly as Liven sets it: Inter Medium at 18.72 px at 100 % (14.4 * 1.3), column 3 (24 px) on its
+        // 16 px header row, the line box one row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in
+        // it), unprinted white (#ececec).
         {
-            const double s = (double) getWidth() / W, em = 1.8 * 8 * s, row = 16 * s;
+            const double s = (double) getWidth() / W, em = 18.72 * s, row = 16 * s;
             GlyphArrangement title;
             title.addLineOfText(inter((float) em), "Gulp", float(3 * 8 * s), float(row + (row - (.96875 + .2412109375) * em) / 2 + .96875 * em));
             g.setColour(white);
