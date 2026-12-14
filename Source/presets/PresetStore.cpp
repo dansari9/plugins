@@ -312,8 +312,8 @@ void loadDefaultPreset(SnapProcessor& processor)
             const bool loaded = loadPresetXml(processor, preset->xml);
             jassert(loaded);
             ignoreUnused(loaded);
-            processor.apvts.state.setProperty("preset", preset->key(), nullptr);
-            processor.undoManager.clearUndoHistory();
+            processor.setStateProperty("preset", preset->key(), false);
+            processor.clearUndoHistory();
             return;
         }
     jassertfalse;

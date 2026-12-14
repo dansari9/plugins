@@ -10,6 +10,8 @@
 #include "dsp/modules/SubHiss.h"
 #include "presets/StateIO.h"
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <unordered_map>
 
 // snap: drum multi-FX by daveydidit. Parameter table in Parameters.cpp, session state in presets/StateIO.
@@ -22,10 +24,13 @@ public:
     SnapProcessor();
     ~SnapProcessor() override;
     void prepareToPlay(double sampleRate, int blockSize) override;
-    void releaseResources() override {}
+    void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    using AudioProcessor::processBlockBypassed;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -48,19 +53,25 @@ public:
     void matchLoudness(); // message thread: sets Output so the output is as loud as the input
     bool clipping() const { return master.clipping(); }
 
-    // Session controls, message thread. Order, locks and snapshots are session state (saved with the host session), not
-    // parameters. Order changes, preset loads and snapshot recalls are undo steps.
+    // Session controls (thread-safe against concurrent host state save/load). Order, locks and snapshots are session
+    // state (saved with the host session), not parameters. Order changes, preset loads and snapshot recalls are undo steps.
     snap::ChainOrder order() const;
     void setOrder(const snap::ChainOrder&);
-    bool locked(int group) const { return locks[(size_t) group]; } // group: snap::Module index or snap::masterLock
-    void setLocked(int group, bool on) { locks[(size_t) group] = on; }
+    bool locked(int group) const; // group: snap::Module index or snap::masterLock
+    void setLocked(int group, bool on);
     void storeSnapshot(int slot);
     bool recallSnapshot(int slot); // false if the slot is empty
-    bool hasSnapshot(int slot) const { return snapshots[(size_t) slot].has_value(); }
+    bool hasSnapshot(int slot) const;
     bool loadPreset(const void* data, int size); // a state blob; keeps locks, locked groups and the session toggles
-    void beginUndoStep() { commit(), undoManager.beginNewTransaction(); } // the editor calls this at the start of each gesture
+    void beginUndoStep();                        // the editor calls this at the start of each gesture
     bool undo();
     bool redo();
+    bool canUndo() const;
+    bool canRedo() const;
+    int undoDepth() const;
+    void clearUndoHistory();
+    juce::var stateProperty(const juce::Identifier& key, const juce::var& fallback = {}) const;
+    void setStateProperty(const juce::Identifier& key, const juce::var& value, bool withUndo = false);
     bool reordering() const { return middle.transitioning(); } // audio thread state, for tests and the display
     int reorderFadeSamples() const { return middle.fadeSamples(); }
 
@@ -92,30 +103,40 @@ private:
     };
     float value(std::string_view id) const; // host units, Magnitude applied
     bool on(std::string_view id) const { return value(id) > 0.5f; }
-    float active(std::string_view onId) const { return on(onId) && *bypass < 0.5f ? 1.0f : 0.0f; } // module amount factor
-    snap::SubHiss::Settings subHissSettings() const;
-    snap::Space::Settings spaceSettings() const;
-    void setModuleParams();
-    snap::Master::Params masterParams() const;
+    float active(std::string_view onId, bool bypassed) const { return on(onId) && !bypassed ? 1.0f : 0.0f; } // module amount factor
+    snap::SubHiss::Settings subHissSettings(bool bypassed) const;
+    snap::Space::Settings spaceSettings(bool bypassed) const;
+    void setModuleParams(bool bypassed);
+    snap::Master::Params masterParams(bool bypassed) const;
     void setLowLatency(bool);
     int factorFor(bool low) const { return *oversampling > 0.5f && !low ? 1 << snap::constants::oversamplingStages : 1; }
-    int latencyFor(bool low) const;
-    void parameterChanged(const juce::String&, float) override; // low_latency / oversampling: latency or re-prepare
+    static int latencyFor(bool low, double fs, int f, int osLat);
+    int latencyFor(bool low) const { return latencyFor(low, sampleRate, factor.load(std::memory_order_acquire), osLatency); }
+    void parameterChanged(const juce::String&, float) override; // low_latency / oversampling: async latency or re-prepare
     void valueTreePropertyChanged(juce::ValueTree&, const juce::Identifier&) override; // "order" -> audio thread
     void handleAsyncUpdate() override; // message thread: report the new latency, or re-prepare for a new oversampling factor
-    void reprepare();
+    void prepareImpl(double fs, int maxBlockSize, bool fromReprepare);
+    void processAudio(juce::AudioBuffer<float>&, bool forceBypass);
+    void resetDsp();
     void commit() { apvts.copyState(); } // flushes parameter changes into the tree, so they join the current undo step
 
     static constexpr int subBlock = 64; // the chain runs in short slices so the display trace stays fine-grained
     std::atomic<float>*magnitude, *bypass, *lowLatency, *oversampling;
     std::unordered_map<std::string_view, Control> controls;
+    mutable std::recursive_mutex stateMutex; // never locked on the audio thread
+    std::mutex prepareMutex;                 // serialises prepareToPlay, re-prepare and releaseResources
     snap::Locks locks {};
     snap::Snapshots snapshots;
     std::atomic<int> requestedOrder { snap::pack(snap::defaultChainOrder) };
+    std::atomic<int> inStateLoad { 0 };
+    std::atomic<bool> stateLoadTouchedConfig { false };
+    std::atomic<bool> prepared { false };
+    std::atomic<bool> needsReset { false };
+    std::atomic<int> factor { 1 }; // oversampling factor the chain was prepared for
     double sampleRate = 48000;
-    bool prepared = false;
+    int preparedBlockSize = subBlock;
+    int osLatency = 0;
     bool lowLatencyNow = false; // the mode the chain currently runs in (audio thread)
-    int factor = 1;             // oversampling factor the chain was prepared for
     snap::Oversampler os;
     snap::Delay chainPad; // whatever the constant latency has left over after the stages
     snap::Smoother inGainDb;

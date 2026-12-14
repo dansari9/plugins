@@ -79,7 +79,7 @@ public:
             synthesis[static_cast<size_t>(i)] = window[static_cast<size_t>(i)] / sum;
         }
 
-        const int order = static_cast<int>(std::lround(lifterSeconds * fs));
+        const int order = std::clamp(static_cast<int>(std::lround(lifterSeconds * fs)), 1, std::max(1, half - 1));
         lifter.resize(static_cast<size_t>(order + 1));
         for (int q = 0; q <= order; ++q)
             lifter[static_cast<size_t>(q)] = static_cast<float>(0.5 + 0.5 * std::cos(0.5 * twoPi * q / order));
@@ -115,7 +115,7 @@ public:
 
     void process(juce::AudioBuffer<float>& io, int n) override
     {
-        if (disabled)
+        if (disabled || n <= 0 || channelCount == 0)
             return;
         const juce::ScopedNoDenormals noDenormals;
         for (size_t c = 0; c < channelCount; ++c)
@@ -172,7 +172,8 @@ private:
 
     static int fftOrder(double fs)
     {
-        return shiftConstants::referenceOrder + static_cast<int>(std::lround(std::log2(fs / shiftConstants::referenceRate)));
+        const double safeFs = std::isfinite(fs) && fs > 0.0 ? fs : shiftConstants::referenceRate;
+        return std::clamp(shiftConstants::referenceOrder + static_cast<int>(std::lround(std::log2(safeFs / shiftConstants::referenceRate))), 6, 15);
     }
 
     static float fourthPower(float x) { const float squared = x * x; return squared * squared; }
