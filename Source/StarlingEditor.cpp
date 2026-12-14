@@ -14,7 +14,7 @@ constexpr int C = 106, R = 49, W = 905, H = 819; // 905 x 819 px at 100%
 constexpr int gone = 3, RS = R - 1; // the deleted macro row; the rows shown
 constexpr int shownRow(int y) { return y > gone ? y - 1 : y; } // a grid row's place in the window
 constexpr int titleX = 3, headerY = 1;
-constexpr double titleSize = 1.8; // in cell widths, matching Liven
+constexpr double titleSize = 18.72; // design px at 100% editor size, matching Liven
 constexpr double designCell = 1024.0 / 120;
 constexpr float cw = (float) designCell, ch = cw * 2;
 const Colour page { 0xff0d0d0d }, white { 0xffececec }, grey { 0xff7a7a7a }, light { 0xffbcbcbc }, rule { 0xff2a2a2a }, dark { 0xff454545 }, red { 0xffff3d1f };
@@ -1221,11 +1221,11 @@ struct Editor : AudioProcessorEditor, Timer
             repaint(Rectangle<double>(sx * titleX, sy * shownRow(headerY), sx * 10, sy * 2).getSmallestIntegerContainer().expanded(1));
         }
     }
-    // The title, matching Liven: 1.8 cells of Inter Medium on row 1 at col 3 (CSS centres ascent 0.96875 em + descent 0.2412 em in row 1).
+    // The title, matching Liven: 18.72 px (at 100%) of Inter Medium on row 1 at col 3 (CSS centres ascent 0.96875 em + descent 0.2412 em in row 1).
     Rectangle<int> drawTitle(Graphics& g)
     {
         static const auto medium = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
-        const double w = pixelCell, h = 2 * w, em = titleSize * w;
+        const double w = pixelCell, h = 2 * w, em = titleSize * ((double) image.getWidth() / W);
         GlyphArrangement glyphs;
         glyphs.addLineOfText(Font(FontOptions(medium).withPointHeight((float) em)), "Starling", (float) (titleX * w),
                              (float) (headerY * h + (h - (.96875 + .2412109375) * em) / 2 + .96875 * em));

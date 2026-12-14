@@ -2387,7 +2387,7 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="1c538a6372713b32e64361e61c7182a966420154007f7c558d6e6038a7347c64"; // 0.5.2 (gauntlet r2+r3b)
-    const char* expectedShots[]{"7f81da301d0dc28f4271749b2383cb809b0341c968faf5a7757e15c6b28b1484","fe7cae2041841c385e0ec7bb13bea02ee15b1ded2010b151ee867afc22d9c216","9d2afe50baae28bebcdbcf48abb4414db404839a164763c7d14d077290c8473c"}; // 0.5.4 (symmetric detune knob)
+    const char* expectedShots[]{"8762986e86690f02777163e5d0c4e8a2cb0d239e22de613c7c20f284c0ca6e95","c33a5b10bd35679e79fc761ed8a6d7667e366ec46f85f411818e5d0f5e7b6d41","abc81d4ef27eadf72b5fdc97a47ecf68a367120e4806d9e1b9ce889929396abd"}; // 0.5.4 (18.72 px title)
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
