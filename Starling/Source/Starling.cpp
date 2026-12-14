@@ -481,10 +481,21 @@ struct StarlingProcessor::Engine
     float toneCoef = 0, toneMix = 0;
     int toneMode = 0;
     StarlingReverb reverb; // STARLING_REVERB
+    // 0.5.2 phase coherence: the last grain of each pitch (ratio, direction, mode) is a chain the next one continues in phase.
+    struct Chain { double st = 0, p0 = 0, t0 = 0; int dir = 0; bool shifted = false, live = false; };
+    std::array<Chain, 8> chains {};
+    int chainNext = 0;
+    int coarse = 1;              // the mip level the similarity search scans (~24 kHz)
+    double tonePeriod = 0;       // tone lock: the source's period near the anchor (samples), 0 = no pitch found
+    int64 toneAt = -1;           // when it was measured
+    double spectraPeriod = 0;    // cached source period for spectra phase alignment
+    int64 spectraAt = -1;
+    float cohE = 0, incohE = 0;  // smoothed summed vs per-grain energy for amplitude-invariant coherent overlap norm
 
     void prepare(double sr, starling::Feed& feed)
     {
         fs = sr > 0 && sr < 1.0e7 ? sr : 48000.0;
+        coarse = fs <= 64000 ? 1 : fs <= 128000 ? 2 : 3;
         const auto size = (size_t) nextPowerOfTwo((int) ((starling::maxBackSeconds + 2.5) * fs));
         capture.wave = &feed.wave, capture.at = &feed.at;
         capture.prepare(size, (int) (starling::maxBackSeconds * fs / starling::Feed::bins), starling::maxBackSeconds * fs);
@@ -532,6 +543,7 @@ struct StarlingProcessor::Engine
         capture.reset();
         voiceCount = 0, grains = {}, onsets[0] = onsets[1] = {}, phase = 0, lastTick = -1, wasPlaying = false, stream = 1, scanned = 0, lastStart = 0, seed = 0x5117u;
         nextGrain = 0, stolen = 0, wasFrozen = false, gap = 1;
+        chains = {}, chainNext = 0, tonePeriod = 0, toneAt = -1, spectraPeriod = 0, spectraAt = -1, cohE = 0, incohE = 0;
         slotNote.fill(-1);
         heldCount = 0, velocity = 1, now = 0, overlap = 0, level = inputLevel = 0, lastNote = 60;
         quality = -1, qualityFade = 0;
@@ -602,8 +614,184 @@ struct StarlingProcessor::Engine
     bool pitched() const { return std::abs(v[Pitch]) > .005f || heldCount > 0 || v[Freeze] > .5f || (v[Heads] > .5f && v[Harmony] > .5f && v[Harmony] < 4.5f); }
     double note(int k, double bpm) const { return 240.0 * starling::noteNum[k] / starling::noteDen[k] / bpm * fs; }
     double grainSize(double bpm) const { return v[SizeSync] < .5f ? note(syncIndex(sizeTravel.to(v[Size])), bpm) : v[Size] * fs / 1000; }
-    // Tone lock: one grain per period of the last held note, else of c3 transposed by pitch; 20 Hz - 2 kHz.
-    double toneGap() const { return fs / jlimit(20.0, 2000.0, 261.6255653 * std::exp2((heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : v[Pitch]) / 12.0)); }
+    // Tone lock: one grain per head per period of the tone the grains play - the source's own period (measured near the
+    // anchor) over the pitch ratio (knob and held note), folded by octaves into [max(20 Hz, 1/(0.75*size)), 2 kHz] -
+    // so the grain rate always sits on an octave of the played pitch while keeping short grains continuously overlapped.
+    // Unpitched input keeps 0.2's clock: c3 (or the held note) transposed by pitch.
+    double toneGap(double size) const
+    {
+        const double st = v[Pitch] + (heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : 0);
+        if (tonePeriod <= 0)
+            return fs / jlimit(20.0, 2000.0, 261.6255653 * std::exp2((heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : v[Pitch]) / 12.0));
+        const int heads = roundToInt(v[Heads]) + 1;
+        const double maxGap = jlimit(fs / 1000.0, fs / 20.0, 0.75 * size);
+        double g = tonePeriod / (heads * std::exp2(jlimit(-48.0, 48.0, st) / 12));
+        while (g < fs / 2000) g *= 2;
+        while (g > maxGap) g *= .5;
+        return g;
+    }
+    // 0.5.2 phase coherence. The mono sum of the capture at level k, index i.
+    double mono(int k, int64 i) const
+    {
+        const auto j = (size_t) i & capture.mask[k];
+        return (double) capture.data[k][0][j] + (double) capture.data[k][1][j];
+    }
+    // Energy of `count` level-k mono samples from `a`, `stride` apart.
+    double monoEnergy(int k, int64 a, int count, int stride) const
+    {
+        const auto m = capture.mask[k];
+        const auto& dl = capture.data[k][0], &dr = capture.data[k][1];
+        double xx = 0;
+        for (int j = 0; j < count; ++j)
+        {
+            const auto i = (size_t) (a + (int64) j * stride) & m;
+            const double x = (double) dl[i] + (double) dr[i];
+            xx += x * x;
+        }
+        return xx;
+    }
+    // Normalised cross-correlation against precomputed reference energy `xx`. Returns 0 when non-positive or silent.
+    double corrPos(int k, int64 a, int64 b, int count, int stride, double xx) const
+    {
+        const auto m = capture.mask[k];
+        const auto& dl = capture.data[k][0], &dr = capture.data[k][1];
+        double xy = 0, yy = 0;
+        for (int j = 0; j < count; ++j)
+        {
+            const auto ia = (size_t) (a + (int64) j * stride) & m, ib = (size_t) (b + (int64) j * stride) & m;
+            const double x = (double) dl[ia] + (double) dr[ia], y = (double) dl[ib] + (double) dr[ib];
+            xy += x * y, yy += y * y;
+        }
+        return xy > 0 && yy > 1e-9 ? xy / std::sqrt(xx * yy) : 0.0;
+    }
+    // The written span of the capture a level-k reader may use.
+    double newest(int k) const { return (double) capture.head - Capture::readMargin(k); }
+    double oldest(int k) const { return (double) capture.head - capture.history + Capture::readMargin(k) + 128; }
+    // Waveform similarity (WSOLA): the offset D, nearest d0 within `reach` and inside [lo, hi], at which the source around
+    // ref + D best matches the source around ref, so a grain starting at ref + D continues one reading ref in phase.
+    // Spirals outward from d0 at ~12 kHz (falling back to ~24 kHz for high-only signals), exits early on the nearest
+    // strong peak, then refines at full rate with a parabola. NaN: nothing matches (rejects broadband noise).
+    double match(double ref, double uLo, double uHi, double d0, double reach, double lo, double hi) const
+    {
+        constexpr double none = std::numeric_limits<double>::quiet_NaN();
+        const double dLo = jmax(d0 - reach, lo), dHi = jmin(d0 + reach, hi);
+        if (!(dLo <= dHi)) return none;
+        int L = jmin(levels - 1, coarse + 1);
+        int s = 1 << L;
+        constexpr int points = 32, stride = 2;
+        double half = 0.5 * points * stride * s + 2 * s;
+        double o = jmin(uHi, newest(L) - (ref + jmax(0.0, dHi) + half + s));
+        if (o < uLo - 0.02 * fs || ref + jmin(0.0, dLo) + o - half - s < oldest(L)) return none;
+        double centre = ref + o;
+        int64 a = (int64) std::floor((centre + delay[L]) / s) - points * stride / 2;
+        double xx = monoEnergy(L, a, points, stride);
+        if (xx <= 1e-9 && L > coarse) // high-frequency content filtered out at 12 kHz: retry at 24 kHz
+        {
+            L = coarse, s = 1 << L, half = 0.5 * points * stride * s + 2 * s;
+            o = jmin(uHi, newest(L) - (ref + jmax(0.0, dHi) + half + s));
+            if (o < uLo - 0.02 * fs || ref + jmin(0.0, dLo) + o - half - s < oldest(L)) return none;
+            centre = ref + o;
+            a = (int64) std::floor((centre + delay[L]) / s) - points * stride / 2;
+            xx = monoEnergy(L, a, points, stride);
+        }
+        if (xx <= 1e-9) return none;
+        const int64 cLo = (int64) std::floor(dLo / s), cHi = (int64) std::ceil(dHi / s);
+        const int64 c0 = jlimit(cLo, cHi, (int64) std::floor(d0 / s + 0.5));
+        const int64 maxStep = jmax(c0 - cLo, cHi - c0);
+        const double invReach = 0.1 / jmax(1.0, reach);
+        int64 best = c0, bestStep = 0;
+        double bestScore = -1.0e9, bestRaw = 0;
+        const auto check = [&](int64 d, int64 step) {
+            const double ncc = corrPos(L, a, a + d, points, stride, xx);
+            const double score = ncc - invReach * std::abs((double) (d * s) - d0);
+            if (score > bestScore) bestScore = score, bestRaw = ncc, best = d, bestStep = step;
+        };
+        for (int64 step = 0; step <= maxStep; ++step)
+        {
+            if (c0 + step <= cHi) check(c0 + step, step);
+            if (step > 0 && c0 - step >= cLo) check(c0 - step, step);
+            if (bestRaw >= 0.92 && step >= bestStep + 2) break; // nearest strong phase lock found
+        }
+        if (bestRaw < 0.65) return none;
+        constexpr int fine = 64, fStride = 2;
+        const int64 b = (int64) std::floor(centre) - fine * fStride / 2;
+        const double xx0 = monoEnergy(0, b, fine, fStride);
+        if (xx0 <= 1e-9) return none;
+        const int64 fLo = jmax((int64) std::ceil(dLo), best * s - s), fHi = jmin((int64) std::floor(dHi), best * s + s);
+        if (fLo > fHi || fHi - fLo >= 38) return none;
+        double sc[40] {};
+        int64 top = fLo;
+        for (int64 D = fLo; D <= fHi; ++D)
+            if ((sc[D - fLo] = corrPos(0, b, b + D, fine, fStride, xx0)) > sc[top - fLo]) top = D;
+        if (sc[top - fLo] < 0.65) return none;
+        double D = (double) top;
+        if (top > fLo && top < fHi)
+        {
+            const double l = sc[top - 1 - fLo], c = sc[top - fLo], r = sc[top + 1 - fLo], den = l - 2 * c + r;
+            if (den < 0) D += jlimit(-0.5, 0.5, 0.5 * (l - r) / den);
+        }
+        return jlimit(dLo, dHi, D);
+    }
+    // Source fundamental period (samples) starting near base time `centre`; 0 when no clear pitch (30 Hz - 2 kHz).
+    // Scans at ~6 kHz, breaks early on the first strong fundamental peak after the mainlobe dip, refines at full rate.
+    double sourcePeriod(double centre) const
+    {
+        const int L = jmin(levels - 1, coarse + 2), s = 1 << L;
+        const double fc = fs / s;
+        const int stride = fc > 9000 ? 2 : 1, points = 48;
+        const int lMin = jmax(2, (int) std::floor(fc / 2000)), lMax = jmin(420, (int) std::ceil(fc / 30));
+        const double span = (double) (points * stride + lMax + 2) * s;
+        const double from = jmin(centre, newest(L) - span - 2 * s);
+        if (from < oldest(L)) return 0;
+        const int64 a = (int64) std::floor((from + delay[L]) / s);
+        const double xx = monoEnergy(L, a, points, stride);
+        if (xx <= 1e-9) return 0;
+        double c[424] {};
+        double top = 0;
+        int lag = 0;
+        bool dipped = false;
+        c[lMin - 1] = corrPos(L, a, a + lMin - 1, points, stride, xx);
+        if (c[lMin - 1] < 0.5) dipped = true;
+        c[lMin] = corrPos(L, a, a + lMin, points, stride, xx);
+        if (c[lMin] < 0.5) dipped = true;
+        top = c[lMin];
+        for (int l = lMin + 1; l <= lMax + 1; ++l)
+        {
+            c[l] = corrPos(L, a, a + l, points, stride, xx);
+            if (l <= lMax) top = jmax(top, c[l]);
+            const double prev = c[l - 1];
+            if (prev < 0.5) dipped = true;
+            if (dipped && prev >= 0.93 && prev >= c[l - 2] && prev >= c[l]) { lag = l - 1; break; }
+        }
+        if (lag == 0)
+        {
+            if (top < 0.8) return 0;
+            bool dip2 = c[lMin - 1] < 0.5;
+            for (int l = lMin; l <= lMax && lag == 0; ++l)
+            {
+                if (c[l] < 0.5) dip2 = true;
+                if (dip2 && c[l] >= 0.9 * top && c[l] >= c[l - 1] && c[l] >= c[l + 1]) lag = l;
+            }
+        }
+        if (lag == 0) return 0;
+        constexpr int fine = 128, fStride = 2;
+        const int64 b = (int64) std::floor(from);
+        const double xx0 = monoEnergy(0, b, fine, fStride);
+        if (xx0 <= 1e-9) return 0;
+        const int64 fLo = (int64) lag * s - s, fHi = (int64) lag * s + s;
+        if (fHi - fLo >= 38) return 0;
+        double sc[40] {};
+        int64 best = fLo;
+        for (int64 T = fLo; T <= fHi; ++T)
+            if ((sc[T - fLo] = corrPos(0, b, b + T, fine, fStride, xx0)) > sc[best - fLo]) best = T;
+        double T = (double) best;
+        if (best > fLo && best < fHi)
+        {
+            const double l = sc[best - 1 - fLo], m = sc[best - fLo], r = sc[best + 1 - fLo], den = l - 2 * m + r;
+            if (den < 0) T += jlimit(-0.5, 0.5, 0.5 * (l - r) / den);
+        }
+        return T;
+    }
     double period(double bpm) const
     {
         return v[SizeSync] < .5f ? fs * 60 / bpm / jmax(1, roundToInt(v[Density] / 2)) : fs / v[Density];
@@ -638,7 +826,7 @@ struct StarlingProcessor::Engine
         g->tag = ++nextGrain, g->fade = 0;
         const double stereo = 0.8 + 0.2 * macro(Bloom);
         double size = grainSize(bpm);
-        size *= (1 + (2 * random() - 1) * 0.65 * macro(Texture)) * (side == 1 ? 1 + 0.04 * stereo : 1.0);
+        size *= (1 + (2 * random() - 1) * 0.65 * macro(Texture)) * (side == 1 && !(v[Lock] > 1.5f && heads == 1) ? 1 + 0.04 * stereo : 1.0);
         if (v[Lock] > 1.5f) size = jmin(size, 120 * gap); // tone: the window shrinks to fit the voices
         size = jlimit(0.0005 * fs, v[SizeSync] > .5f ? 4 * fs : jmax(4 * fs, note(starling::numNotes - 1, bpm)), size);
         // 0.5.0: strictly in-tune pitch. Only the pitch knob, user-held MIDI notes, and unison/octave head lanes
@@ -685,9 +873,49 @@ struct StarlingProcessor::Engine
         else if (reverse) a = extent, b = dur;
         else a = jmax(0.0, dur * (r - 1)), b = jmax(0.0, dur * (1 - r));
         // Fit the whole segment when possible; longer notes keep their start behind the write head and use the capture's splice.
-        back = a + b < maxBack - 2 * readMargin ? jlimit(readMargin + a, maxBack - readMargin - b, back)
-                                                : jlimit(jmin(maxBack - readMargin, readMargin + a), maxBack - readMargin, back);
-        const double start = (double) capture.head + (frozen ? 0 : wait) - back - (frozen ? 0 : early); // frozen, the head stood still
+        const double anchorBack = position(bpm) + scanned;
+        const bool fits = a + b < maxBack - 2 * readMargin;
+        const double backLo = fits ? readMargin + a : jmin(maxBack - readMargin, readMargin + a), backHi = fits ? maxBack - readMargin - b : maxBack - readMargin;
+        back = jlimit(backLo, backHi, back);
+        double alignLo = backLo, alignHi = backHi;
+        if (sprayDir == 1 && back >= anchorBack) alignLo = jmax(alignLo, anchorBack);
+        else if (sprayDir == 2 && back <= anchorBack) alignHi = jmin(alignHi, anchorBack);
+        double start = (double) capture.head + (frozen ? 0 : wait) - back - (frozen ? 0 : early); // frozen, the head stood still
+        // 0.5.2 phase coherence. Every grain reads at exactly r, but one starting at an arbitrary distance from the last
+        // grain of its pitch turns the overlap-add into a frequency shifter: comb lines off the pitch (a sine at 440 Hz
+        // came out at 448 Hz). So the start moves (at most 10 ms, inside the clamp above) to where the source continues
+        // that grain's read in phase; tone lock, whose grains are one period apart, steps by whole source periods.
+        const double t0 = (double) now + wait - early; // when the grain's first read would sound
+        double read0 = shifted ? (reverse ? start + size : start) : (reverse ? start + dur * r : start);
+        Chain* chain = nullptr;
+        for (auto& c : chains)
+            if (c.live && exactlyEqual(c.st, st) && c.dir == (int) dir && c.shifted == shifted) chain = &c;
+        bool updateChain = chain == nullptr;
+        if (chain != nullptr)
+        {
+            const double ref = chain->p0 + dir * r * (t0 - chain->t0), d0 = read0 - ref;
+            const double lo = d0 + back - alignHi, hi = d0 + back - alignLo;
+            double D = std::numeric_limits<double>::quiet_NaN();
+            if (v[Lock] > 1.5f && tonePeriod > 0)
+            {
+                const double k0 = std::floor(d0 / tonePeriod + 0.5);
+                for (double k : { k0, k0 + 1, k0 - 1 })
+                    if (std::isnan(D) && k * tonePeriod >= lo && k * tonePeriod <= hi) D = k * tonePeriod;
+            }
+            else D = match(ref, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), d0, 0.01 * fs, lo, hi);
+            if (!std::isnan(D)) start += D - d0, read0 = ref + D, updateChain = true;
+            else
+            {
+                // Keep a live, audible phase chain intact if this grain simply sprayed into silence or a transient;
+                // only re-anchor if the chain's own reference has left the buffer or sits in silence.
+                const int s = 1 << coarse;
+                const bool inBounds = ref >= oldest(coarse) + 0.05 * fs && ref <= newest(coarse) - 0.05 * fs;
+                const int64 ra = (int64) std::floor((ref + delay[coarse]) / s) - 32;
+                if (!inBounds || monoEnergy(coarse, ra, 32, 2) <= 1e-9) updateChain = true;
+            }
+        }
+        else chain = &chains[(size_t) chainNext], chainNext = (chainNext + 1) % (int) chains.size();
+        if (updateChain) *chain = { st, read0, t0, (int) dir, shifted, true };
         lastStart = start;
         g->wait = wait, g->length = jmax(2, (int) dur), g->left = g->length, g->phase = 0, g->inc = 1.0 / g->left;
         const double s = v[Shape] / 100.0, tilt = v[Tilt] / 100.0;
@@ -729,6 +957,8 @@ struct StarlingProcessor::Engine
         g->step = shifted ? dir : dir * r;
         g->pos = shifted ? (reverse ? start + size : start) : (reverse ? start + dur * r : start);
         g->span = (float) jmax(2.0, 2 * std::round(span / 2)), g->tap = 0, g->tapStep = (float) (1 - r);
+        if (g->shifted) // the two taps jump by span/2: whole source periods keep them (and each jump) in phase
+            if (const double h = match(read0, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), 0.5 * span, 0.01 * fs, 0.25 * span, 0.5 * span); !std::isnan(h)) g->span = (float) (2 * h);
         // The lower mip of a crossfade still aliases for fractional pitch ratios. A single band-limited
         // level rejects that fold and halves the read work; Hermite preserves smooth sub-sample motion.
         g->level = mip;
@@ -739,7 +969,9 @@ struct StarlingProcessor::Engine
             g->left = g->length = jmax(1, g->left - (int) early);
         }
         // Pan: the stream's side of the width plus a random spread; equal power, unity in the middle.
-        const double pan = jlimit(-1.0, 1.0, (side == 0 ? -0.6 : lanes == 2 ? 0.6 : 1.2 * side / (lanes - 1) - 0.6) * stereo + (2 * random() - 1) * jmin(1.0, 0.25 + 0.7 * macro(Motion)));
+        // Single-head tone lock avoids audio-rate L/R alternation (which creates an f0/2 fifth sideband).
+        const double lanePan = v[Lock] > 1.5f && heads == 1 ? 0.0 : (side == 0 ? -0.6 : lanes == 2 ? 0.6 : 1.2 * side / (lanes - 1) - 0.6);
+        const double pan = jlimit(-1.0, 1.0, lanePan * stereo + (2 * random() - 1) * jmin(1.0, 0.25 + 0.7 * macro(Motion)));
         const double angle = (pan + 1) * pi / 4;
         const float amp = (heldNote >= 0 ? velocities[(size_t) heldNote] : velocity) * g->envGain;
         g->gl = (float) (amp * std::cos(angle) * std::sqrt(2.0)), g->gr = (float) (amp * std::sin(angle) * std::sqrt(2.0));
@@ -758,6 +990,19 @@ struct StarlingProcessor::Engine
             const double q = 0.1 * std::pow(f / (24.7 + 0.108 * f) / 0.1, v[Band] / 100), w = std::tan(pi * f / fs), a1 = 1 / (1 + w * (w + 1 / q));
             g->a1 = (float) a1, g->a2 = (float) (w * a1), g->a3 = (float) (w * w * a1), g->k = (float) ((1 + v[Band] / 100) / q);
             std::fill_n(g->sv, 4, 0.0f);
+            // 0.5.2: spectra gives each grain its own band, so its own phase at the played pitch; undo that phase with a
+            // read offset (a fraction of the source period) so differently coloured grains still add in phase.
+            if (v[Spectra] > 0)
+            {
+                if (spectraAt < 0 || now - spectraAt >= (int64) (0.05 * fs))
+                    spectraAt = now, spectraPeriod = sourcePeriod(read0 + 0.5 * dir * r * dur);
+                if (const double T = spectraPeriod; T > 0 && r * fs / T < 0.45 * fs)
+                {
+                    const double W = std::tan(pi * r / T) / w, turn = pi / 2 - std::atan2(W / q, 1 - W * W);
+                    const double shift = -dir * turn * T / (2 * pi), slack = (double) capture.head + (frozen ? 0 : wait) - start - (frozen ? 0 : early);
+                    if (shift >= slack - alignHi && shift <= slack - alignLo) g->pos += shift;
+                }
+            }
         }
     }
     // A note-on's grain; onset full back-dates a whole size of the head's grains, so the cloud is there at once.
@@ -779,7 +1024,7 @@ struct StarlingProcessor::Engine
         if (m.isAllNotesOff() || m.isAllSoundOff())
         {
             heldCount = 0, velocity = 1, slotNote.fill(-1);
-            if (v[Lock] > 1.5f) gap = toneGap(); // tone lock's period follows the notes from their event on
+            if (v[Lock] > 1.5f) gap = toneGap(grainSize(bpm)); // tone lock's period follows the notes from their event on
         }
         else if (m.isNoteOn())
         {
@@ -798,7 +1043,7 @@ struct StarlingProcessor::Engine
                 for (int k = 1; k < heads; ++k) slot = slotOrder[(size_t) k] < slotOrder[(size_t) slot] ? k : slot;
             }
             slotNote[(size_t) slot] = lastNote, slotOrder[(size_t) slot] = ++noteOrder;
-            if (v[Lock] > 1.5f) gap = toneGap(); // before the note's own burst
+            if (v[Lock] > 1.5f) gap = toneGap(grainSize(bpm)); // before the note's own burst
             fill(bpm, frozen, v[Harmony] > 4.5f ? slot : -1);
         }
         else if (m.isNoteOff())
@@ -807,7 +1052,7 @@ struct StarlingProcessor::Engine
             heldCount = (int) (end - held.begin());
             velocity = heldCount > 0 ? velocities[(size_t) held[(size_t) heldCount - 1]] : 1;
             std::replace(slotNote.begin(), slotNote.end(), m.getNoteNumber(), -1);
-            if (v[Lock] > 1.5f) gap = toneGap();
+            if (v[Lock] > 1.5f) gap = toneGap(grainSize(bpm));
         }
         else if (m.isController())
         {
@@ -848,10 +1093,11 @@ struct StarlingProcessor::Engine
     // No event or voice completion lies inside this span. Read each voice in time order, then accumulate
     // contiguous samples in the original voice order. Reads stay at least `margin` behind the write head.
     // Rows 0-1 are the panned sum, 2-8 the binaural buses (filled while any grain is routed to them).
-    void cloud(int length, bool frozen, starling::Feed& feed, float out[9][Capture::batch], float* weights)
+    void cloud(int length, bool frozen, starling::Feed& feed, float out[9][Capture::batch], float* weights, float* incoh)
     {
         for (int c = 0; c < (spatial > 0 ? 9 : 2); ++c) std::fill_n(out[c], length, 0.0f);
         std::fill_n(weights, length, 0.0f);
+        std::fill_n(incoh, length, 0.0f);
         for (int k = 0; k < voiceCount; ++k)
         {
             auto& g = grains[(size_t) k];
@@ -890,11 +1136,17 @@ struct StarlingProcessor::Engine
                 for (int j = 0; j < length; ++j)
                 {
                     const float m = w[j] * 0.5f * (audio[0][j] + audio[1][j]);
-                    out[2 + g.bus][j] += g.gl * m, out[3 + g.bus][j] += g.gr * m;
+                    const float bl = g.gl * m, br = g.gr * m;
+                    out[2 + g.bus][j] += bl, out[3 + g.bus][j] += br;
+                    incoh[j] += 2.0f * (bl * bl + br * br);
                 }
             else
                 for (int j = 0; j < length; ++j)
-                    out[0][j] += w[j] * g.gl * audio[0][j], out[1][j] += w[j] * g.gr * audio[1][j];
+                {
+                    const float xl = w[j] * g.gl * audio[0][j], xr = w[j] * g.gr * audio[1][j];
+                    out[0][j] += xl, out[1][j] += xr;
+                    incoh[j] += xl * xl + xr * xr;
+                }
             if (g.shaped)
             {
                 const float wr = g.wRef;
@@ -953,7 +1205,8 @@ struct StarlingProcessor::Engine
         }
         // The clock: free reads density; overlap reads it as x1-x16 grains per size (see overlapOf); tone, one grain per period.
         const int lock = roundToInt(v[Lock]);
-        gap = lock == 0 ? period(bpm) : lock == 1 ? grainSize(bpm) / overlapOf(v[Density]) : toneGap();
+        const double gSize = grainSize(bpm);
+        gap = lock == 0 ? period(bpm) : lock == 1 ? gSize / overlapOf(v[Density]) : toneGap(gSize);
         verb.setTargetValue(v[ReverbOn] > .5f ? v[ReverbAmount] / 100 : 0.0f);
         const double scanRange = jmax(1.0, starling::maxBackSeconds * fs - v[Position] * fs / 1000);
         const double anchor = position(bpm), ride = 0.02 * fs, wrap = starling::maxBackSeconds * fs - 2 * ride;
@@ -961,8 +1214,9 @@ struct StarlingProcessor::Engine
         const int filterMode = v[Filter] < 0 ? -1 : v[Filter] > 0 ? 1 : 0;
         const float toneTarget = coefficient(filterMode < 0 ? 20000 * std::pow(0.004, -v[Filter] / 100.0) : 20 * std::pow(400.0, v[Filter] / 100.0), fs);
         auto event = midiBuffer.cbegin();
-        float cloudFrames[9][Capture::batch] {}, cloudWeights[Capture::batch] {};
+        float cloudFrames[9][Capture::batch] {}, cloudWeights[Capture::batch] {}, cloudIncoh[Capture::batch] {};
         int cloudAt = 0, cloudLength = 0;
+        const int64 toneStep = (int64) (0.04 * fs);
         for (int chunk = 0; chunk < n;)
         {
             const int count = jmin(K - (int) (now % K), n - chunk);
@@ -1004,6 +1258,15 @@ struct StarlingProcessor::Engine
                     if (!exactlyEqual(v[Scan], 100.0f)) // live, it rides 20 ms behind the input; frozen, it wraps in the held audio
                         scanned = frozen ? scanned - wrap * std::floor((anchor + scanned - ride) / wrap) : jmax(scanned, ride - anchor);
                 }
+                if (lock == 2 && (toneAt < 0 || now - toneAt >= toneStep)) // tone lock re-measures every 40 ms
+                {
+                    toneAt = now;
+                    const double probe = (double) capture.head - (anchor + scanned);
+                    double T = sourcePeriod(probe);
+                    if (T <= 0 && probe < 0.05 * fs) T = sourcePeriod(newest(0) - 0.04 * fs); // onset transition before anchor enters audio
+                    tonePeriod = T;
+                    gap = toneGap(gSize);
+                }
                 if (trigger == 0)
                 {
                     bool tick = false;
@@ -1022,7 +1285,7 @@ struct StarlingProcessor::Engine
                 if ((hitIn && trigger == 1) || (hitSide && trigger == 2)) spawn(0, bpm, frozen);
                 feedback.setTargetValue(loop());
                 width.setTargetValue((0.8f + 0.2f * macro(Bloom)) * (v[Width] / 100)); // width: 100% is 0.1.0's
-                float y[2] {}, weight = 0, bus[7] {};
+                float y[2] {}, weight = 0, instIncoh = 0, bus[7] {};
                 const bool binaural = spatial > 0;
                 if (cloudAt == cloudLength)
                 {
@@ -1032,18 +1295,19 @@ struct StarlingProcessor::Engine
                         // Samples until the next tick; the synced clock's phase is already the next sample's.
                         int span = jmin(n - t, (int) jlimit(1.0, (double) Capture::batch, std::floor((synced ? lastTick + 1 - phase : 1 - (phase - std::floor(phase))) * gap - 1e-6)));
                         if (event != midiBuffer.cend()) span = jmin(span, jmax(1, (*event).samplePosition - t));
+                        if (lock == 2) span = jmin(span, (int) jmax((int64) 1, toneAt + toneStep - now)); // tone re-measures
                         for (int k = 0; k < voiceCount; ++k)
                         {
                             const auto& g = grains[(size_t) k];
                             span = jmin(span, g.wait > 0 ? g.wait : g.left - 1);
                         }
-                        if (span >= 4) cloudLength = span, cloud(span, frozen, feed, cloudFrames, cloudWeights);
+                        if (span >= 4) cloudLength = span, cloud(span, frozen, feed, cloudFrames, cloudWeights, cloudIncoh);
                     }
                 }
                 if (cloudAt < cloudLength)
                 {
                     for (int b = 0; binaural && b < 7; ++b) bus[b] = cloudFrames[2 + b][cloudAt];
-                    y[0] = cloudFrames[0][cloudAt], y[1] = cloudFrames[1][cloudAt], weight = cloudWeights[cloudAt++];
+                    y[0] = cloudFrames[0][cloudAt], y[1] = cloudFrames[1][cloudAt], instIncoh = cloudIncoh[cloudAt], weight = cloudWeights[cloudAt++];
                 }
                 else
                 {
@@ -1069,23 +1333,38 @@ struct StarlingProcessor::Engine
                             if (g.tap < 0 || g.tap >= g.span) g.tap -= g.span * std::floor(g.tap / g.span);
                         }
                         if (g.k > 0) l = g.bandPass(l, g.sv[0], g.sv[1]), r = g.bandPass(r, g.sv[2], g.sv[3]);
-                        if (g.bus < 0) y[0] += w * g.gl * l, y[1] += w * g.gr * r;
+                        if (g.bus < 0)
+                        {
+                            const float xl = w * g.gl * l, xr = w * g.gr * r;
+                            y[0] += xl, y[1] += xr, instIncoh += xl * xl + xr * xr;
+                        }
                         else
                         {
                             const float m = w * 0.5f * (l + r); // binaural grains are mono points
-                            bus[g.bus] += g.gl * m, bus[g.bus + 1] += g.gr * m;
+                            const float bl = g.gl * m, br = g.gr * m;
+                            bus[g.bus] += bl, bus[g.bus + 1] += br, instIncoh += 2.0f * (bl * bl + br * br);
                         }
                         weight += wr;
                         if (g.left == 0) stolen -= g.fade > 0 ? 1 : 0, spatial -= g.bus >= 0 ? 1 : 0, g = grains[(size_t) --voiceCount], --k;
                     }
                 }
                 for (int b = 0; binaural && b < 7; ++b) buses[(size_t) b].step(bus[b], y);
-                // Actual window overlap, with a slow release between clouds. No compressor or limiter.
+                // Actual window overlap and amplitude-invariant coherence ratio (summed vs per-grain power).
+                // Phase-coherent grains sum in amplitude rather than power; tracking the ratio keeps loudness matched without AGC.
+                const float instCoh = y[0] * y[0] + y[1] * y[1];
+                cohE += overlapRelease * (instCoh - cohE);
+                incohE += overlapRelease * (instIncoh - incohE);
+                if (cohE < 1e-20f) cohE = 0.0f;
+                if (incohE < 1e-20f) incohE = 0.0f;
                 overlap += (weight > overlap ? overlapAttack : overlapRelease) * (weight - overlap);
                 power.setTargetValue((float) (1 - 0.5 * jlimit(0.0, 1.0, separation() + (pitched() ? 1 : 0))));
                 const float exponent = power.getNextValue();
                 const float base = jmax(1.0f, weight, (float) overlap);
-                const float norm = 0.85f / (exponent <= .500001f ? std::sqrt(base) : exponent >= .999999f ? base : std::pow(base, exponent));
+                const float cohRatio = incohE > 1e-12f ? jlimit(1.0f, base, cohE / incohE) : 1.0f;
+                const float denom = exponent >= .999999f ? base
+                                  : exponent <= .500001f ? std::sqrt(base * cohRatio)
+                                  : jmax(std::pow(base, exponent), std::sqrt(base * cohRatio));
+                const float norm = 0.85f / denom;
                 const float mid = 0.5f * (y[0] + y[1]) * norm, sd = 0.5f * (y[0] - y[1]) * norm * width.getNextValue();
                 y[0] = mid + sd, y[1] = mid - sd;
                 if (filterMode != 0 || toneMix > 0) // it fades in and out over 20 ms; bypassed at rest
