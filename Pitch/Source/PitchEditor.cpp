@@ -870,12 +870,13 @@ struct Editor : AudioProcessorEditor, Timer
     {
         face.paint(g, getLocalBounds());
 
-        // Inter Medium "Pitch" title at col 2, row 1 (matching .ptitle in tool.css)
+        // Inter Medium "Pitch" title at col 2, row 1 (18.72 px at 100%, matching family header size)
         const float sx = (float) getWidth() / (float) COLS;
         const float sy = (float) getHeight() / (float) ROWS;
+        const float em = 18.72f * ((float) getWidth() / (float) W);
         const Rectangle<float> titleArea((float) titleCol * sx, (float) headerRow * sy, 18.0f * sx, sy);
         g.setColour(primary);
-        g.setFont(Font(FontOptions(titleFace()).withPointHeight(1.8f * sx)));
+        g.setFont(Font(FontOptions(titleFace()).withPointHeight(em)));
         g.drawText("Pitch", titleArea, Justification::centredLeft, false);
     }
 };
