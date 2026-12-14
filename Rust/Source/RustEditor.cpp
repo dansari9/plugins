@@ -34,7 +34,7 @@ double bypassEase(double u)
 // Header sheet: row 1 (y = 16..32), cols 3..136, sitting inside o7's pure #0d0d0d upper margin (y = 0..34).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
 constexpr int titleX = 3, headerY = 1;
-constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell, matching Liven
+constexpr double titleSize = 18.72; // design px at 100% editor size, matching Liven
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
 constexpr int makerRightX = 136;
 
@@ -793,12 +793,12 @@ struct Editor : AudioProcessorEditor, Timer
         wagonPainter.paint(g, vizArea(), *drawnWagon);
         const auto headLocal = designToLocal(head.design);
         head.paint(g, headLocal);
-        // Header title matching Liven (LivenEditor.cpp / Reeds.h): 1.8 cells of Inter Medium at col 3, row 1,
+        // Header title matching Liven (LivenEditor.cpp / Reeds.h): 18.72 px (at 100%) of Inter Medium at col 3, row 1,
         // vertically centred in one row using CSS Inter Medium metrics (ascent 0.96875 em + descent 0.2412109375 em).
         {
             const double w = (double) getWidth() / (double) deckCols;
             const double h = (double) getHeight() / (double) totalRows;
-            const double em = titleSize * w;
+            const double em = titleSize * ((double) getWidth() / (double) W);
             GlyphArrangement glyphs;
             glyphs.addLineOfText(Font(FontOptions(titleFace()).withPointHeight((float) em)), "Rust",
                                  (float) (titleX * w),
