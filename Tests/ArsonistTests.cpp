@@ -647,6 +647,89 @@ static void testV4Effects()
         std::cout << "smoothing (trash): largest sample-to-sample step " << worst << std::endl;
         check(worst < 0.18, "trash jumping 0 <-> 100 never creates a hard click");
     }
+
+    // 5. Fat 5 kHz sine @ 48 kHz aliasing regression gate: fat=100 at drive=50 and drive=100 must keep worst non-harmonic alias < -70 dBc
+    for (double drv : { 50.0, 100.0 })
+    {
+        const int n = 1 << 13, lead = fs;
+        std::vector<double> x((size_t) (lead + n));
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = 0.5 * std::sin(twoPi * 5000.0 * (double) i / fs);
+        const double params[8] { drv, 50, 0, 0, 100, 100, 0, 0 };
+        const auto y = run8(x, params, fs, 256);
+        std::vector<double> w((size_t) n);
+        for (int i = 0; i < n; ++i)
+            w[(size_t) i] = y[(size_t) (lead + i)] * (0.35875 - 0.48829 * std::cos(twoPi * i / n) + 0.14128 * std::cos(2 * twoPi * i / n) - 0.01168 * std::cos(3 * twoPi * i / n));
+        double fundamental = 0, worstAlias = 0, aliasHz = 0;
+        for (int k = 8; k < n / 2; ++k)
+        {
+            double re = 0, im = 0;
+            const double step = twoPi * k / n, c = std::cos(step), s = std::sin(step);
+            double cr = 1, ci = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                re += w[(size_t) i] * cr, im -= w[(size_t) i] * ci;
+                const double t = cr * c - ci * s;
+                ci = cr * s + ci * c, cr = t;
+            }
+            const double m = std::hypot(re, im), f = k * (double) fs / n, nearest = std::round(f / 5000.0) * 5000.0;
+            if (std::abs(f - nearest) < 12.0 * fs / n && nearest >= 5000.0)
+            {
+                if (nearest == 5000.0)
+                    fundamental = std::max(fundamental, m);
+            }
+            else if (m > worstAlias)
+                worstAlias = m, aliasHz = f;
+        }
+        const double aliasDb = 20.0 * std::log10((worstAlias + 1e-30) / (fundamental + 1e-30));
+        std::cout << "v4 fat aliasing (5 kHz @ 48 kHz, fat 100, drive " << drv << "): worst alias " << aliasDb << " dBc at " << aliasHz << " Hz" << std::endl;
+        check(aliasDb < -70.0, "fat 100 at drive " + juce::String(drv) + " keeps 5 kHz non-harmonic alias < -70 dBc (" + juce::String(aliasDb, 1) + " dBc)");
+    }
+
+    // 6. Feedback vocal-formant safety: stays < 950 Hz (no 2 kHz alarm beep), <150 Hz stereo r_LR > 0.98, 1 s silence gap tapers >= 12 dB
+    {
+        const int n = fs * 3;
+        std::vector<double> l((size_t) n, 0.0), r((size_t) n, 0.0);
+        for (int i = 0; i < fs + fs / 2; ++i)
+        {
+            const double t = (double) i / fs;
+            const double v = 0.22 * std::sin(twoPi * 220.0 * t) + 0.16 * std::sin(twoPi * 990.0 * t) + 0.08 * std::sin(twoPi * 60.0 * t);
+            l[(size_t) i] = v;
+            r[(size_t) i] = v;
+        }
+        arsonist::Engine e(fs);
+        e.p[0] = 50, e.p[1] = 50, e.p[3] = 100;
+        for (int at = 0; at < n; at += 256)
+        {
+            double* io[2] { l.data() + at, r.data() + at };
+            e.process<double>(io, io, 2, std::min(256, n - at));
+        }
+        // Check <150 Hz L/R correlation over active window via 1-pole 150 Hz LP
+        const double g = std::tan(arsonist::pi * 150.0 / fs), p = g / (1.0 + g);
+        double sL = 0, sR = 0, eL = 0, eR = 0, eLR = 0;
+        for (int i = fs / 4; i < fs + fs / 2; ++i)
+        {
+            double v = (l[(size_t) i] - sL) * p, lpL = v + sL; sL = lpL + v;
+            v = (r[(size_t) i] - sR) * p; double lpR = v + sR; sR = lpR + v;
+            eL += lpL * lpL, eR += lpR * lpR, eLR += lpL * lpR;
+        }
+        const double corr = eLR / std::sqrt(eL * eR + 1e-30);
+        // Check 1 s silence gap decay (t+0.1..0.2 s vs t+0.85..0.95 s) and absence of 1.5-2.2 kHz alarm peak
+        auto rmsWin = [&](int a, int b) {
+            double s = 0;
+            for (int i = a; i < b; ++i)
+                s += l[(size_t) i] * l[(size_t) i];
+            return 10.0 * std::log10(s / (b - a) + 1e-30);
+        };
+        const double earlyGap = rmsWin(fs + fs / 2 + fs / 10, fs + fs / 2 + fs / 5);
+        const double lateGap = rmsWin(fs + fs / 2 + (int) (0.85 * fs), fs + fs / 2 + (int) (0.95 * fs));
+        const double highBeep = binDb(l, fs + fs / 2 + fs / 10, fs / 2, 1980.0);
+        const double lowTone = binDb(l, fs + fs / 2 + fs / 10, fs / 2, 440.0);
+        std::cout << "v4 feedback safety: <150Hz r_LR=" << corr << ", gap decay " << (lateGap - earlyGap) << " dB, 440Hz=" << lowTone << " vs 1980Hz=" << highBeep << " dB" << std::endl;
+        check(corr > 0.98, "feedback <150 Hz stereo correlation > 0.98 (" + juce::String(corr, 4) + ")");
+        check(lateGap - earlyGap < -12.0, "feedback 1 s silence gap tapers smoothly by > 12 dB (" + juce::String(lateGap - earlyGap, 1) + " dB)");
+        check(highBeep < lowTone - 12.0 && highBeep < -40.0, "feedback suppresses 1980 Hz vocal-formant alarm beep");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
