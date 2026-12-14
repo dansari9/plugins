@@ -1456,6 +1456,38 @@ static void testDenseBlocks()
         std::cout<<"Near-fold rejection "<<mode<<" / "<<pitch<<": "<<10*std::log10((stopEnergy+1e-30)/passEnergy)<<" dB\n";
         CHECK(stopEnergy<passEnergy*1e-6);
     }
+    // Octave-down sinc batched paths (period 2 at -12 st, period 4 at -24 st) match single-sample reads bit-identically.
+    for(float pitch:{-12.0f,-24.0f})for(int mode:{0,1})for(float rev:{0.0f,1.0f})
+    {
+        Audio reference;
+        for(int block:{512,1,17,0})
+        {
+            Proc p;set(p,plain);set(p,{{"size",300},{"pitch",pitch},{"pitchMode",(float)mode},{"density",24},{"scatter",30},{"backwards",rev}});
+            prepare(p);run(p,48000,block);
+            Run r;r.offset=48000;auto output=run(p,24000,block,r);
+            if(block==512)reference=std::move(output);else CHECK(output==reference);
+        }
+    }
+    // Octave-shifted sinc fidelity: +12 st keeps 18 kHz air (within 2 dB of 1 kHz) and -12 st rejects 16->8 kHz image.
+    {
+        Proc pLo,pHi;
+        for(auto* p:{&pLo,&pHi})set(*p,plain),set(*p,{{"pitch",12},{"pitchMode",1},{"size",200},{"density",12},{"scatter",20}}),prepare(*p);
+        Run rLo,rHi;
+        rLo.input=[](int i,int){return (float)(.15*std::sin(2*pi*500*i/48000));};
+        rHi.input=[](int i,int){return (float)(.15*std::sin(2*pi*9000*i/48000));};
+        run(pLo,48000,512,rLo);run(pHi,48000,512,rHi);rLo.offset=rHi.offset=48000;
+        const double eLo=std::pow(Level(run(pLo,48000,512,rLo)).rms,2),eHi=std::pow(Level(run(pHi,48000,512,rHi)).rms,2);
+        const double hfDb=10*std::log10((eHi+1e-30)/(eLo+1e-30));
+        std::cout<<"Octave-up +12 st 18 kHz retention: "<<hfDb<<" dB\n";
+        CHECK(hfDb>-2.5);
+        Proc pDown;set(pDown,plain),set(pDown,{{"pitch",-12},{"pitchMode",1},{"size",200},{"density",12},{"scatter",0},{"position",300}}),prepare(pDown);
+        Run r16;r16.input=[](int i,int){return (float)(.15*std::sin(2*pi*16000*i/48000));};
+        run(pDown,48000,512,r16);r16.offset=48000;const auto out=run(pDown,48000,512,r16);
+        const double sig=power(out.l,8000,0),img=power(out.l,16000,0);
+        const double imgDb=10*std::log10((img+1e-30)/(sig+1e-30));
+        std::cout<<"Octave-down -12 st 16->8 kHz image rejection: "<<imgDb<<" dB\n";
+        CHECK(sig>1e-5 && imgDb<-35.0);
+    }
 }
 static void pump() { juce::MessageManager::getInstance()->runDispatchLoopUntil(5); }
 template <typename Done> static void pumpUntil(Done done)
@@ -2038,14 +2070,14 @@ static void testGoldens(bool record=false)
     const auto renderer=pixels(probe);
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
-    const char* expectedSound="b4dfb0ae9a0a70879b02754beaa27ae04f3165c18a4bc56fed2b08a744b22862";
+    const char* expectedSound="0937d9686b7e79e50da7006d375a0db694cb042bd2b06ddf5133c68f443043e8"; // r2: octave-shifted grains read through the 8-tap Kaiser sinc
     const char* expectedShots[]{"975a73f30b203d0fc0cb76c7aac554a2222bd5ca799f6904fbe5ac32361adb1f","286244809d8438ee92c8352332a85816a95aaa9c628a1ac1383fe899ee99707c","c7ac81f401c7e008253fd64899f9e04d7e5bce40950bac918e69163559b2f40d"}; // 0.5.0: reverse toggle on cloud timeline, hidden detune/scale/non-octave harmony, snap list
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
         const auto audio=soundHash();std::cout<<"Golden sound: "<<audio<<"\n";
         if(!record)CHECK(audio==expectedSound);
-        const char* expectedLegacy[]{"8799a29f03c7f9fa","6bf8f7f4639d0d16","41b7763b608425ae","528ceecd5914b571","d9a5d5eb569435d1","262ed337505c26cd","a96139a39dd4d451","aeb0ae35a685570f","70584bea35be1240","6bf8f7f4639d0d16","5acd3e44ba867fdc","92f32f23a982acfe"}; // 0.5.0: in-tune pitch (no chaos pitch randomisation) & redesigned shape envelope
+        const char* expectedLegacy[]{"8799a29f03c7f9fa","2711ff379e697862","926dab81d205ff53","fbf49f5c97504287","cc0fb8a091f2cfa4","262ed337505c26cd","87734821790fd13e","aeb0ae35a685570f","70584bea35be1240","2711ff379e697862","5acd3e44ba867fdc","92f32f23a982acfe"}; // r2: sessions with octave grains (1, 2, 4, 6, 9) read through the 8-tap Kaiser sinc and grit (3) uses the 6-tap mip1 margin; the rest unchanged since 0.5.0
         const auto legacy=legacyHashes();CHECK(legacy.size()==std::size(expectedLegacy));
         for(size_t k=0;k<legacy.size();++k)
         {
