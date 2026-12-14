@@ -1,20 +1,38 @@
 #pragma once
 
-// The approved v3 grid, in 1440 x 784 logical px (0.5.1: the help line is gone and the columns' lower bands are 32 px
-// taller; 0.5.2: one selector row, the bands under it 24 px higher). Column bands are column-relative y; master
-// positions are absolute.
+// The family cell grid: 140 x 44 cells at 8 x 16 design px = 1120 x 704 (matching Rust; scaled 75-200 % fixed aspect).
+// Header on row 1 (no divider line underneath), stage on rows 3..30 (unified drum visualizer, or 1-click module detail /
+// master drawer), main 7-dial deck on rows 33..41 (Magnitude + six modules in chain order), bottom hairline on row 43.
 namespace snap::ui::layout
 {
-constexpr float margin = 24, colW = 217, colGap = 18;
-constexpr float bandVisual = 32, bandSelector = 148, bandKnobs = 180, bandDetail = 268, bandLow = 376, bandLow2 = 408; // lower bands: name row, bar row under it
-constexpr float slotX[] { 0, 76, 153 }, slot2X[] { 30, 123 }; // three dial slots; two spaced evenly
-constexpr float cellH = 20, cellGapX = 5, cellGapY = 4;      // segmented selectors
-constexpr float faderX = 48;                                 // the push limit meter's start
-constexpr float masterYc = 724, bigKnob = 72, knob = 44, amountKnob = 88;
-constexpr float columnTop = 64, columnH = 440, amountTop = 510, masterTop = 644;
-constexpr int width = 1440, height = 784;
-constexpr float colX(int slot) { return margin + (float) slot * (colW + colGap); }
-// A centred fader line's margin: its end words sit at the column's edges, the fader between them with equal margins
-// (8 px a character, the site's lattice, so both builds place it alike).
-constexpr float lineMargin(int leftChars, int rightChars) { return 8.0f * (float) (leftChars > rightChars ? leftChars : rightChars) + 8; }
+constexpr int cols = 140, rows = 44;
+constexpr int cellW = 8, cellH = 16;
+constexpr int width = cols * cellW;   // 1120
+constexpr int height = rows * cellH;  // 704
+
+// Row 1 bare header (exact centre = col 70).
+constexpr int headerRow = 1;
+constexpr int titleCol = 3;
+constexpr int prevCol = 55;
+constexpr int nameCol = 57, nameW = 26; // fits longest factory preset ("breath between syllables", 24 chars)
+constexpr int nextCol = 84;
+constexpr int moreCol = 88, moreW = 6;
+constexpr int brandRightCol = 136;
+
+// Stage (rows 3..30, cols 3..136).
+constexpr int stageCol = 3, stageCols = 134;
+constexpr int stageTopRow = 3, stageRows = 28;
+constexpr int detailTabRow = 3, detailOptionRow = 6, detailVizRow = 8;
+
+// Bottom 7-dial main deck (rows 33..41): Magnitude at xc 14 | divider col 25 | 6 modules at xc 36..126 (pitch 18).
+constexpr int deckLabelRow = 33;
+constexpr int deckCy = 4 * deckLabelRow + 18; // 150 dots (bigKnob scale 0.68)
+constexpr int deckValRow = 40;
+constexpr int deckSubRow = 41;
+constexpr int bottomRuleRow = 43;
+
+constexpr int magXc = 14;
+constexpr int dividerCol = 25;
+constexpr int slotXc[6] { 36, 54, 72, 90, 108, 126 };
+constexpr int knobSpan = 16;
 } // namespace snap::ui::layout

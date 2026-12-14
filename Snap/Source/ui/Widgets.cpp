@@ -113,12 +113,22 @@ Control::~Control()
 void Control::resized()
 {
     const auto b = getLocalBounds();
-    field.setBounds(kind == Kind::dial ? b.withTrimmedTop(knob > 60 ? 82 : 56) : kind == Kind::amount ? b.withSizeKeepingCentre(80, 20)
-                                                                                     : b.withSizeKeepingCentre(jmin(b.getWidth(), 90), 18));
+    if (transparentPaint)
+        field.setBounds(b.withTop(jmax(0, b.getHeight() - 18)).reduced(4, 0));
+    else
+        field.setBounds(kind == Kind::dial ? b.withTrimmedTop(knob > 60 ? 82 : 56) : kind == Kind::amount ? b.withSizeKeepingCentre(80, 20)
+                                                                                         : b.withSizeKeepingCentre(jmin(b.getWidth(), 90), 18));
 }
+
+void Control::mouseEnter(const MouseEvent&) { if (onActivity) onActivity(); }
+void Control::mouseExit(const MouseEvent&) { if (onActivity) onActivity(); }
+void Control::focusGained(FocusChangeType) { if (onActivity) onActivity(); }
+void Control::focusLost(FocusChangeType) { if (onActivity) onActivity(); }
 
 void Control::paint(Graphics& g)
 {
+    if (transparentPaint)
+        return;
     using namespace colours;
     const float w = (float) getWidth();
     const bool focused = hasKeyboardFocus(false);
@@ -155,11 +165,13 @@ void Control::edit()
     if (isTimerRunning())
         timerCallback();
     field.setText(format(spec(params[(size_t) active]->paramID.toRawUTF8()), param(active).convertFrom0to1(norm(active))), false);
-    const auto ink = riso::inkAt(*this);
-    field.setColour(TextEditor::backgroundColourId, colours::rule), field.setColour(TextEditor::highlightColourId, ink.withAlpha(0.4f));
+    const auto ink = transparentPaint && !arcInk.isTransparent() ? arcInk : riso::inkAt(*this);
+    field.setColour(TextEditor::backgroundColourId, transparentPaint ? colours::tag : colours::rule);
+    field.setColour(TextEditor::highlightColourId, ink.withAlpha(0.4f));
     field.setColour(CaretComponent::caretColourId, ink);
     field.setVisible(true), field.grabKeyboardFocus(), field.selectAll();
     repaint();
+    if (onActivity) onActivity();
 }
 
 bool Control::apply(const String& text)
@@ -196,6 +208,7 @@ void Control::set(int i, float hostValue)
     auto& q = param(i);
     q.beginChangeGesture(), q.setValueNotifyingHost(q.convertTo0to1(hostValue)), q.endChangeGesture();
     repaint();
+    if (onActivity) onActivity();
 }
 
 void Control::begin()
@@ -211,6 +224,7 @@ void Control::move(double delta)
     auto& q = param(active);
     q.setValueNotifyingHost(q.convertTo0to1(q.convertFrom0to1((float) value)));
     repaint();
+    if (onActivity) onActivity();
 }
 
 int Control::pick(Point<float> at) const
@@ -219,6 +233,12 @@ int Control::pick(Point<float> at) const
         return std::abs(at.x - 2 - norm(0) * ((float) getWidth() - 4)) <= std::abs(at.x - 2 - norm(1) * ((float) getWidth() - 4)) ? 0 : 1;
     if (kind == Kind::amount && params.size() == 2)
     {
+        if (transparentPaint)
+        {
+            // Dual-ring bigKnob (scale 0.68): outer ring = param 0 (sub), inner ring = param 1 (hiss).
+            const Point<float> centre { (float) getWidth() * 0.5f, (float) (getHeight() - 16) * 0.5f };
+            return at.getDistanceFrom(centre) < 28.0f ? 1 : 0;
+        }
         const float r = (float) getWidth() / 2 - 2.5f;
         return at.getDistanceFrom({ (float) getWidth() / 2, r + 2.5f }) < r * 0.81f ? 0 : 1;
     }

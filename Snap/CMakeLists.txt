@@ -69,7 +69,8 @@ target_sources(Snap PRIVATE
     Source/dsp/modules/SubHiss.cpp
 )
 juce_add_binary_data(SnapFonts SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/GeistMono-Regular.ttf
-    ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/GeistMono-SemiBold.ttf)
+    ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/GeistMono-SemiBold.ttf
+    ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/Inter-Medium.ttf)
 # The riso skin's ink field and visualizer textures; regenerate with Tools/generate_riso.py.
 file(GLOB snap_riso CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Resources/riso/*.png)
 juce_add_binary_data(SnapRiso HEADER_NAME RisoData.h NAMESPACE RisoData SOURCES ${snap_riso})

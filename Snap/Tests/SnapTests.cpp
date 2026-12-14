@@ -671,7 +671,8 @@ static void testBraille()
 static void testRiso()
 {
     using namespace snap::ui;
-    CHECK(riso::field().getWidth() == 1440 && riso::field().getHeight() == 840 && riso::backdrop().getWidth() == 1440 && riso::backdrop().getHeight() == 784);
+    CHECK(riso::field().getWidth() == 1440 && riso::field().getHeight() == 840
+          && riso::backdrop().getWidth() == layout::width && riso::backdrop().getHeight() == layout::height);
     CHECK(riso::ink(colours::accent, { 700, 300 }) == riso::ink(colours::accent, { 700, 300 }));
     const auto nearest = [](juce::Colour c) { // the ink this pixel was printed from (the field dims inks by up to 12 %)
         int best = 0;
@@ -698,25 +699,6 @@ static void testRiso()
     CHECK(riso::ink(colours::accent.withAlpha(0.5f), { 10, 10 }).getAlpha() == colours::accent.withAlpha(0.5f).getAlpha());
     CHECK(riso::ink(colours::primary, { 10, 10 }) == riso::paper);
     CHECK(riso::ink(colours::muted, { 10, 10 }) == colours::muted && riso::ink(colours::dim, { 10, 10 }) == colours::dim);
-    const int gy = (int) snap::ui::layout::amountTop + 50; // the amount dials' centre line
-    const auto glow = [gy](int x0) { // any ink in the 120 px glow box behind a column's amount dial
-        for (int y = gy - 60; y < gy + 60; ++y)
-            for (int x = x0 - 60; x < x0 + 60; ++x)
-                if (const auto c = riso::backdrop().getPixelAt(x, y); c.getBlue() != c.getRed())
-                    return true;
-        return false;
-    };
-    CHECK(glow(132) && glow(1072) && !glow(1307));
-    // The glow ends at the dial ring's outer edge: no ink in the box outside that circle.
-    for (const int cx : { 132, 367, 602, 837, 1072 })
-    {
-        bool outside = false;
-        for (int y = gy - 60; y < gy + 60; ++y)
-            for (int x = cx - 60; x < cx + 60; ++x)
-                if (const auto c = riso::backdrop().getPixelAt(x, y); c.getBlue() != c.getRed() && std::hypot(x - cx + 0.5, y - gy + 0.5) > riso::dialGlowEdge + 1)
-                    outside = true;
-        CHECK(!outside);
-    }
 }
 
 
@@ -941,6 +923,7 @@ static void testAudibility()
 
 static void testEditor()
 {
+    using namespace snap::ui::layout;
     Proc p;
     prepare(p, 48000, 128, 2);
     std::atomic<bool> stop { false };
@@ -959,7 +942,7 @@ static void testEditor()
     for (int n = 0; n < 8; ++n)
     {
         std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
-        CHECK(e != nullptr && e->getWidth() == 1440 && e->getHeight() == 784);
+        CHECK(e != nullptr && e->getWidth() == width && e->getHeight() == height);
         set(p, "attack", (float) (n * 8 - 100)), set(p, "press_amt", (float) n * 10);
         for (int t = 0; t < 10; ++t)
             tick(*e), juce::Thread::sleep(3);
@@ -971,63 +954,103 @@ static void testEditor()
 
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     auto& ed = *e;
-    for (const auto& [w, h] : { std::pair { 1080, 606 }, std::pair { 2880, 1616 } })
+    for (const auto& [w, h] : { std::pair { width * 3 / 4, height * 3 / 4 }, std::pair { width * 2, height * 2 } })
     {
         ed.setSize(w, h);
         CHECK(ed.getWidth() == w && ed.getHeight() == h);
         CHECK(ed.createComponentSnapshot(ed.getLocalBounds()).isValid());
     }
-    ed.setBoundsConstrained({ 0, 0, 500, 500 }); // the constrainer keeps the limits and the aspect
-    CHECK(ed.getWidth() >= 1080 && std::abs(ed.getWidth() * 784 - ed.getHeight() * 1440) <= 1440);
-    ed.setSize(1440, 784);
+    ed.setBoundsConstrained({ 0, 0, 500, 500 }); // constrainer keeps limits and fixed aspect
+    CHECK(ed.getWidth() >= width * 3 / 4 && std::abs(ed.getWidth() * height - ed.getHeight() * width) <= width);
+    ed.setSize(width, height);
 
-    // Every parameter but the session toggles has a widget; dials parse typed text with units.
-    int controls = 0;
-    std::function<void(juce::Component&)> count = [&](juce::Component& c) {
-        controls += dynamic_cast<snap::ui::Control*>(&c) != nullptr;
+    // Zero sliders/faders anywhere; all 87 host parameters reachable via editor widgets.
+    int totalControls = 0, sliders = 0;
+    std::set<juce::String> reachableParams;
+    std::function<void(juce::Component&)> scan = [&](juce::Component& c) {
+        if (auto* ctrl = dynamic_cast<snap::ui::Control*>(&c))
+        {
+            ++totalControls;
+            if (ctrl->kind == snap::ui::Control::Kind::fader || ctrl->kind == snap::ui::Control::Kind::range)
+                ++sliders;
+            reachableParams.insert(ctrl->getComponentID());
+            if (ctrl->getComponentID() == "sub_amt")
+                reachableParams.insert("hiss_amt");
+        }
+        else if (auto* k = dynamic_cast<snap::ui::Key*>(&c))
+        {
+            const auto cid = k->getComponentID();
+            if (cid.endsWith(":+1") || cid.endsWith(":-1"))
+                reachableParams.insert(cid.upToLastOccurrenceOf(":", false, false));
+            else if (cid.isNotEmpty())
+                reachableParams.insert(cid);
+        }
         for (auto* child : c.getChildren())
-            count(*child);
+            scan(*child);
     };
-    count(ed);
-    CHECK(controls >= 50);
+    scan(ed);
+    CHECK(totalControls >= 50 && sliders == 0);
+    int missingParams = 0;
+    for (auto& s : snap::parameterTable())
+        if (!reachableParams.count(s.id))
+            ++missingParams, std::printf("  UNREACHABLE param: %s\n", s.id);
+    std::printf("  parameter reachability: %d/%d reachable, %d sliders\n", (int) snap::parameterTable().size() - missingParams,
+                (int) snap::parameterTable().size(), sliders);
+    CHECK(missingParams == 0);
 
-    // A pointer reaches every visible key and control: the component under the middle of each (and of each quarter,
-    // for the wide ones) is that widget or one of its children, at 100 % and at the 75 % and 150 % scales.
+    // Hit-test EVERY visible widget at 75 %, 100 % and 150 % across first screen AND every 1-click view.
     ed.setVisible(true);
-    for (const int width : { 1440, 1080, 2160 })
-    {
-        ed.setSize(width, width * 784 / 1440);
-        tick(ed);
-        int widgets = 0, missed = 0;
-        std::function<void(juce::Component&)> probe = [&](juce::Component& c) {
-            if (!c.isVisible())
-                return;
-            if (dynamic_cast<snap::ui::Key*>(&c) != nullptr || dynamic_cast<snap::ui::Control*>(&c) != nullptr)
-            {
-                ++widgets;
-                const auto b = c.getLocalBounds().toFloat();
-                for (const float fx : { 0.5f, 0.25f, 0.75f })
+    const auto hitTestView = [&](const char* label, int minW, int maxW) {
+        for (const int sw : { width, width * 3 / 4, width * 3 / 2 })
+        {
+            ed.setSize(sw, sw * height / width);
+            tick(ed);
+            int widgets = 0, missed = 0;
+            std::function<void(juce::Component&)> probe = [&](juce::Component& c) {
+                if (!c.isVisible())
+                    return;
+                if (dynamic_cast<snap::ui::Key*>(&c) != nullptr || dynamic_cast<snap::ui::Control*>(&c) != nullptr)
                 {
-                    const auto at = ed.getLocalPoint(&c, juce::Point<float>(b.getX() + b.getWidth() * fx, b.getCentreY())).roundToInt();
-                    auto* under = ed.getComponentAt(at);
-                    if (under != &c && !c.isParentOf(under))
+                    ++widgets;
+                    const auto b = c.getLocalBounds().toFloat();
+                    for (const float fx : { 0.5f, 0.25f, 0.75f })
                     {
-                        ++missed;
-                        std::printf("  hit miss at %d px: %s (%s) at %d,%d -> %s\n", width, c.getTitle().toRawUTF8(), c.getComponentID().toRawUTF8(), at.x, at.y,
-                                    under != nullptr ? (under->getTitle() + " / " + under->getComponentID()).toRawUTF8() : "nothing");
-                        break;
+                        const auto at = ed.getLocalPoint(&c, juce::Point<float>(b.getX() + b.getWidth() * fx, b.getCentreY())).roundToInt();
+                        auto* under = ed.getComponentAt(at);
+                        if (under != &c && !c.isParentOf(under))
+                        {
+                            ++missed;
+                            std::printf("  hit miss [%s] at %d px: %s (%s) at %d,%d -> %s\n", label, sw, c.getTitle().toRawUTF8(),
+                                        c.getComponentID().toRawUTF8(), at.x, at.y,
+                                        under != nullptr ? (under->getTitle() + " / " + under->getComponentID()).toRawUTF8() : "nothing");
+                            break;
+                        }
                     }
                 }
-            }
-            for (auto* child : c.getChildren())
+                for (auto* child : c.getChildren())
+                    probe(*child);
+            };
+            for (auto* child : ed.getChildren())
                 probe(*child);
-        };
-        for (auto* child : ed.getChildren())
-            probe(*child);
-        std::printf("  hit test at %d px: %d widgets, %d missed\n", width, widgets, missed);
-        CHECK(widgets >= 90 && missed == 0);
-    }
-    ed.setVisible(false), ed.setSize(1440, 784);
+            if (sw == width)
+                std::printf("  hit test [%s]: %d visible widgets, %d missed\n", label, widgets, missed);
+            CHECK(widgets >= minW && widgets <= maxW && missed == 0);
+        }
+    };
+    hitTestView("first-screen", 20, 26); // sparse first screen!
+    click(ed, "detail:0"); hitTestView("sub/hiss-sub", 35, 60);
+    click(ed, "hiss tab"); hitTestView("sub/hiss-hiss", 35, 60);
+    click(ed, "sub tab");
+    click(ed, "detail:1"); hitTestView("shift", 35, 60);
+    click(ed, "detail:2"); hitTestView("space", 35, 60);
+    click(ed, "detail:3"); hitTestView("press", 35, 60);
+    click(ed, "detail:4"); hitTestView("drive", 35, 60);
+    click(ed, "detail:5"); hitTestView("push", 35, 60);
+    click(ed, "more");     hitTestView("master", 50, 80);
+    click(ed, "close detail");
+    ed.setVisible(false), ed.setSize(width, height);
+
+    // Typed value parsing & bundled Geist Mono glyph coverage
     using snap::ui::parse;
     CHECK(parse(snap::spec("out_gain"), juce::String::fromUTF8("\xe2\x88\x92" "5.3 dB")) == -5.3f);
     CHECK(parse(snap::spec("space_predelay"), "0.012 s") == 12.0f);
@@ -1035,13 +1058,16 @@ static void testEditor()
     CHECK(parse(snap::spec("drive_flavor"), "-20%") == -0.2f && parse(snap::spec("drive_flavor"), "0.5") == 0.5f);
     CHECK(parse(snap::spec("press_mode"), "glue") == 1.0f && !parse(snap::spec("air"), "loud"));
     CHECK(snap::ui::format(snap::spec("out_gain"), -1.5f) == juce::String::fromUTF8("\xe2\x88\x92" "1.5 dB"));
-    for (bool bold : { false, true }) // the bundled faces draw every UI glyph themselves: no system fallback
+    for (bool bold : { false, true })
     {
         const auto font = snap::ui::mono(12, bold);
         CHECK(!font.getFallbackEnabled());
-        for (auto c : juce::String::fromUTF8("-\xc2\xb7\xe2\x88\x92")) // hyphen, middle dot, minus
+        for (auto c : juce::String::fromUTF8("-\xc2\xb7\xe2\x88\x92"))
             CHECK(font.getTypefacePtr()->getNominalGlyphForCodepoint(c).has_value());
     }
+
+    // Inline dial text entry (open master -> air -> type 42% -> undo)
+    click(ed, "more");
     if (auto* air = find<snap::ui::Control>(ed, "air"))
     {
         air->edit();
@@ -1058,108 +1084,15 @@ static void testEditor()
     else
         CHECK(false);
 
-    // Keys: a toggle, a choice word, a lock, the match key, snapshots, undo.
+    // Master toggles, locks, snapshots, undo, steppers
     click(ed, "clip");
     CHECK(p.apvts.getRawParameterValue("clip_on")->load() > 0.5f);
-    click(ed, "next press mode");
-    CHECK(p.apvts.getRawParameterValue("press_mode")->load() == 1);
-    click(ed, "previous press mode");
-    CHECK(p.apvts.getRawParameterValue("press_mode")->load() == 0);
+    click(ed, "next tone shape"), click(ed, "next tone shape");
+    CHECK(p.apvts.getRawParameterValue("tone_shape")->load() == 2);
     click(ed, "press lock");
     CHECK(p.locked((int) snap::Module::press));
     click(ed, "press lock");
     CHECK(!p.locked((int) snap::Module::press));
-    click(ed, "next tone shape"), click(ed, "next tone shape");
-    CHECK(p.apvts.getRawParameterValue("tone_shape")->load() == 2);
-
-    // v3 layout, 0.5.1 top bar (as silt's): < preset > A B randomize save undo redo on one row, magnitude by the menu,
-    // master in / out are the big dials, segmented choices step with the arrow keys (clamped) and the `< >` selectors wrap.
-    {
-        using snap::ui::Key;
-        auto *save = find<Key>(ed, "save preset"), *undo = find<Key>(ed, "undo"), *redo = find<Key>(ed, "redo"), *menu = find<Key>(ed, "menu");
-        auto *next = find<Key>(ed, "next preset"), *a = find<Key>(ed, "snapshot A"), *d = find<Key>(ed, "snapshot B"), *random = find<Key>(ed, "random preset");
-        auto* magnitude = find<snap::ui::Control>(ed, "magnitude");
-        CHECK(save != nullptr && undo != nullptr && redo != nullptr && menu != nullptr && magnitude != nullptr && next != nullptr && a != nullptr && d != nullptr
-              && random != nullptr);
-        if (save != nullptr && undo != nullptr && redo != nullptr && menu != nullptr && magnitude != nullptr && next != nullptr && a != nullptr && d != nullptr
-            && random != nullptr)
-        {
-            CHECK(undo->getY() == save->getY() && redo->getY() == save->getY() && a->getY() == save->getY() && random->getY() == save->getY());
-            CHECK(a->getX() > next->getRight() && d->getX() > a->getRight() && random->getX() > d->getRight() && save->getX() > random->getRight()
-                  && undo->getX() >= save->getRight() && redo->getX() >= undo->getRight());
-            CHECK(magnitude->getX() > redo->getRight() + 300 && menu->getX() - magnitude->getRight() < 64);
-        }
-        CHECK(find<Key>(ed, "snapshot C") == nullptr && find<Key>(ed, "snapshot D") == nullptr); // 0.5.3: A and B only
-        if (a != nullptr && d != nullptr && random != nullptr && next != nullptr)
-            CHECK(a->getX() - next->getRight() == 14 && d->getX() - a->getX() == 16 && random->getX() - d->getX() == 30); // the spacing is the old one
-        CHECK(find<Key>(ed, "bypass") == nullptr && find<Key>(ed, "store snapshot") == nullptr); // the help line's bar is gone
-        for (const char* id : { "in_gain", "out_gain" })
-        {
-            auto* big = find<snap::ui::Control>(ed, id);
-            CHECK(big != nullptr && big->knob == 72 && big->getHeight() == 100);
-        }
-        // 0.5.2 (David's notes 3, 4, 6, 8): press and drive modes, push's stages and the tone shape are `< name >` selectors as
-        // space's type: the arrows step through every value in order and wrap at both ends (click and arrow keys); the old
-        // choice cells and pan pad are gone, and space has a width dial.
-        for (const auto& [id, what, n] : { std::tuple { "press_mode", "press mode", 6 }, std::tuple { "drive_mode", "drive mode", 6 },
-                                            std::tuple { "push_mult", "push stages", 3 }, std::tuple { "tone_shape", "tone shape", 4 } })
-        {
-            auto *before = find<Key>(ed, juce::String("previous ") + what), *after = find<Key>(ed, juce::String("next ") + what);
-            CHECK(before != nullptr && after != nullptr);
-            if (before == nullptr || after == nullptr)
-                continue;
-            CHECK(before->getY() == after->getY() && after->getX() > before->getRight());
-            const auto value = [&, id = id] { return juce::roundToInt(p.apvts.getRawParameterValue(id)->load()); };
-            const int was = value();
-            set(p, id, 0);
-            for (int i = 1; i <= n; ++i)
-                click(ed, juce::String("next ") + what), CHECK(value() == i % n);
-            click(ed, juce::String("previous ") + what);
-            CHECK(value() == n - 1);
-            after->keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
-            CHECK(value() == 0);
-            before->keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
-            CHECK(value() == n - 1);
-            set(p, id, (float) was);
-        }
-        for (const char* gone : { "press_mode glue", "drive_mode tape", "push_mult 2x", "tone shape mid", "space pan and width" })
-            CHECK(find<Key>(ed, gone) == nullptr && find<juce::Component>(ed, gone) == nullptr);
-        auto *width = find<snap::ui::Control>(ed, "space_width"), *duck = find<snap::ui::Control>(ed, "space_duck"), *stretch = find<snap::ui::Control>(ed, "space_stretch");
-        CHECK(width != nullptr && duck != nullptr && stretch != nullptr && find<snap::ui::Control>(ed, "space_pan") == nullptr);
-        if (width != nullptr && duck != nullptr && stretch != nullptr)
-            CHECK(width->getY() == duck->getY() && width->getX() == stretch->getX() && width->getBounds().getHeight() == stretch->getHeight());
-        // notes3b (addendum 12a): one selector row; every column's first dial row sits 12 px under it (the grid's gap
-        // between bands), all six on the same rows, and hiss's type shares the selector row with the sub / hiss tabs.
-        {
-            using snap::ui::layout::bandSelector, snap::ui::layout::bandKnobs, snap::ui::layout::bandDetail, snap::ui::layout::cellH;
-            CHECK(bandKnobs == bandSelector + cellH + 12 && bandDetail == bandKnobs + 88 && snap::ui::layout::height == 784);
-            for (const char* id : { "sub_pitch", "shift_stereo", "space_decay", "press_mix", "drive_flavor", "push_tone" })
-            {
-                auto* k = find<snap::ui::Control>(ed, id);
-                CHECK(k != nullptr && k->getY() == (int) bandKnobs);
-            }
-            for (const char* id : { "sub_stereo", "space_duck" })
-            {
-                auto* k = find<snap::ui::Control>(ed, id);
-                CHECK(k != nullptr && k->getY() == (int) bandDetail);
-            }
-            for (const char* what : { "press mode", "drive mode", "space type", "push stages" })
-            {
-                auto* k = find<Key>(ed, juce::String("next ") + what);
-                CHECK(k != nullptr && k->getY() == (int) bandSelector && (float) k->getBottom() + 12 == bandKnobs);
-            }
-            auto *hissTab = find<Key>(ed, "hiss tab"), *hissPrev = find<Key>(ed, "previous hiss type"), *hissNext = find<Key>(ed, "next hiss type");
-            CHECK(hissTab != nullptr && hissPrev != nullptr && hissNext != nullptr);
-            if (hissTab != nullptr && hissPrev != nullptr && hissNext != nullptr)
-                CHECK(hissPrev->getY() == hissTab->getY() && hissNext->getY() == hissTab->getY() && hissPrev->getX() > hissTab->getRight()
-                      && hissNext->getRight() == (int) snap::ui::layout::colW);
-        }
-        set(p, "space_type", 0);
-        click(ed, "previous space type");
-        CHECK(p.apvts.getRawParameterValue("space_type")->load() == 19);
-        click(ed, "next space type");
-        CHECK(p.apvts.getRawParameterValue("space_type")->load() == 0);
-    }
     click(ed, "snapshot B"); // empty: stores
     CHECK(p.hasSnapshot(1));
     set(p, "air", 70);
@@ -1167,16 +1100,48 @@ static void testEditor()
     CHECK(p.apvts.getRawParameterValue("air")->load() == 0);
     click(ed, "undo");
     CHECK(p.apvts.getRawParameterValue("air")->load() == 70);
+
+    // Every `< name >` stepper wraps at both ends (click & arrow keys)
+    for (const auto& [viewId, id, what, n] : { std::tuple { "detail:3", "press_mode", "press mode", 6 },
+                                               std::tuple { "detail:4", "drive_mode", "drive mode", 6 },
+                                               std::tuple { "detail:5", "push_mult", "push stages", 3 },
+                                               std::tuple { "detail:2", "space_type", "space type", 20 },
+                                               std::tuple { "more", "tone_shape", "tone shape", 4 },
+                                               std::tuple { "more", "lc_shape", "low cut shape", 2 },
+                                               std::tuple { "more", "hc_shape", "high cut shape", 2 } })
+    {
+        click(ed, viewId);
+        auto *before = find<snap::ui::Key>(ed, juce::String("previous ") + what), *after = find<snap::ui::Key>(ed, juce::String("next ") + what);
+        CHECK(before != nullptr && after != nullptr);
+        if (before == nullptr || after == nullptr)
+            continue;
+        CHECK(before->getY() == after->getY() && after->getX() > before->getRight());
+        const auto value = [&, id = id] { return juce::roundToInt(p.apvts.getRawParameterValue(id)->load()); };
+        const int was = value();
+        set(p, id, 0);
+        for (int i = 1; i <= n; ++i)
+            click(ed, juce::String("next ") + what), CHECK(value() == i % n);
+        click(ed, juce::String("previous ") + what);
+        CHECK(value() == n - 1);
+        after->keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+        CHECK(value() == 0);
+        before->keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
+        CHECK(value() == n - 1);
+        set(p, id, (float) was);
+        click(ed, "close detail");
+    }
+
+    // Module on/off on first screen
     click(ed, "sub/hiss on");
     CHECK(p.apvts.getRawParameterValue("subhiss_on")->load() < 0.5f);
     tick(ed);
-    CHECK(ed.createComponentSnapshot(ed.getLocalBounds()).isValid()); // dimmed column
+    CHECK(ed.createComponentSnapshot(ed.getLocalBounds()).isValid());
 
-    // The browser covers only the module columns; Esc closes it and leaves the sound alone.
+    // Preset browser opens over the stage and cancels back cleanly
     auto* browser = find<snap::ui::PresetBrowser>(ed, "preset browser");
     CHECK(browser != nullptr && !browser->isVisible());
     openBrowser(ed);
-    CHECK(browser != nullptr && browser->isVisible() && browser->getBounds() == juce::Rectangle<int>(24, 58, 1392, (int) snap::ui::layout::columnH + 2));
+    CHECK(browser != nullptr && browser->isVisible());
     if (browser != nullptr)
         browser->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
     CHECK(browser != nullptr && !browser->isVisible());
@@ -1184,8 +1149,6 @@ static void testEditor()
     click(ed, "next preset");
     CHECK(p.apvts.state.getProperty("preset").toString().isNotEmpty());
 
-    // Review fixes. Cancel undoes the auditions and live edits since the browser opened, adds no undo step and
-    // restores the name; keyboard browsing auditions; ok keeps it, and undo / redo keep the name with the sound.
     if (browser != nullptr)
     {
         const auto key = p.apvts.state.getProperty("preset").toString();
@@ -1196,7 +1159,7 @@ static void testEditor()
         browser->keyPressed(juce::KeyPress(juce::KeyPress::downKey));
         browser->keyPressed(juce::KeyPress(juce::KeyPress::downKey));
         CHECK(p.apvts.state.getProperty("preset").toString() != key);
-        set(p, "air", 55); // a live edit in the amount row / master while the browser is open
+        set(p, "air", 55);
         p.beginUndoStep();
         browser->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
         CHECK(!browser->isVisible() && p.apvts.state.getProperty("preset").toString() == key);
@@ -1211,11 +1174,11 @@ static void testEditor()
         CHECK(!browser->isVisible() && chosen != key && p.apvts.state.getProperty("preset").toString() == chosen);
         CHECK(p.undo() && p.apvts.state.getProperty("preset").toString() == key);
         CHECK(p.redo() && p.apvts.state.getProperty("preset").toString() == chosen);
-        openBrowser(ed), click(ed, "presets"); // the name key closes it like ok
+        openBrowser(ed), click(ed, "presets");
         CHECK(!browser->isVisible());
     }
 
-    // The preset stepper keeps its place: < and > stay put whatever the name, and the box fits the longest factory name.
+    // Fixed-width preset stepper: < and > never move across all 50 presets
     {
         auto *prev = find<snap::ui::Key>(ed, "previous preset"), *next = find<snap::ui::Key>(ed, "next preset"), *name = find<snap::ui::Key>(ed, "presets");
         CHECK(prev != nullptr && next != nullptr && name != nullptr);
@@ -1231,11 +1194,11 @@ static void testEditor()
                 if (const auto* now = names.find(p.apvts.state.getProperty("preset").toString()))
                     longest = std::max(longest, now->name.length());
             }
-            CHECK(longest >= 20 && (float) name->getWidth() >= snap::ui::textWidth(juce::String::repeatedString("x", longest)));
+            CHECK(longest >= 20 && name->getWidth() >= longest * cellW);
         }
     }
 
-    // Automation from the audio thread with the editor open: no allocation (the editor polls, it never listens).
+    // Automation from audio thread with editor open: zero allocations
     {
         onAudioThread = true;
         for (int n = 0; n < 50; ++n)
@@ -1246,13 +1209,13 @@ static void testEditor()
         tick(ed);
     }
 
-    // A latency toggle changed off the message thread is reported from the message thread.
+    // Latency toggle off message thread
     {
         const int normal = p.getLatencySamples();
         std::thread([&] { p.apvts.getParameter("low_latency")->setValueNotifyingHost(1); }).join();
         CHECK(p.getLatencySamples() == normal);
 #if JUCE_LINUX
-        while (juce::detail::dispatchNextMessageOnSystemQueue(true)) // the pending async update runs here
+        while (juce::detail::dispatchNextMessageOnSystemQueue(true))
             ;
         CHECK(p.getLatencySamples() == 64);
 #endif
@@ -1260,17 +1223,17 @@ static void testEditor()
         CHECK(p.getLatencySamples() == normal);
     }
 
-    // Reorder by order change: the columns follow on the next tick.
+    // Chain reorder moves the bottom deck dial to its new slot
     p.setOrder({ snap::Module::drive, snap::Module::press, snap::Module::space, snap::Module::shift });
     tick(ed);
-    auto* drive = find<juce::Component>(ed, "drive");
-    CHECK(drive != nullptr && drive->getX() == 24 + 235);
+    auto* driveAmt = find<snap::ui::Control>(ed, "drive_amt");
+    CHECK(driveAmt != nullptr && driveAmt->getX() == (slotXc[1] - 7) * cellW);
 
-    // A new instance knows it is on the default preset.
+    // Default preset on fresh instance
     std::unique_ptr<juce::AudioProcessor> fresh(createPluginFilter());
     CHECK(static_cast<Proc&>(*fresh).apvts.state.getProperty("preset").toString() == juce::String("factory/") + snap::defaultPresetName);
 
-    // Two stores on one library: interleaved edits both survive.
+    // Preset library store persistence & XML parsing
     juce::TemporaryFile dir;
     {
         snap::PresetStore a(dir.getFile()), b(dir.getFile());
@@ -1281,12 +1244,11 @@ static void testEditor()
     }
     dir.getFile().deleteRecursively();
 
-    // Any valid XML spelling loads the same; a preset without a version is a preset, not a 0.1.x session.
     Proc q;
     q.setLocked((int) snap::Module::press, true), set(q, "press_amt", 33), set(q, "bypass", 1);
     CHECK(snap::loadPresetXml(q, "<SNAP name = 'x' order='press,shift,space,drive'><PARAM id = 'air' value = '25'/><PARAM id='press_amt' value='90'/></SNAP>"));
     CHECK(q.apvts.getRawParameterValue("air")->load() == 25 && q.order()[0] == snap::Module::shift);
-    CHECK(q.apvts.getRawParameterValue("press_amt")->load() == 33 && q.apvts.getRawParameterValue("bypass")->load() > 0.5f); // lock + session toggle kept
+    CHECK(q.apvts.getRawParameterValue("press_amt")->load() == 33 && q.apvts.getRawParameterValue("bypass")->load() > 0.5f);
     CHECK(!snap::loadPresetXml(q, "<NOPE/>"));
 }
 
@@ -1299,11 +1261,7 @@ static void testVisualizerControls()
     auto& ed = *e;
     tick(ed);
     const auto viz = [&](const char* column) -> juce::Component* {
-        if (auto* c = find<juce::Component>(ed, column))
-            for (auto* child : c->getChildren())
-                if (dynamic_cast<snap::ui::Visualizer*>(child) != nullptr)
-                    return child;
-        return nullptr;
+        return find<snap::ui::Visualizer>(ed, juce::String("viz:") + column);
     };
     const auto picture = [&](juce::Component& v) {
         tick(ed), tick(ed);
@@ -1431,34 +1389,27 @@ static void testPresetMenu()
         menu->mouseDown({ juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, menu, menu, now, at, now, 1, false });
     };
     click(*e, "presets"), mouse({ 60, 60 }), CHECK(menu->isVisible());
-    mouse({ 1400, 760 }), CHECK(!menu->isVisible());
+    mouse({ 1100, 680 }), CHECK(!menu->isVisible());
     click(*e, "presets"), pick(*e, "hit hard"), click(*e, "presets");
     CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
     CHECK(!menu->isVisible() && key() == "factory/first coat of polish");
 }
 
-static int screenshot(const juce::File& file, bool browser, bool menu = false)
+static int screenshot(const juce::File& file, bool browser, bool menu = false, const juce::String& viewTrigger = {})
 {
     Proc p;
-    for (auto [id, v] : std::initializer_list<std::pair<const char*, float>> {
-             { "sub_amt", 70 }, { "hiss_amt", 40 }, { "sub_pitch", 26 }, { "sub_decay", 320 }, { "sub_duck", 25 }, { "sub_color", 40 },
-             { "sub_acid", 1 }, { "shift_amt", 65 }, { "shift_balance", -0.16f }, { "shift_stretch", 30 }, { "space_amt", 35 },
-             { "space_type", 2 }, { "space_decay", 40 }, { "space_predelay", 12 }, { "space_duck", 30 }, { "press_amt", 60 },
-             { "press_mode", 1 }, { "press_mix", 80 }, { "press_downup", -0.3f }, { "press_bands", 0.6f }, { "drive_amt", 45 },
-             { "drive_mode", 2 }, { "drive_flavor", -0.2f }, { "drive_target", 0.3f }, { "drive_focus_lo", 250 }, { "push_amt", 30 },
-             { "push_on", 0 }, { "push_mult", 1 }, { "push_tone", 0.15f }, { "push_focus_lo", 2500 }, { "cut_lo", 80 },
-             { "cut_hi", 12000 }, { "hc_shape", 1 }, { "tone", 24 }, { "tone_shape", 1 }, { "air", 18 }, { "attack", 30 },
-             { "sustain", -16 }, { "clip_on", 1 }, { "out_gain", -1.5f }, { "shift_focus_lo", 40 }, { "shift_focus_hi", 16000 } })
-        set(p, id, v);
-    p.setOrder({ snap::Module::shift, snap::Module::space, snap::Module::press, snap::Module::drive });
-    p.setLocked((int) snap::Module::press, true);
     snap::PresetStore store;
     if (const auto* preset = store.find(juce::String("factory/") + snap::defaultPresetName))
+    {
+        snap::loadPresetXml(p, preset->xml);
         p.apvts.state.setProperty("preset", preset->key(), nullptr);
+    }
     prepare(p, 48000, 512, 2);
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     for (int n = 0; n < 60; ++n) // 2 s of drums with the 30 Hz feed running
         run(p, 48000, 512, 2, 1.0 / 30), tick(*e);
+    if (viewTrigger.isNotEmpty())
+        click(*e, viewTrigger), tick(*e);
     if (browser)
         openBrowser(*e), tick(*e);
     if (menu)
@@ -1704,6 +1655,10 @@ int main(int argc, char** argv)
         return screenshot(juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]), juce::String(argv[1]) == "--screenshot-browser");
     if (argc == 3 && juce::String(argv[1]) == "--screenshot-menu")
         return screenshot(juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]), false, true);
+    if (argc == 3 && juce::String(argv[1]) == "--screenshot-more")
+        return screenshot(juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]), false, false, "more");
+    if (argc == 4 && juce::String(argv[1]) == "--screenshot-detail")
+        return screenshot(juce::File::getCurrentWorkingDirectory().getChildFile(argv[3]), false, false, juce::String("detail:") + juce::String(argv[2]));
     if (argc == 2 && juce::String(argv[1]) == "--bench")
         return benchmark();
     if (argc == 2 && juce::String(argv[1]) == "--feed")
@@ -1711,8 +1666,7 @@ int main(int argc, char** argv)
     if (argc == 2 && juce::String(argv[1]) == "--audibility") // the control audibility check on its own
         return testAudibility(), failures == 0 ? 0 : 1;
     if (argc == 2 && juce::String(argv[1]) == "--editor") // the editor tests on their own
-        testBraille(), testRiso(), testEditor(), testPresetMenu(), testVisualizerControls();
-    else
+        return testBraille(), testRiso(), testEditor(), testPresetMenu(), testVisualizerControls(), failures == 0 ? 0 : 1;
     if (argc == 3 && juce::String(argv[1]) == "--render")
         return render(juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]));
     if (argc == 3 && juce::String(argv[1]) == "--render-space")
