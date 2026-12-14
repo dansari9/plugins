@@ -1,6 +1,6 @@
 # Pitch
 
-Pitch shifter by **daveydidit** (version `0.1.1`).
+Pitch shifter by **daveydidit** (version `0.2.0`).
 
 Uses the shared C++17 `PitchCore` / `PitchEngine` DSP core (`Source/core/`) with stepped whole-semitone pitch (`-24..+24 st`), fine cents (`-50..+50 c`), formant shift (`-24..+24 st`), dry/wet mix (`0..100%`), formant mode (`follow` / `free`), and 4-level quality (`ultra` / `high` / `medium` / `low`) with live host latency reporting, plus 16 grouped factory presets and the compact `464 × 368` (`58 × 23`) family ASCII face.
 

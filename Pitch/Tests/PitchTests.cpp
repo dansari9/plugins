@@ -202,13 +202,13 @@ static void testIdentityAndSpec()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.pitch");
     CHECK(juce::String(JucePlugin_Name) == "Pitch");
     CHECK(juce::String(JucePlugin_Manufacturer) == "daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString) == "0.1.1");
+    CHECK(juce::String(JucePlugin_VersionString) == "0.2.0");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && !JucePlugin_WantsMidiInput);
 
     const auto spec = loadSpecJson();
     CHECK(spec["name"].toString() == "Pitch");
-    CHECK(spec["version"].toString() == "0.1.1");
+    CHECK(spec["version"].toString() == "0.2.0");
 
     const auto* specParams = spec["parameters"].getArray();
     CHECK(specParams != nullptr && specParams->size() == pitchplugin::numParams);
@@ -346,7 +346,7 @@ static void testLatency()
         }
     };
 
-    const double rates[] = { 44100.0, 48000.0, 96000.0 };
+    const double rates[] = { 44100.0, 48000.0, 96000.0, 192000.0 };
     const char* qNames[] = { "ultra", "high", "medium", "low" };
     constexpr int expected44_48[4] = { 1824, 1440, 432, 288 };
 
@@ -371,7 +371,7 @@ static void testLatency()
             setParam(p, "quality", (float) q);
             CHECK(p.latencyForQuality(q) == expected);
             CHECK(p.getLatencySamples() == expected);
-            const int scale = sr > 56000 ? 2 : 1;
+            const int scale = sr > 112000 ? 4 : (sr > 56000 ? 2 : 1);
             CHECK(expected == scale * expected44_48[q]);
             CHECK(p.getLatencySamples() == scale * expected44_48[q]);
 
@@ -426,7 +426,7 @@ static void testLatency()
         p.removeListener(&spy);
     }
 
-    std::cout << "ok   latency per quality (1824/1440/432/288 at 44.1k & 48k, scaled at 96k, impulse and host notifications)\n";
+    std::cout << "ok   latency per quality (1824/1440/432/288 at 44.1k & 48k, scaled at 96k & 192k, impulse and host notifications)\n";
 }
 
 // ================================ 4. State Save/Restore & <PTCH> Isolation ================================
@@ -581,6 +581,19 @@ static void testDsp()
         for (int i = lat + 64; i < total; ++i)
             maxBypassErr = std::max(maxBypassErr, std::abs((double) yb[(size_t) i] - (double) harmonicSignal(i - lat, 48000)));
         CHECK(maxBypassErr < 1e-6);
+
+        // Active -> bypassed handoff: bypass ring stays warmed during processBlock so bypass aligns immediately
+        Proc ph;
+        setParam(ph, "quality", (float) q);
+        setParam(ph, "pitch", 0.0f);
+        prepare(ph, 48000, 128, 2);
+        const int warm = 4096;
+        (void) runAudio(ph, 128, 2, warm, [](int i) { return harmonicSignal(i, 48000); }, false, false);
+        const auto yh = runAudio(ph, 128, 2, 1024, [warm](int i) { return harmonicSignal(warm + i, 48000); }, false, true);
+        double maxHandoffErr = 0.0;
+        for (int i = 0; i < 1024; ++i)
+            maxHandoffErr = std::max(maxHandoffErr, std::abs((double) yh[(size_t) i] - (double) harmonicSignal(warm + i - lat, 48000)));
+        CHECK(maxHandoffErr < 1e-6);
     }
 
     std::cout << "ok   DSP across all 4 qualities, mono/stereo, NaN poison, bypass, dry mix, 0 audio allocs\n";
