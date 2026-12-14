@@ -601,6 +601,13 @@ namespace juce::detail
 {
 bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages); // JUCE's message loop step (Linux)
 }
+#elif JUCE_MAC
+#include <CoreFoundation/CoreFoundation.h>
+#elif JUCE_WINDOWS
+namespace juce::detail
+{
+bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages); // JUCE's message loop step (Windows)
+}
 #endif
 
 void flushMessages()
@@ -608,9 +615,18 @@ void flushMessages()
 #if JUCE_LINUX
     while (juce::detail::dispatchNextMessageOnSystemQueue(true))
         ;
+#elif JUCE_MAC
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+    {
+        for (int i = 0; i < 64 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource; ++i)
+            ;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, false);
+    }
+#elif JUCE_WINDOWS
+    while (juce::detail::dispatchNextMessageOnSystemQueue(true))
+        ;
 #else
-    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
-        mm->runDispatchLoopUntil(1);
+    // Safe no-op fallback on other platforms where modal loops are disabled.
 #endif
 }
 
