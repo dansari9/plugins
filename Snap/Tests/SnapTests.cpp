@@ -616,11 +616,27 @@ void flushMessages()
     while (juce::detail::dispatchNextMessageOnSystemQueue(true))
         ;
 #elif JUCE_MAC
-    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        mm != nullptr && mm->isThisTheMessageThread() && CFRunLoopGetCurrent() == CFRunLoopGetMain())
     {
+        // JUCE's macOS MessageQueue is a FIFO serviced in batches of 4 per CFRunLoopSource0 callback
+        // on the main run loop (registered in kCFRunLoopCommonModes, which includes kCFRunLoopDefaultMode).
+        // Earlier tests and editors leave hundreds/thousands of cancelled AsyncUpdater messages in the queue,
+        // so post a FIFO sentinel via callAsync and pump until it executes.
+        auto sentinel = std::make_shared<std::atomic<bool>>(false);
+        if (juce::MessageManager::callAsync([sentinel] { sentinel->store(true, std::memory_order_release); }))
+        {
+            const double deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+            while (!sentinel->load(std::memory_order_acquire) && juce::Time::getMillisecondCounterHiRes() < deadline)
+            {
+                const auto result = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+                if (result == kCFRunLoopRunFinished)
+                    break;
+            }
+        }
+        // Drain any follow-up sources posted by the callbacks that just ran.
         for (int i = 0; i < 64 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource; ++i)
             ;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, false);
     }
 #elif JUCE_WINDOWS
     while (juce::detail::dispatchNextMessageOnSystemQueue(true))
