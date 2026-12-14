@@ -11,6 +11,7 @@
 namespace snap
 {
 class SpaceConvolver;
+class SpaceWake;
 
 class Space
 {
@@ -60,7 +61,7 @@ private:
     // releases that slot only after its final read. The worker owns reclamation.
     std::array<Slot, 2> slots;
     std::atomic<Request> requested { 0 };
-    std::atomic<std::uint32_t> wakeSeq { 0 };
+    std::unique_ptr<SpaceWake> wake;
     std::atomic<bool> stopRequested { false };
     juce::WaitableEvent responseReady; // Only used by the worker, prepare(), and non-realtime renders.
     juce::dsp::ProcessSpec preparedSpec {};

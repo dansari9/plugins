@@ -7,6 +7,23 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <mach/mach_init.h>
+#include <mach/semaphore.h>
+#include <mach/task.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <semaphore.h>
+#endif
+
 namespace snap
 {
 namespace
@@ -332,13 +349,116 @@ private:
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<std::uint32_t>::is_always_lock_free
               && std::atomic<bool>::is_always_lock_free);
 
-Space::Space() = default;
+// Lock-free single-consumer wake event compatible with macOS 10.13+.
+// Audio thread calls signal() with one atomic RMW and posts the OS semaphore only if the worker is sleeping.
+class SpaceWake
+{
+public:
+    SpaceWake() noexcept
+    {
+#if defined(__APPLE__)
+        valid = semaphore_create(mach_task_self(), &sem, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS;
+#elif defined(_WIN32)
+        sem = CreateSemaphoreW(nullptr, 0, 1, nullptr);
+#else
+        valid = sem_init(&sem, 0, 0) == 0;
+#endif
+    }
+
+    ~SpaceWake()
+    {
+#if defined(__APPLE__)
+        if (valid)
+            (void) semaphore_destroy(mach_task_self(), sem);
+#elif defined(_WIN32)
+        if (sem != nullptr)
+            (void) CloseHandle(sem);
+#else
+        if (valid)
+            (void) sem_destroy(&sem);
+#endif
+    }
+
+    SpaceWake(const SpaceWake&) = delete;
+    SpaceWake& operator=(const SpaceWake&) = delete;
+
+    void signal() noexcept
+    {
+        if (state.exchange(notified, std::memory_order_acq_rel) == waiting)
+            post();
+    }
+
+    void prepareWait() noexcept
+    {
+        (void) state.exchange(idle, std::memory_order_acq_rel);
+    }
+
+    void wait() noexcept
+    {
+        std::uint32_t expected = idle;
+        if (state.compare_exchange_strong(expected, waiting, std::memory_order_acq_rel, std::memory_order_acquire))
+            block();
+    }
+
+private:
+    static constexpr std::uint32_t idle = 0, notified = 1, waiting = 2;
+
+    void post() noexcept
+    {
+#if defined(__APPLE__)
+        if (valid)
+            (void) semaphore_signal(sem);
+#elif defined(_WIN32)
+        if (sem != nullptr)
+            (void) ReleaseSemaphore(sem, 1, nullptr);
+#else
+        if (valid)
+            (void) sem_post(&sem);
+#endif
+    }
+
+    void block() noexcept
+    {
+#if defined(__APPLE__)
+        if (valid)
+        {
+            while (semaphore_wait(sem) == KERN_ABORTED) {}
+            return;
+        }
+#elif defined(_WIN32)
+        if (sem != nullptr)
+        {
+            (void) WaitForSingleObject(sem, INFINITE);
+            return;
+        }
+#else
+        if (valid)
+        {
+            while (sem_wait(&sem) != 0 && errno == EINTR) {}
+            return;
+        }
+#endif
+        std::this_thread::yield();
+    }
+
+    std::atomic<std::uint32_t> state { idle };
+#if defined(__APPLE__)
+    semaphore_t sem {};
+    bool valid = false;
+#elif defined(_WIN32)
+    HANDLE sem = nullptr;
+#else
+    sem_t sem {};
+    bool valid = false;
+#endif
+};
+
+Space::Space() : wake(std::make_unique<SpaceWake>()) {}
 Space::~Space() { stopWorker(); }
 
 void Space::wakeWorker() noexcept
 {
-    wakeSeq.fetch_add(1, std::memory_order_release);
-    wakeSeq.notify_one();
+    wake->signal();
 }
 
 void Space::stopWorker()
@@ -363,7 +483,9 @@ void Space::buildResponses()
 {
     while (!stopRequested.load(std::memory_order_acquire))
     {
-        const auto seq = wakeSeq.load(std::memory_order_acquire);
+        wake->prepareWait();
+        if (stopRequested.load(std::memory_order_acquire))
+            break;
         bool built = false;
         const auto request = requested.load(std::memory_order_acquire);
         const auto alreadyBuilt = [&](const Slot& slot)
@@ -385,7 +507,7 @@ void Space::buildResponses()
                     break;
                 }
         if (!built && !stopRequested.load(std::memory_order_acquire))
-            wakeSeq.wait(seq, std::memory_order_acquire);
+            wake->wait();
     }
 }
 
@@ -444,7 +566,6 @@ void Space::prepare(const juce::dsp::ProcessSpec& spec, const Settings& initial)
     amount.reset(amount.targetValue());
     lastRequested = encode(initial);
     requested.store(lastRequested, std::memory_order_release);
-    wakeSeq.store(0, std::memory_order_relaxed);
     responseReady.reset();
     stopRequested.store(false, std::memory_order_release);
     worker = std::thread([this] { buildResponses(); });
