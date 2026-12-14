@@ -24,7 +24,8 @@ AudioProcessorValueTreeState::ParameterLayout layout()
              num(arsonist::Output, 1, "Output", -24, 12, first[2], "dB", [](float v) { return String(v > 0 ? "+" : "") + String(v, 1) + " dB"; }),
              num(arsonist::Feedback, 2, "Feedback", 0, 100, first[3], "%", percent), num(arsonist::Fuel, 2, "Fat", 0, 100, first[4], "%", percent),
              num(arsonist::Mix, 2, "Mix", 0, 100, first[5], "%", percent),
-             std::make_unique<AudioParameterChoice>(ParameterID { arsonist::ids[arsonist::Type], 3 }, "Type", StringArray(arsonist::typeNames, arsonist::numTypes), (int) first[6]) };
+             std::make_unique<AudioParameterChoice>(ParameterID { arsonist::ids[arsonist::Type], 3 }, "Type", StringArray(arsonist::typeNames, arsonist::numTypes), (int) first[6]),
+             num(arsonist::Trash, 4, "Trash", 0, 100, first[7], "%", percent) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -96,11 +97,15 @@ void ArsonistProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer&)
             d.dry[c][(d.at + i) % arsonist::latency] = x[i];
     }
     d.at = (d.at + n) % arsonist::latency;
-    e.feed.peak = 0, e.feed.flare = 0;
+    e.feed.peak = 0, e.feed.flare = 0, e.feed.dropPeak = 0, e.feed.cracklePeak = 0;
     e.process(buffer.getArrayOfReadPointers(), buffer.getArrayOfWritePointers(), channels, n);
     feed.env.store((float) e.feed.env, std::memory_order_relaxed), feed.energy.store((float) e.feed.energy, std::memory_order_relaxed);
     feed.hit.store((float) e.feed.flare, std::memory_order_relaxed); // the block's sharpest onset
     feed.swell.store((float) e.feed.swell, std::memory_order_relaxed);
+    feed.fbFreq.store((float) e.feed.fbFreq, std::memory_order_relaxed);
+    feed.dropout.store((float) e.feed.dropPeak, std::memory_order_relaxed);
+    feed.crackle.store((float) e.feed.cracklePeak, std::memory_order_relaxed);
+    feed.sag.store((float) e.feed.sag, std::memory_order_relaxed);
     if (const auto peak = (float) e.feed.peak; peak > feed.peak.load(std::memory_order_relaxed))
         feed.peak.store(peak, std::memory_order_relaxed);
 }
@@ -122,7 +127,8 @@ void ArsonistProcessor::processBlockBypassed(AudioBuffer<float>& buffer, MidiBuf
     }
     d.at = (d.at + n) % arsonist::latency;
     feed.env.store(0, std::memory_order_relaxed), feed.energy.store(0, std::memory_order_relaxed), feed.hit.store(0, std::memory_order_relaxed);
-    feed.swell.store(0, std::memory_order_relaxed);
+    feed.swell.store(0, std::memory_order_relaxed), feed.fbFreq.store(0, std::memory_order_relaxed);
+    feed.dropout.store(0, std::memory_order_relaxed), feed.crackle.store(0, std::memory_order_relaxed), feed.sag.store(0, std::memory_order_relaxed);
 }
 
 // ================================ State, presets, A/B ================================
@@ -178,13 +184,13 @@ void ArsonistProcessor::setStateInformation(const void* data, int size)
         return;
     applyParams(*tree);
     const ScopedLock sl(lock);
-    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all seven normalised values, 0.2.x's six or 0.1.0's three
+    for (int k = 0; k < 2; ++k) // a slot counts only with a preset and all eight normalised values, 0.3.x's seven, 0.2.x's six or 0.1.0's three
     {
         const auto t = StringArray::fromTokens(tree->getStringAttribute(k == 0 ? "slotA" : "slotB"), ";,", "");
         const int have = t.size() - 1;
         slots[k].clear();
         slotPreset[k] = (int) jlimit(0.0, arsonist::numPresets - 1.0, number(t[0]).value_or(0));
-        for (int i = 1; i < t.size() && (have == arsonist::numParams || have == 6 || have == 3); ++i)
+        for (int i = 1; i < t.size() && (have == arsonist::numParams || have == 7 || have == 6 || have == 3); ++i)
             if (const auto v = number(t[i]); v && *v >= 0 && *v <= 1)
                 slots[k].push_back((float) *v);
         for (int i = have; i < arsonist::numParams && slots[k].size() == (size_t) i; ++i)
