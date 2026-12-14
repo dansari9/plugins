@@ -1467,6 +1467,43 @@ static void testEdges()
         Run r;r.input=[peak](int i,int){const int k=i%12000;return peak==.01f?(float)(peak*std::exp(-k/2400.0)*std::sin(2*pi*220*k/48000)):peak*noise(i);};
         run(p,16*12000,64,r);CHECK(p.feed.fired==(peak==.01f?16:0)); // a -40 dBFS pluck fires; -60 dBFS noise never
     }
+    // 0.5.2 (gauntlet r3b): stutter (preset 13) shape=90% makeup boost must not click (zero jumps >0.2 above dry max |diff|)
+    // on either hot tonal signals or rich sawtooth synths while keeping audible gated output.
+    for(int kind:{0,1})
+    {
+        Proc p;p.setCurrentProgram(13);prepare(p,48000);
+        Host host;host.bpm=120.0;Run r;r.host=&host;
+        r.input=[kind](int i,int ch){
+            const double t=i/48000.0;
+            if(kind==0)return (float)(0.58*std::sin(2*pi*261.63*t+0.4*std::sin(2*pi*5.0*t))+0.18*std::sin(2*pi*784.89*t+(ch?0.7:0.0)));
+            double s=0;
+            for(int h=1;h<=12;++h)s+=std::sin(2*pi*(220.0+(ch?1.1:0.0))*h*t)/h;
+            return (float)(0.42*s);
+        };
+        r.side=r.input;
+        const int total=4*48000;
+        const auto out=run(p,total,512,r);
+        double dryMaxD=0,wetMaxD=0;int overJumps=0;
+        for(int ch=0;ch<2;++ch)
+        {
+            const auto& y=ch==0?out.l:out.r;
+            double prevDry=r.input(0,ch),prevWet=y[0];
+            for(int i=1;i<total;++i)
+            {
+                const double dry=r.input(i,ch);
+                if(i>=24000)dryMaxD=std::max(dryMaxD,std::abs(dry-prevDry));
+                prevDry=dry;
+            }
+            for(int i=1;i<total;++i)
+            {
+                const double d=std::abs((double)y[(size_t)i]-prevWet);
+                if(i>=24000){wetMaxD=std::max(wetMaxD,d);if(d>dryMaxD+0.2)++overJumps;}
+                prevWet=y[(size_t)i];
+            }
+        }
+        std::cout<<"Stutter click guard kind "<<kind<<": dryMaxD="<<dryMaxD<<" wetMaxD="<<wetMaxD<<" overJumps="<<overJumps<<" rms="<<Level(out).rmsDb()<<" dBFS\n";
+        CHECK(overJumps==0 && Level(out).rmsDb()>-32.0);
+    }
 }
 // A sustained full-voice workload at 96 kHz guards the cost behind the pluginval watchdog failure.
 static void testPerformance()
@@ -2164,14 +2201,14 @@ static void testGoldens(bool record=false)
     const auto renderer=pixels(probe);
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
-    const char* expectedSound="69da446ea9b3d8837c7846dccbd6bed82829199089ed2e1e87dd0f1d4946811a";
-    const char* expectedShots[]{"17d67a8c2f045212732896e7419c7d505c0b298ef7ed47bb429cd5ae2949f817","8620d450d45ea08d0e0e599cadf94e40c498584d40aa8a348f683d5450f28d95","7bb674cf1a886a0ad3b7679563d4f10bc875c1c8a4a7a44aab0510298267d165"}; // merged r2+r3 (will re-record after r3b)
+    const char* expectedSound="1c538a6372713b32e64361e61c7182a966420154007f7c558d6e6038a7347c64"; // 0.5.2 (gauntlet r2+r3b)
+    const char* expectedShots[]{"708712bfeb9fa0a5d4a133cabe51871f6588f5b4fd3c1984e3234e2ea7d162cd","c743bf685bdcded13ffc1338acc1a0fb6f56026e8a99158dd1de1e0fa4c7c68d","56d084d8cd0607272e67384b48adb3197bdfb805e62de40073b1c14e0876dda3"}; // 0.5.2 (gauntlet r2+r3b)
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
         const auto audio=soundHash();std::cout<<"Golden sound: "<<audio<<"\n";
         if(!record)CHECK(audio==expectedSound);
-        const char* expectedLegacy[]{"3c2b9e0204dbb5ca","4024a83a4dbeaa76","2a1727bd034b25e2","7c8d0547b20086b3","6332e89a475fb856","7fe8a2de59a41768","18495485e96a8728","bcc88c085f848243","b50e244fc47f5a1a","4024a83a4dbeaa76","750d3e5aedfedfe0","47e8f9dd211a40de"}; // merged r2+r3 (will re-record after r3b)
+        const char* expectedLegacy[]{"dd899ec428e95dac","3577dec622a32450","28ba6a6bb3a9c979","c6086a4d32a22710","1d51f7cd3e2d6465","3da6a9d365e607a4","200e12d952dc503a","8e2b6176c7c10a6f","823573198044c017","3577dec622a32450","62fac1dc60788050","1f4924dd9b36865d"}; // 0.5.2 (gauntlet r2+r3b)
         const auto legacy=legacyHashes();CHECK(legacy.size()==std::size(expectedLegacy));
         for(size_t k=0;k<legacy.size();++k)
         {

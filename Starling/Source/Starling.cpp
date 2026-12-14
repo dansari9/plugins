@@ -480,7 +480,7 @@ struct Grain
     double phase = 0, inc = 0;  // through the window
     double pos = 0, step = 1;  // speed: the read position and its step (+-r); pitch: the anchor, moving +-1
     float tap = 0, tapStep = 0, span = 0; // pitch: the first tap's distance behind the anchor, its step, the tap window
-    float gl = 0, gr = 0, pitch = 0;
+    float gl = 0, gr = 0, binP = 0, pitch = 0;
     float peak = 0.5f, attack = 1, decay = 1;
     float invDuty = 1, expRise = 0, expDecay = 0; // shape & tilt: active window fraction and exponential attack/decay rates
     float envGain = 1, wRef = 0.5f; // energy-based envelope loudness compensation and overlap weight
@@ -625,7 +625,7 @@ struct StarlingProcessor::Engine
     int toneMode = 0;
     StarlingReverb reverb; // STARLING_REVERB
     // 0.5.2 phase coherence: the last grain of each pitch (ratio, direction, mode) is a chain the next one continues in phase.
-    struct Chain { double st = 0, p0 = 0, t0 = 0; int dir = 0; bool shifted = false, live = false; };
+    struct Chain { double st = 0, p0 = 0, t0 = 0; int dir = 0; bool shifted = false, live = false; double span = 0; int64 spanAt = -1; };
     std::array<Chain, 8> chains {};
     int chainNext = 0;
     int coarse = 1;              // the mip level the similarity search scans (~24 kHz)
@@ -773,11 +773,19 @@ struct StarlingProcessor::Engine
         while (g > maxGap) g *= .5;
         return g;
     }
-    // 0.5.2 phase coherence. The mono sum of the capture at level k, index i.
-    double mono(int k, int64 i) const
+    // 0.5.2 phase coherence. Fill `refBuf` with `count` level-k mono samples from `a`, `stride` apart, and return energy.
+    double fillRef(int k, int64 a, int count, int stride, double* refBuf) const
     {
-        const auto j = (size_t) i & capture.mask[k];
-        return (double) capture.data[k][0][j] + (double) capture.data[k][1][j];
+        const auto m = capture.mask[k];
+        const auto& dl = capture.data[k][0], &dr = capture.data[k][1];
+        double xx = 0;
+        for (int j = 0; j < count; ++j)
+        {
+            const auto i = (size_t) (a + (int64) j * stride) & m;
+            const double x = (double) dl[i] + (double) dr[i];
+            refBuf[j] = x, xx += x * x;
+        }
+        return xx;
     }
     // Energy of `count` level-k mono samples from `a`, `stride` apart.
     double monoEnergy(int k, int64 a, int count, int stride) const
@@ -793,17 +801,17 @@ struct StarlingProcessor::Engine
         }
         return xx;
     }
-    // Normalised cross-correlation against precomputed reference energy `xx`. Returns 0 when non-positive or silent.
-    double corrPos(int k, int64 a, int64 b, int count, int stride, double xx) const
+    // Normalised cross-correlation against pre-extracted `refBuf` with energy `xx`. Returns 0 when non-positive or silent.
+    double corrRef(int k, int64 b, int count, int stride, const double* refBuf, double xx) const
     {
         const auto m = capture.mask[k];
         const auto& dl = capture.data[k][0], &dr = capture.data[k][1];
         double xy = 0, yy = 0;
         for (int j = 0; j < count; ++j)
         {
-            const auto ia = (size_t) (a + (int64) j * stride) & m, ib = (size_t) (b + (int64) j * stride) & m;
-            const double x = (double) dl[ia] + (double) dr[ia], y = (double) dl[ib] + (double) dr[ib];
-            xy += x * y, yy += y * y;
+            const auto ib = (size_t) (b + (int64) j * stride) & m;
+            const double y = (double) dl[ib] + (double) dr[ib];
+            xy += refBuf[j] * y, yy += y * y;
         }
         return xy > 0 && yy > 1e-9 ? xy / std::sqrt(xx * yy) : 0.0;
     }
@@ -812,8 +820,8 @@ struct StarlingProcessor::Engine
     double oldest(int k) const { return (double) capture.head - capture.history + Capture::readMargin(k) + 128; }
     // Waveform similarity (WSOLA): the offset D, nearest d0 within `reach` and inside [lo, hi], at which the source around
     // ref + D best matches the source around ref, so a grain starting at ref + D continues one reading ref in phase.
-    // Spirals outward from d0 at ~12 kHz (falling back to ~24 kHz for high-only signals), exits early on the nearest
-    // strong peak, then refines at full rate with a parabola. NaN: nothing matches (rejects broadband noise).
+    // Spirals outward from d0 at ~12 kHz with step-2 decimation (falling back to ~24 kHz for high-only signals), exits
+    // early on the nearest strong peak, checks +-1 coarse neighbours, then refines at full rate with a parabola.
     double match(double ref, double uLo, double uHi, double d0, double reach, double lo, double hi) const
     {
         constexpr double none = std::numeric_limits<double>::quiet_NaN();
@@ -822,12 +830,13 @@ struct StarlingProcessor::Engine
         int L = jmin(levels - 1, coarse + 1);
         int s = 1 << L;
         constexpr int points = 32, stride = 2;
+        double refBuf[64] {};
         double half = 0.5 * points * stride * s + 2 * s;
         double o = jmin(uHi, newest(L) - (ref + jmax(0.0, dHi) + half + s));
         if (o < uLo - 0.02 * fs || ref + jmin(0.0, dLo) + o - half - s < oldest(L)) return none;
         double centre = ref + o;
         int64 a = (int64) std::floor((centre + delay[L]) / s) - points * stride / 2;
-        double xx = monoEnergy(L, a, points, stride);
+        double xx = fillRef(L, a, points, stride, refBuf);
         if (xx <= 1e-9 && L > coarse) // high-frequency content filtered out at 12 kHz: retry at 24 kHz
         {
             L = coarse, s = 1 << L, half = 0.5 * points * stride * s + 2 * s;
@@ -835,7 +844,7 @@ struct StarlingProcessor::Engine
             if (o < uLo - 0.02 * fs || ref + jmin(0.0, dLo) + o - half - s < oldest(L)) return none;
             centre = ref + o;
             a = (int64) std::floor((centre + delay[L]) / s) - points * stride / 2;
-            xx = monoEnergy(L, a, points, stride);
+            xx = fillRef(L, a, points, stride, refBuf);
         }
         if (xx <= 1e-9) return none;
         const int64 cLo = (int64) std::floor(dLo / s), cHi = (int64) std::ceil(dHi / s);
@@ -845,27 +854,38 @@ struct StarlingProcessor::Engine
         int64 best = c0, bestStep = 0;
         double bestScore = -1.0e9, bestRaw = 0;
         const auto check = [&](int64 d, int64 step) {
-            const double ncc = corrPos(L, a, a + d, points, stride, xx);
+            const double ncc = corrRef(L, a + d, points, stride, refBuf, xx);
             const double score = ncc - invReach * std::abs((double) (d * s) - d0);
             if (score > bestScore) bestScore = score, bestRaw = ncc, best = d, bestStep = step;
         };
-        for (int64 step = 0; step <= maxStep; ++step)
+        for (int64 step = 0; step <= maxStep; step += 2)
         {
             if (c0 + step <= cHi) check(c0 + step, step);
             if (step > 0 && c0 - step >= cLo) check(c0 - step, step);
-            if (bestRaw >= 0.92 && step >= bestStep + 2) break; // nearest strong phase lock found
+            if (bestRaw >= 0.92 && step >= bestStep + 4) break; // nearest strong phase lock found
+        }
+        if (bestRaw >= 0.40)
+        {
+            const int64 b0 = best;
+            for (int64 d : { b0 - 1, b0 + 1 })
+            {
+                if (d < cLo || d > cHi) continue;
+                const double ncc = corrRef(L, a + d, points, stride, refBuf, xx);
+                const double score = ncc - invReach * std::abs((double) (d * s) - d0);
+                if (score > bestScore) bestScore = score, bestRaw = ncc, best = d;
+            }
         }
         if (bestRaw < 0.65) return none;
-        constexpr int fine = 64, fStride = 2;
+        constexpr int fine = 48, fStride = 2;
         const int64 b = (int64) std::floor(centre) - fine * fStride / 2;
-        const double xx0 = monoEnergy(0, b, fine, fStride);
+        const double xx0 = fillRef(0, b, fine, fStride, refBuf);
         if (xx0 <= 1e-9) return none;
         const int64 fLo = jmax((int64) std::ceil(dLo), best * s - s), fHi = jmin((int64) std::floor(dHi), best * s + s);
         if (fLo > fHi || fHi - fLo >= 38) return none;
         double sc[40] {};
         int64 top = fLo;
         for (int64 D = fLo; D <= fHi; ++D)
-            if ((sc[D - fLo] = corrPos(0, b, b + D, fine, fStride, xx0)) > sc[top - fLo]) top = D;
+            if ((sc[D - fLo] = corrRef(0, b + D, fine, fStride, refBuf, xx0)) > sc[top - fLo]) top = D;
         if (sc[top - fLo] < 0.65) return none;
         double D = (double) top;
         if (top > fLo && top < fHi)
@@ -876,57 +896,114 @@ struct StarlingProcessor::Engine
         return jlimit(dLo, dHi, D);
     }
     // Source fundamental period (samples) starting near base time `centre`; 0 when no clear pitch (30 Hz - 2 kHz).
-    // Scans at ~6 kHz, breaks early on the first strong fundamental peak after the mainlobe dip, refines at full rate.
-    double sourcePeriod(double centre) const
+    // Tracks `hint` in O(1) when steady; otherwise scans at ~6 kHz (step 1 for >= 250 Hz, step 2 below) and refines at full rate.
+    double sourcePeriod(double centre, double hint = 0) const
     {
         const int L = jmin(levels - 1, coarse + 2), s = 1 << L;
         const double fc = fs / s;
-        const int stride = fc > 9000 ? 2 : 1, points = 48;
+        const int stride = fc > 9000 ? 2 : 1, points = 32;
         const int lMin = jmax(2, (int) std::floor(fc / 2000)), lMax = jmin(420, (int) std::ceil(fc / 30));
         const double span = (double) (points * stride + lMax + 2) * s;
         const double from = jmin(centre, newest(L) - span - 2 * s);
         if (from < oldest(L)) return 0;
         const int64 a = (int64) std::floor((from + delay[L]) / s);
-        const double xx = monoEnergy(L, a, points, stride);
+        double refBuf[64] {};
+        const double xx = fillRef(L, a, points, stride, refBuf);
         if (xx <= 1e-9) return 0;
-        double c[424] {};
-        double top = 0;
         int lag = 0;
-        bool dipped = false;
-        c[lMin - 1] = corrPos(L, a, a + lMin - 1, points, stride, xx);
-        if (c[lMin - 1] < 0.5) dipped = true;
-        c[lMin] = corrPos(L, a, a + lMin, points, stride, xx);
-        if (c[lMin] < 0.5) dipped = true;
-        top = c[lMin];
-        for (int l = lMin + 1; l <= lMax + 1; ++l)
+        if (hint > 0)
         {
-            c[l] = corrPos(L, a, a + l, points, stride, xx);
-            if (l <= lMax) top = jmax(top, c[l]);
-            const double prev = c[l - 1];
-            if (prev < 0.5) dipped = true;
-            if (dipped && prev >= 0.93 && prev >= c[l - 2] && prev >= c[l]) { lag = l - 1; break; }
+            const int hLag = (int) std::floor(hint / s + 0.5);
+            if (hLag >= lMin && hLag <= lMax)
+            {
+                int bLag = hLag;
+                double bVal = corrRef(L, a + hLag, points, stride, refBuf, xx);
+                if (hLag - 1 >= lMin) { const double vv = corrRef(L, a + hLag - 1, points, stride, refBuf, xx); if (vv > bVal) bVal = vv, bLag = hLag - 1; }
+                if (hLag + 1 <= lMax) { const double vv = corrRef(L, a + hLag + 1, points, stride, refBuf, xx); if (vv > bVal) bVal = vv, bLag = hLag + 1; }
+                if (bVal >= 0.88)
+                {
+                    const int halfLag = (int) std::floor(bLag * 0.5 + 0.5);
+                    if (halfLag < lMin || corrRef(L, a + halfLag, points, stride, refBuf, xx) < 0.88) lag = bLag;
+                }
+            }
         }
         if (lag == 0)
         {
-            if (top < 0.8) return 0;
-            bool dip2 = c[lMin - 1] < 0.5;
-            for (int l = lMin; l <= lMax && lag == 0; ++l)
+            double c[424] {};
+            const int denseEnd = jmin(lMax, 24);
+            double top = 0;
+            bool dipped = false;
+            c[lMin - 1] = corrRef(L, a + lMin - 1, points, stride, refBuf, xx);
+            if (c[lMin - 1] < 0.5) dipped = true;
+            c[lMin] = corrRef(L, a + lMin, points, stride, refBuf, xx);
+            if (c[lMin] < 0.5) dipped = true;
+            top = c[lMin];
+            int lastL = lMin;
+            for (int l = lMin + 1; l <= denseEnd + 1 && l <= lMax + 1; ++l)
             {
-                if (c[l] < 0.5) dip2 = true;
-                if (dip2 && c[l] >= 0.9 * top && c[l] >= c[l - 1] && c[l] >= c[l + 1]) lag = l;
+                c[l] = corrRef(L, a + l, points, stride, refBuf, xx);
+                lastL = l;
+                if (l <= lMax) top = jmax(top, c[l]);
+                const double prev = c[l - 1];
+                if (prev < 0.5) dipped = true;
+                if (dipped && prev >= 0.93 && prev >= c[l - 2] && prev >= c[l]) { lag = l - 1; break; }
+            }
+            if (lag == 0 && lastL <= lMax)
+            {
+                double p2 = c[lastL - 1], p1 = c[lastL];
+                int p1L = lastL;
+                for (int l = lastL + 2; l <= lMax + 2; l += 2)
+                {
+                    const double cur = corrRef(L, a + l, points, stride, refBuf, xx);
+                    c[l] = cur;
+                    if (l <= lMax) top = jmax(top, cur);
+                    if (p1 < 0.5) dipped = true;
+                    if (dipped && p1 >= 0.92 && p1 >= p2 && p1 >= cur) { lag = p1L; break; }
+                    p2 = p1, p1 = cur, p1L = l;
+                }
+            }
+            if (lag == 0)
+            {
+                if (top < 0.8) return 0;
+                bool dip2 = c[lMin - 1] < 0.5;
+                for (int l = lMin; l <= denseEnd && lag == 0; ++l)
+                {
+                    if (c[l] < 0.5) dip2 = true;
+                    if (dip2 && c[l] >= 0.9 * top && c[l] >= c[l - 1] && c[l] >= c[l + 1]) lag = l;
+                }
+                if (lag == 0)
+                {
+                    double prevV = c[denseEnd];
+                    for (int l = lastL + 2; l <= lMax && lag == 0; l += 2)
+                    {
+                        const double cur = c[l];
+                        if (cur < 0.5) dip2 = true;
+                        const double nxt = l + 2 <= lMax + 2 ? c[l + 2] : 0.0;
+                        if (dip2 && cur >= 0.9 * top && cur >= prevV && cur >= nxt) lag = l;
+                        prevV = cur;
+                    }
+                }
+            }
+            if (lag > denseEnd)
+            {
+                int bLag = lag;
+                double bVal = c[lag];
+                if (lag - 1 >= lMin) { const double vv = corrRef(L, a + lag - 1, points, stride, refBuf, xx); if (vv > bVal) bVal = vv, bLag = lag - 1; }
+                if (lag + 1 <= lMax) { const double vv = corrRef(L, a + lag + 1, points, stride, refBuf, xx); if (vv > bVal) bVal = vv, bLag = lag + 1; }
+                lag = bLag;
             }
         }
         if (lag == 0) return 0;
-        constexpr int fine = 128, fStride = 2;
+        constexpr int fine = 64, fStride = 2;
         const int64 b = (int64) std::floor(from);
-        const double xx0 = monoEnergy(0, b, fine, fStride);
+        const double xx0 = fillRef(0, b, fine, fStride, refBuf);
         if (xx0 <= 1e-9) return 0;
         const int64 fLo = (int64) lag * s - s, fHi = (int64) lag * s + s;
         if (fHi - fLo >= 38) return 0;
         double sc[40] {};
         int64 best = fLo;
         for (int64 T = fLo; T <= fHi; ++T)
-            if ((sc[T - fLo] = corrPos(0, b, b + T, fine, fStride, xx0)) > sc[best - fLo]) best = T;
+            if ((sc[T - fLo] = corrRef(0, b + T, fine, fStride, refBuf, xx0)) > sc[best - fLo]) best = T;
         double T = (double) best;
         if (best > fLo && best < fHi)
         {
@@ -1044,11 +1121,14 @@ struct StarlingProcessor::Engine
             const double ref = chain->p0 + dir * r * (t0 - chain->t0), d0 = read0 - ref;
             const double lo = d0 + back - alignHi, hi = d0 + back - alignLo;
             double D = std::numeric_limits<double>::quiet_NaN();
-            if (v[Lock] > 1.5f && tonePeriod > 0)
+            if (v[Lock] > 1.5f)
             {
-                const double k0 = std::floor(d0 / tonePeriod + 0.5);
-                for (double k : { k0, k0 + 1, k0 - 1 })
-                    if (std::isnan(D) && k * tonePeriod >= lo && k * tonePeriod <= hi) D = k * tonePeriod;
+                if (tonePeriod > 0)
+                {
+                    const double k0 = std::floor(d0 / tonePeriod + 0.5);
+                    for (double k : { k0, k0 + 1, k0 - 1 })
+                        if (std::isnan(D) && k * tonePeriod >= lo && k * tonePeriod <= hi) D = k * tonePeriod;
+                }
             }
             else D = match(ref, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), d0, 0.01 * fs, lo, hi);
             if (!std::isnan(D)) start += D - d0, read0 = ref + D, updateChain = true;
@@ -1062,8 +1142,8 @@ struct StarlingProcessor::Engine
                 if (!inBounds || monoEnergy(coarse, ra, 32, 2) <= 1e-9) updateChain = true;
             }
         }
-        else chain = &chains[(size_t) chainNext], chainNext = (chainNext + 1) % (int) chains.size();
-        if (updateChain) *chain = { st, read0, t0, (int) dir, shifted, true };
+        else chain = &chains[(size_t) chainNext], chainNext = (chainNext + 1) % (int) chains.size(), chain->span = 0, chain->spanAt = -1;
+        if (updateChain) chain->st = st, chain->p0 = read0, chain->t0 = t0, chain->dir = (int) dir, chain->shifted = shifted, chain->live = true;
         lastStart = start;
         g->wait = wait, g->length = jmax(2, (int) dur), g->left = g->length, g->phase = 0, g->inc = 1.0 / g->left;
         const double s = v[Shape] / 100.0, tilt = v[Tilt] / 100.0;
@@ -1106,7 +1186,15 @@ struct StarlingProcessor::Engine
         g->pos = shifted ? (reverse ? start + size : start) : (reverse ? start + dur * r : start);
         g->span = (float) jmax(2.0, 2 * std::round(span / 2)), g->tap = 0, g->tapStep = (float) (1 - r);
         if (g->shifted) // the two taps jump by span/2: whole source periods keep them (and each jump) in phase
-            if (const double h = match(read0, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), 0.5 * span, 0.01 * fs, 0.25 * span, 0.5 * span); !std::isnan(h)) g->span = (float) (2 * h);
+        {
+            if (chain->spanAt < 0 || now - chain->spanAt >= (int64) (0.05 * fs) || std::abs(chain->span - span) > 0.5 * span)
+            {
+                const double h = match(read0, jmin(0.0, dir * r * dur), jmax(0.0, dir * r * dur), 0.5 * span, 0.01 * fs, 0.25 * span, 0.5 * span);
+                chain->span = std::isnan(h) ? 0.0 : 2 * h;
+                chain->spanAt = now;
+            }
+            if (chain->span > 0 && chain->span >= 0.5 * span && chain->span <= span) g->span = (float) chain->span;
+        }
         g->level = mip, g->kernel = kernel;
         if (early > 0) // back-dated: it began `early` samples ago at the same distance behind the input
         {
@@ -1121,12 +1209,70 @@ struct StarlingProcessor::Engine
         const double angle = (pan + 1) * pi / 4;
         const float amp = (heldNote >= 0 ? velocities[(size_t) heldNote] : velocity) * g->envGain;
         g->gl = (float) (amp * std::cos(angle) * std::sqrt(2.0)), g->gr = (float) (amp * std::sin(angle) * std::sqrt(2.0));
-        g->bus = -1;
+        g->bus = -1, g->binP = 0.0f;
         if (v[Space] > .5f) // binaural: equal power between the two nearest of seven azimuths
         {
             const double azimuth = (pan + 1) * 3;
             g->bus = jmin(5, (int) azimuth), ++spatial;
             g->gl = (float) (amp * std::cos((azimuth - g->bus) * pi / 2)), g->gr = (float) (amp * std::sin((azimuth - g->bus) * pi / 2));
+        }
+        // Predictive per-grain headroom for shaped makeup gain (envGain > 1): keeps isolated percussive grains
+        // (e.g. stutter at shape=90%) from clipping the limiter or boosting sharp source edges into clicks.
+        if (g->shaped && g->envGain > 1.0f)
+        {
+            const double baseNorm = 0.85 / jmax(1.0, overlap);
+            const double sc = baseNorm * (double) Decibels::decibelsToGain(v[Output]);
+            const double gL = g->bus >= 0 ? jmax(std::abs((double) g->gl), std::abs((double) g->gr)) * sc : std::abs((double) g->gl) * sc;
+            const double gR = g->bus >= 0 ? gL : std::abs((double) g->gr) * sc;
+            if (jmax(gL, gR) > 1.05)
+            {
+                const auto m = capture.mask[0];
+                const auto& dl = capture.data[0][0], &dr = capture.data[0][1];
+                const int64 minIdx = capture.head - (int64) capture.history + 2, maxIdx = capture.head - 1;
+                const int actLen = jmin(g->length, jmax(2, (int) std::floor((double) g->length / (double) g->invDuty + 0.5)));
+                const int scanEnd = jmin(actLen, jmax((int) std::floor((double) actLen * (double) g->peak + 0.5) + (int) std::floor(0.012 * fs + 0.5), jmin(actLen, 512)));
+                const int step = scanEnd > 512 ? scanEnd / 512 : 1;
+                const double ks = 1.45 * (fs / 48000.0);
+                const double gL2 = gL * gL, gR2 = gR * gR;
+                double maxPkSq = 0.0;
+                for (int j = 0; j < scanEnd; j += step)
+                {
+                    const float at = (float) (g->phase + (double) j * g->inc) * g->invDuty;
+                    if (at >= 1.0f) break;
+                    const bool rising = at < g->peak;
+                    const float x = rising ? at * g->attack : 0.5f + (at - g->peak) * g->decay;
+                    float ew = lookup(env[g->shape], x);
+                    if (rising) { if (g->expRise > 0.0f) ew *= lookup(expTab, g->expRise * (1.0f - 2.0f * x) * 0.125f); }
+                    else if (g->expDecay > 0.0f) ew *= lookup(expTab, g->expDecay * (2.0f * x - 1.0f) * 0.125f);
+                    if (ew < 0.08f) continue;
+                    const int64 idx = (int64) std::floor(g->pos + (double) j * g->step);
+                    const int64 idxP = (int64) std::floor(g->pos + (double) (j - 1) * g->step);
+                    if (idx < minIdx || idx > maxIdx || idxP < minIdx || idxP > maxIdx) continue;
+                    const auto i0 = (size_t) idx & m, ip = (size_t) idxP & m;
+                    const double xl = dl[i0], xr = dr[i0], sl = ks * (xl - dl[ip]), sr = ks * (xr - dr[ip]);
+                    const double pkSq = (double) ew * (double) ew * jmax(gL2 * (xl * xl + sl * sl), gR2 * (xr * xr + sr * sr));
+                    if (pkSq > maxPkSq) maxPkSq = pkSq;
+                }
+                const double pred = std::sqrt(maxPkSq);
+                constexpr double ceil = 0.76;
+                if (pred > ceil)
+                {
+                    const double newEnv = jmax(1.0, (double) g->envGain * (ceil / pred));
+                    const double scale = newEnv / (double) g->envGain;
+                    g->envGain = (float) newEnv;
+                    g->gl = (float) ((double) g->gl * scale), g->gr = (float) ((double) g->gr * scale);
+                }
+            }
+        }
+        if (g->bus >= 0)
+        {
+            const auto& b0 = buses[(size_t) g->bus], &b1 = buses[(size_t) (g->bus + 1)];
+            const float l0 = b0.delay <= 0 ? 1.0f : (b0.left ? b0.near : b0.far);
+            const float r0 = b0.delay <= 0 ? 1.0f : (b0.left ? b0.far : b0.near);
+            const float l1 = b1.delay <= 0 ? 1.0f : (b1.left ? b1.near : b1.far);
+            const float r1 = b1.delay <= 0 ? 1.0f : (b1.left ? b1.far : b1.near);
+            const float totL = l0 * g->gl + l1 * g->gr, totR = r0 * g->gl + r1 * g->gr;
+            g->binP = totL * totL + totR * totR;
         }
         // Colour: a band-pass from wide to one critical band (ERB) at the centre, or spectra's random one (+-4 oct).
         g->k = 0;
@@ -1140,8 +1286,8 @@ struct StarlingProcessor::Engine
             // read offset (a fraction of the source period) so differently coloured grains still add in phase.
             if (v[Spectra] > 0)
             {
-                if (spectraAt < 0 || now - spectraAt >= (int64) (0.05 * fs))
-                    spectraAt = now, spectraPeriod = sourcePeriod(read0 + 0.5 * dir * r * dur);
+                if (spectraAt < 0 || now - spectraAt >= (int64) (0.10 * fs))
+                    spectraAt = now, spectraPeriod = sourcePeriod(read0 + 0.5 * dir * r * dur, spectraPeriod);
                 if (const double T = spectraPeriod; T > 0 && r * fs / T < 0.45 * fs)
                 {
                     const double W = std::tan(pi * r / T) / w, turn = pi / 2 - std::atan2(W / q, 1 - W * W);
@@ -1282,9 +1428,8 @@ struct StarlingProcessor::Engine
                 for (int j = 0; j < length; ++j)
                 {
                     const float m = w[j] * 0.5f * (audio[0][j] + audio[1][j]);
-                    const float bl = g.gl * m, br = g.gr * m;
-                    out[2 + g.bus][j] += bl, out[3 + g.bus][j] += br;
-                    incoh[j] += 2.0f * (bl * bl + br * br);
+                    out[2 + g.bus][j] += g.gl * m, out[3 + g.bus][j] += g.gr * m;
+                    incoh[j] += g.binP * m * m;
                 }
             else
                 for (int j = 0; j < length; ++j)
@@ -1408,8 +1553,8 @@ struct StarlingProcessor::Engine
                 {
                     toneAt = now;
                     const double probe = (double) capture.head - (anchor + scanned);
-                    double T = sourcePeriod(probe);
-                    if (T <= 0 && probe < 0.05 * fs) T = sourcePeriod(newest(0) - 0.04 * fs); // onset transition before anchor enters audio
+                    double T = sourcePeriod(probe, tonePeriod);
+                    if (T <= 0 && probe < 0.05 * fs) T = sourcePeriod(newest(0) - 0.04 * fs, tonePeriod); // onset transition before anchor enters audio
                     tonePeriod = T;
                     gap = toneGap(gSize);
                 }
@@ -1487,8 +1632,7 @@ struct StarlingProcessor::Engine
                         else
                         {
                             const float m = w * 0.5f * (l + r); // binaural grains are mono points
-                            const float bl = g.gl * m, br = g.gr * m;
-                            bus[g.bus] += bl, bus[g.bus + 1] += br, instIncoh += 2.0f * (bl * bl + br * br);
+                            bus[g.bus] += g.gl * m, bus[g.bus + 1] += g.gr * m, instIncoh += g.binP * m * m;
                         }
                         weight += wr;
                         if (g.left == 0) stolen -= g.fade > 0 ? 1 : 0, spatial -= g.bus >= 0 ? 1 : 0, g = grains[(size_t) --voiceCount], --k;
