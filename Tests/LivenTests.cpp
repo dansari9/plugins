@@ -1252,8 +1252,8 @@ void testEditor()
                 }
             }
         std::cout << "Title ink: x " << left << ".." << right << ", y " << top << ".." << bottom << '\n';
-        // "Liven" in Inter Medium at 14.4 px: 35 px of ink from x = 25.2, the L's top near y = 18.8, the baseline at 29.2.
-        check(corner == 0 && left >= 24 && left <= 26 && right >= 58 && right <= 61 && top >= 17 && top <= 20 && bottom >= 28 && bottom <= 30,
+        // "Liven" in Inter Medium at 18.72 px: ~44 px of ink from x = 25.5, the L's top near y = 17.2, the baseline at 30.8.
+        check(corner == 0 && left >= 24 && left <= 27 && right >= 68 && right <= 72 && top >= 16 && top <= 18 && bottom >= 29 && bottom <= 31,
               "the title reads Liven in Inter Medium on the header row, from the third column");
     }
 

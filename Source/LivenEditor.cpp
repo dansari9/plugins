@@ -151,11 +151,11 @@ class Painter
             g.setColour(Colour(0xff000000u | t.ink));
             glyphs.draw(g);
         }
-        // The title, where the site lays its own over the panel: 1.8 cells of Inter Medium on the header row, the
-        // line box one row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in it).
+        // The title, where the site lays its own over the panel: 18.72 px (at 100 %) Inter Medium on the header row,
+        // the line box one row high (CSS centres the face's ascent 0.96875 em + descent 0.2412 em in it).
         {
             static const auto medium = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
-            const double em = face::titleSize * w;
+            const double em = face::titleSize * (double(wide) / W);
             GlyphArrangement glyphs;
             glyphs.addLineOfText(Font(FontOptions(medium).withPointHeight(float(em))), face::title, float(face::titleX * w),
                                  float(face::headerY * h + (h - (.96875 + .2412109375) * em) / 2 + .96875 * em));
