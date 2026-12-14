@@ -2,7 +2,7 @@
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
 // grouped dropdown, daveydidit), 1120 x 192 single-row Murmur big-knob control deck
 // (scale 0.68, 6 equal knobs drive/crush/loss/filter/mix/output + 2 centred steppers, no section headers or dividers,
-// bottom hairline rule), and bottom name row (Rust 0.2.0 Bitcrusher with packet loss and filters.; no play/join-beta
+// bottom hairline rule), and bottom name row (Rust 0.2.1 Bitcrusher with packet loss and filters.; no play/join-beta
 // buttons on native, no A/B, no randomize). Scaled 50-200 % with fixed aspect (1120 x 768 design px). Controls are
 // invisible Sliders and Buttons on their hit cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
 #include "BinaryData.h"
@@ -24,6 +24,12 @@ constexpr int W = rust::editorDesignWidth;   // 1120
 constexpr int H = rust::editorDesignHeight;  // 768
 constexpr int VIZ_H = rust::vizDesignHeight; // 512
 constexpr float cw = 8.0f, ch = 16.0f;
+constexpr double bypassTransitionSec = 0.5;  // 0.5 s calm ease to grayscale + freeze on bypass (mirrors site)
+double bypassEase(double u)
+{
+    const double x = jlimit(0.0, 1.0, u);
+    return x * x * (3.0 - 2.0 * x);
+}
 
 // Header sheet: row 1 (y = 16..32), cols 3..136, sitting inside o7's pure #0d0d0d upper margin (y = 0..34).
 constexpr int headX = 3, headY = 16, headCols = 134, headRows = 1;
@@ -434,17 +440,22 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu menu;
     OwnedArray<Key> arrows;
 
-    // o7 wagon visualizer
+    // o8 wagon visualizer
     rust::wagon::Engine wagon;
     rust::wagon::Painter wagonPainter { monoFace(true) };
     std::unique_ptr<rust::wagon::Grid> drawnWagon = std::make_unique<rust::wagon::Grid>();
     bool wagonPrimed = false;
+    rust::macros::Derived lastWagonDerived {};
+    double lastWagonTime = -1.0;
+    double lastWagonDesat = -1.0;
 
-    // timing
+    // timing & bypass visual transition (0 = active colour + motion, 1 = bypassed grayscale + frozen)
     bool held = false;
     rust::PictureHold holdState {};
     double simTime = 0.4;
     double tickAt = 0.0;
+    bool hasTick = false;
+    double bypassRaw = 0.0;
 
     // cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
@@ -521,7 +532,9 @@ struct Editor : AudioProcessorEditor, Timer
         const int width = stored > 0 ? jlimit(W / 2, W * 2, stored) : W;
         setSize(width, roundToInt(width * (double) H / (double) W));
 
+        bypassRaw = value("bypass") > 0.5f ? 1.0 : 0.0;
         tickAt = proc.scope.clock();
+        hasTick = true;
         startTimerHz(30);
         timerCallback();
     }
@@ -627,7 +640,13 @@ struct Editor : AudioProcessorEditor, Timer
         {
             holdState = *h;
             simTime = h->time;
+            bypassRaw = value("bypass") > 0.5f ? 1.0 : 0.0;
             wagonPrimed = false;
+        }
+        else
+        {
+            tickAt = proc.scope.clock();
+            hasTick = true;
         }
         timerCallback();
     }
@@ -635,47 +654,81 @@ struct Editor : AudioProcessorEditor, Timer
     void timerCallback() override
     {
         const double now = proc.scope.clock();
-        const double dt = tickAt > 0.0 ? jlimit(0.0, 0.1, (now - tickAt) / 1000.0) : 0.0;
+        const double dt = hasTick ? jlimit(0.0, 0.1, (now - tickAt) / 1000.0) : 0.0;
         tickAt = now;
+        hasTick = true;
 
         for (int i = 0; i < numKnobs; ++i)
             if (auto& k = knobs[i]; !k.isMouseButtonDown())
                 if (const double v = knobValue(i); std::abs(v - k.getValue()) > 1e-6)
                     k.setValue(v, dontSendNotification);
 
+        const bool bypassed = value("bypass") > 0.5f;
         if (held)
-            simTime = holdState.time;
-        else
-            simTime += dt;
-
-        // Update o8 pure-ASCII wagon grid and repaint changed rows only
-        const auto fx = rust::wagon::deriveEffects(readWagonParams());
-        const auto& g = wagon.frame(fx, simTime);
-        int top = rust::wagon::ROWS, bottom = -1;
-        if (!wagonPrimed)
         {
-            top = 0;
-            bottom = rust::wagon::ROWS - 1;
-            wagonPrimed = true;
+            simTime = holdState.time;
+            bypassRaw = bypassed ? 1.0 : 0.0;
         }
         else
         {
-            constexpr int cols = rust::wagon::COLS;
-            for (int r = 0; r < rust::wagon::ROWS; ++r)
+            if (bypassed)
+                bypassRaw = jmin(1.0, bypassRaw + dt / bypassTransitionSec);
+            else
+                bypassRaw = jmax(0.0, bypassRaw - dt / bypassTransitionSec);
+            const double motionScale = 1.0 - bypassEase(bypassRaw);
+            if (motionScale > 0.0)
+                simTime += dt * motionScale;
+        }
+
+        const double desat = bypassEase(bypassRaw);
+
+        // Update o8 pure-ASCII wagon grid and repaint changed rows only (skip recompute when frozen & unchanged)
+        const auto m = proc.derivedParams();
+        const auto sameDerived = [](const rust::macros::Derived& a, const rust::macros::Derived& b) {
+            return exactlyEqual(a.preamp, b.preamp) && a.bits == b.bits && exactlyEqual(a.dither, b.dither)
+                && exactlyEqual(a.rate, b.rate) && exactlyEqual(a.jitter, b.jitter) && a.approxOn == b.approxOn
+                && exactlyEqual(a.approxDev, b.approxDev) && a.imagesOn == b.imagesOn
+                && exactlyEqual(a.imagesShift, b.imagesShift) && a.fType == b.fType
+                && exactlyEqual(a.cutoff, b.cutoff) && exactlyEqual(a.reso, b.reso)
+                && exactlyEqual(a.mix, b.mix) && exactlyEqual(a.output, b.output)
+                && exactlyEqual(a.loss, b.loss) && exactlyEqual(a.speed, b.speed)
+                && exactlyEqual(a.drop, b.drop) && a.fill == b.fill && a.keep == b.keep && a.ear == b.ear
+                && a.stereo == b.stereo && exactlyEqual(a.lowCut, b.lowCut) && exactlyEqual(a.highCut, b.highCut)
+                && a.slope == b.slope;
+        };
+        if (!wagonPrimed || !exactlyEqual(simTime, lastWagonTime) || !exactlyEqual(desat, lastWagonDesat) || !sameDerived(m, lastWagonDerived))
+        {
+            const auto fx = rust::wagon::deriveEffects(readWagonParams());
+            const auto& g = wagon.frame(fx, simTime, desat);
+            int top = rust::wagon::ROWS, bottom = -1;
+            if (!wagonPrimed)
             {
-                if (std::memcmp(g.glyph + r * cols, drawnWagon->glyph + r * cols, (size_t) cols) != 0
-                    || std::memcmp(g.ink + 3 * r * cols, drawnWagon->ink + 3 * r * cols, (size_t) (3 * cols)) != 0)
+                top = 0;
+                bottom = rust::wagon::ROWS - 1;
+                wagonPrimed = true;
+            }
+            else
+            {
+                constexpr int cols = rust::wagon::COLS;
+                for (int r = 0; r < rust::wagon::ROWS; ++r)
                 {
-                    top = jmin(top, r);
-                    bottom = r;
+                    if (std::memcmp(g.glyph + r * cols, drawnWagon->glyph + r * cols, (size_t) cols) != 0
+                        || std::memcmp(g.ink + 3 * r * cols, drawnWagon->ink + 3 * r * cols, (size_t) (3 * cols)) != 0)
+                    {
+                        top = jmin(top, r);
+                        bottom = r;
+                    }
                 }
             }
-        }
-        if (bottom >= 0)
-        {
-            *drawnWagon = g;
-            const float rowH = (float) vizArea().getHeight() / (float) rust::wagon::ROWS;
-            repaint(Rectangle<float>(0.0f, rowH * (float) top, (float) getWidth(), rowH * (float) (bottom + 1 - top)).getSmallestIntegerContainer());
+            lastWagonDerived = m;
+            lastWagonTime = simTime;
+            lastWagonDesat = desat;
+            if (bottom >= 0)
+            {
+                *drawnWagon = g;
+                const float rowH = (float) vizArea().getHeight() / (float) rust::wagon::ROWS;
+                repaint(Rectangle<float>(0.0f, rowH * (float) top, (float) getWidth(), rowH * (float) (bottom + 1 - top)).getSmallestIntegerContainer());
+            }
         }
 
         refreshSheets();

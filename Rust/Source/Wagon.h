@@ -923,10 +923,40 @@ struct Grid
     std::uint8_t ink[CELLS * 3] {};
 };
 
+// Desaturate all drawn cells in-place toward sRGB luminance (0 = full colour, 1 = pure grayscale).
+// Preserves #0d0d0d (13, 13, 13) paper floor; at amount >= 1.0 guarantees exact R == G == B for every cell.
+inline void desaturate(Grid& g, double amount)
+{
+    const double a = detail::clamp(amount, 0.0, 1.0);
+    if (a <= 0.0) return;
+    for (int i = 0; i < CELLS; ++i)
+    {
+        if (g.glyph[i] == CH_SPACE) continue;
+        const int o3 = i * 3;
+        const double r = (double) g.ink[o3];
+        const double gr = (double) g.ink[o3 + 1];
+        const double b = (double) g.ink[o3 + 2];
+        const double lum = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+        if (a >= 1.0)
+        {
+            const std::uint8_t l = detail::toInkByte((double) detail::jsRound(lum));
+            g.ink[o3] = l;
+            g.ink[o3 + 1] = l;
+            g.ink[o3 + 2] = l;
+        }
+        else
+        {
+            g.ink[o3]     = detail::toInkByte((double) detail::jsRound(r  + (lum - r)  * a));
+            g.ink[o3 + 1] = detail::toInkByte((double) detail::jsRound(gr + (lum - gr) * a));
+            g.ink[o3 + 2] = detail::toInkByte((double) detail::jsRound(b  + (lum - b)  * a));
+        }
+    }
+}
+
 class Engine
 {
 public:
-    const Grid& frame(const Fx& fx, double t)
+    const Grid& frame(const Fx& fx, double t, double desat = 0.0)
     {
         using namespace detail;
         const Scene& scene = sharedScene();
@@ -1850,6 +1880,9 @@ public:
                 }
             }
         }
+
+        if (desat > 0.0)
+            desaturate(grid, desat);
 
         return grid;
     }
