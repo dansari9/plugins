@@ -61,6 +61,15 @@ struct Curve
     static constexpr double RESO_SPAN = 14.0;
     static constexpr double RESO_RAMP = 0.08;
     static constexpr int FILTER_SLOPE = 3; // 24 dB/oct
+
+    // Drive auto-gain compensation (dB, smooth monotonic soft-saturation + gentle level-aware trim)
+    static constexpr double DRIVE_COMP_MAX = 17.2;
+    static constexpr double DRIVE_COMP_SCALE = 18.0;
+    static constexpr double DRIVE_TRIM_MAX = 3.0;       // max level-aware trim in dB (+-3 dB)
+    static constexpr double DRIVE_TRIM_SCALE = 14.0;    // preamp dB scale for level-aware trim engagement
+    static constexpr double DRIVE_ENV_TAU = 0.5;        // s per stage (2 cascaded 1-pole stages -> 1.0 s critically damped)
+    static constexpr double DRIVE_ENV_REF_DB = -16.5;   // nominal input RMS reference (dBFS)
+    static constexpr double DRIVE_ENV_GATE_DB = -36.0;  // active-signal gate floor (dBFS; prevents silence drift & denormals)
 };
 
 namespace detail
@@ -92,6 +101,30 @@ inline double snap01(double x, double lo, double hi) noexcept
     return clamp(std::floor(x * 10.0 + 0.5) / 10.0, lo, hi);
 }
 } // namespace detail
+
+// Smooth monotonic output compensation (dB, <= 0) for Drive (preamp 0..48 dB).
+// Applied to the wet path before dry/wet mix so perceived loudness stays roughly steady
+// without ducking dry signal at Mix < 100%.
+inline double driveCompDb(double preamp) noexcept
+{
+    using namespace detail;
+    const double d = clamp(finite(preamp, 0.0), 0.0, 48.0);
+    if (d <= 0.0)
+        return 0.0;
+    return -Curve::DRIVE_COMP_MAX * std::tanh(d / Curve::DRIVE_COMP_SCALE);
+}
+
+// Smooth monotonic [0, 1] engagement weight for the +-3 dB level-aware input trim.
+// Exact 0.0 at preamp <= 0 so Drive 0% is bit-identical to uncompensated output.
+inline double driveTrimWeight(double preamp) noexcept
+{
+    using namespace detail;
+    const double d = clamp(finite(preamp, 0.0), 0.0, 48.0);
+    if (d <= 0.0)
+        return 0.0;
+    const double t = std::tanh(d / Curve::DRIVE_TRIM_SCALE);
+    return t * t;
+}
 
 struct MacroInput
 {

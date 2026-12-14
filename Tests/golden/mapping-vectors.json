@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "tolerance": 0.000001,
   "curve": {
     "BITS_HI": 16,
@@ -42,7 +42,14 @@
     "RESO_BASE": 18,
     "RESO_SPAN": 14,
     "RESO_RAMP": 0.08,
-    "FILTER_SLOPE": 3
+    "FILTER_SLOPE": 3,
+    "DRIVE_COMP_MAX": 17.2,
+    "DRIVE_COMP_SCALE": 18,
+    "DRIVE_TRIM_MAX": 3,
+    "DRIVE_TRIM_SCALE": 14,
+    "DRIVE_ENV_TAU": 0.5,
+    "DRIVE_ENV_REF_DB": -16.5,
+    "DRIVE_ENV_GATE_DB": -36
   },
   "derive": [
     {
@@ -4428,6 +4435,358 @@
         "lossStyle": 1,
         "djFilter": 0
       }
+    }
+  ],
+  "defaultLossStyle": 2,
+  "driveComp": [
+    {
+      "tag": "drive_0pct",
+      "preamp": 0,
+      "compDb": 0,
+      "compGain": 1,
+      "trimWeight": 0
+    },
+    {
+      "tag": "drive_0.1db",
+      "preamp": 0.1,
+      "compDb": -0.09555457248584494,
+      "compGain": 0.989059164393209,
+      "trimWeight": 0.00005101867282540399
+    },
+    {
+      "tag": "drive_1db",
+      "preamp": 1,
+      "compDb": -0.9545736858752534,
+      "compGain": 0.8959242993016332,
+      "trimWeight": 0.005084736975748784
+    },
+    {
+      "tag": "drive_2.4db",
+      "preamp": 2.4,
+      "compDb": -2.279839160323108,
+      "compGain": 0.7691446826776629,
+      "trimWeight": 0.02882143847065929
+    },
+    {
+      "tag": "drive_10pct",
+      "preamp": 4.8,
+      "compDb": -4.480951668370645,
+      "compGain": 0.5969698760735783,
+      "trimWeight": 0.10891699054438284
+    },
+    {
+      "tag": "drive_6db",
+      "preamp": 6,
+      "compDb": -5.530019085544111,
+      "compGain": 0.5290528347181471,
+      "trimWeight": 0.1633184217873164
+    },
+    {
+      "tag": "drive_20pct",
+      "preamp": 9.6,
+      "compDb": -8.392309701571676,
+      "compGain": 0.38052615683010077,
+      "trimWeight": 0.3542889024448955
+    },
+    {
+      "tag": "drive_12db",
+      "preamp": 12,
+      "compDb": -10.023866659984055,
+      "compGain": 0.3153600436161081,
+      "trimWeight": 0.4827229589696777
+    },
+    {
+      "tag": "drive_30pct",
+      "preamp": 14.4,
+      "compDb": -11.421432448607005,
+      "compGain": 0.268490162392091,
+      "trimWeight": 0.5980466430445406
+    },
+    {
+      "tag": "drive_18db",
+      "preamp": 18,
+      "compDb": -13.099419482439155,
+      "compGain": 0.2213242625746615,
+      "trimWeight": 0.736163934274459
+    },
+    {
+      "tag": "drive_40pct",
+      "preamp": 19.2,
+      "compDb": -13.557075699084423,
+      "compGain": 0.20996466581085654,
+      "trimWeight": 0.7726715129385888
+    },
+    {
+      "tag": "drive_50pct",
+      "preamp": 24,
+      "compDb": -14.965060581973955,
+      "compGain": 0.17854470327700434,
+      "trimWeight": 0.8782899667029561
+    },
+    {
+      "tag": "drive_60pct",
+      "preamp": 28.8,
+      "compDb": -15.852699135791307,
+      "compGain": 0.1612000021310602,
+      "trimWeight": 0.9367337027005204
+    },
+    {
+      "tag": "drive_70pct",
+      "preamp": 33.6,
+      "compDb": -16.396604633191988,
+      "compGain": 0.15141530243419238,
+      "trimWeight": 0.9676162256586821
+    },
+    {
+      "tag": "drive_36db",
+      "preamp": 36,
+      "compDb": -16.58127437730405,
+      "compGain": 0.14823005888514212,
+      "trimWeight": 0.9769066539256812
+    },
+    {
+      "tag": "drive_80pct",
+      "preamp": 38.4,
+      "compDb": -16.724096930451154,
+      "compGain": 0.14581263340512357,
+      "trimWeight": 0.9835543443679325
+    },
+    {
+      "tag": "drive_90pct",
+      "preamp": 43.2,
+      "compDb": -16.9192075523313,
+      "compGain": 0.14257376632895816,
+      "trimWeight": 0.9916817747390615
+    },
+    {
+      "tag": "drive_100pct",
+      "preamp": 48,
+      "compDb": -17.03471650068171,
+      "compGain": 0.14069030624033296,
+      "trimWeight": 0.9958011777954279
+    },
+    {
+      "tag": "drive_neg_clamp",
+      "preamp": -5,
+      "compDb": 0,
+      "compGain": 1,
+      "trimWeight": 0
+    },
+    {
+      "tag": "drive_over_clamp",
+      "preamp": 60,
+      "compDb": -17.03471650068171,
+      "compGain": 0.14069030624033296,
+      "trimWeight": 0.9958011777954279
+    }
+  ],
+  "detectorParity": [
+    {
+      "sampleRate": 44100,
+      "checkpoints": [
+        {
+          "timeSec": 0.25,
+          "sampleIndex": 11024,
+          "driveEnv1": 0.013971999431178318,
+          "driveEnv2": 0.020457852074161117,
+          "trimGain24Db": 0.9613013504071506,
+          "trimGain48Db": 0.9561236467401373
+        },
+        {
+          "timeSec": 0.5,
+          "sampleIndex": 22049,
+          "driveEnv1": 0.008867915372788478,
+          "driveEnv2": 0.01673565233748667,
+          "trimGain24Db": 0.8810901896092451,
+          "trimGain48Db": 0.8651805966962709
+        },
+        {
+          "timeSec": 1,
+          "sampleIndex": 44099,
+          "driveEnv1": 0.0038944443105285442,
+          "driveEnv2": 0.009683201666248382,
+          "trimGain24Db": 0.7434917126912866,
+          "trimGain48Db": 0.7091720681096048
+        },
+        {
+          "timeSec": 1.25,
+          "sampleIndex": 55124,
+          "driveEnv1": 0.02718833688507032,
+          "driveEnv2": 0.012746104028693082,
+          "trimGain24Db": 0.7844248048569886,
+          "trimGain48Db": 0.7555818222167021
+        },
+        {
+          "timeSec": 1.5,
+          "sampleIndex": 66149,
+          "driveEnv1": 0.04131679691558953,
+          "driveEnv2": 0.021667918050275542,
+          "trimGain24Db": 0.9857752319905975,
+          "trimGain48Db": 0.9838720225954483
+        },
+        {
+          "timeSec": 2,
+          "sampleIndex": 88199,
+          "driveEnv1": 0.05508371107927342,
+          "driveEnv2": 0.03984345080969943,
+          "trimGain24Db": 1.2934099368754726,
+          "trimGain48Db": 1.3326668546770437
+        },
+        {
+          "timeSec": 2.5,
+          "sampleIndex": 110249,
+          "driveEnv1": 0.05508371107927342,
+          "driveEnv2": 0.0494771326479899,
+          "trimGain24Db": 1.3623275863304383,
+          "trimGain48Db": 1.4108053728201728
+        },
+        {
+          "timeSec": 3,
+          "sampleIndex": 132299,
+          "driveEnv1": 0.03441558142123564,
+          "driveEnv2": 0.04438113376855716,
+          "trimGain24Db": 1.35833245853286,
+          "trimGain48Db": 1.4062757150566823
+        }
+      ]
+    },
+    {
+      "sampleRate": 48000,
+      "checkpoints": [
+        {
+          "timeSec": 0.25,
+          "sampleIndex": 11999,
+          "driveEnv1": 0.01397199943116838,
+          "driveEnv2": 0.020457864023638934,
+          "trimGain24Db": 0.9613015956107115,
+          "trimGain48Db": 0.9561239247508216
+        },
+        {
+          "timeSec": 0.5,
+          "sampleIndex": 23999,
+          "driveEnv1": 0.008867915372776116,
+          "driveEnv2": 0.01673566683292982,
+          "trimGain24Db": 0.8810905184745107,
+          "trimGain48Db": 0.8651809695622164
+        },
+        {
+          "timeSec": 1,
+          "sampleIndex": 47999,
+          "driveEnv1": 0.0038944443105193797,
+          "driveEnv2": 0.00968321233139025,
+          "trimGain24Db": 0.7434917126912866,
+          "trimGain48Db": 0.7091720681096048
+        },
+        {
+          "timeSec": 1.25,
+          "sampleIndex": 59999,
+          "driveEnv1": 0.027188336885092947,
+          "driveEnv2": 0.01274607742043682,
+          "trimGain24Db": 0.7844241131282207,
+          "trimGain48Db": 0.7555810379377647
+        },
+        {
+          "timeSec": 1.5,
+          "sampleIndex": 71999,
+          "driveEnv1": 0.04131679691562022,
+          "driveEnv2": 0.021667881849359607,
+          "trimGain24Db": 0.9857745101869471,
+          "trimGain48Db": 0.9838712042177457
+        },
+        {
+          "timeSec": 2,
+          "sampleIndex": 95999,
+          "driveEnv1": 0.05508371107929712,
+          "driveEnv2": 0.03984342273120896,
+          "trimGain24Db": 1.2934095240150185,
+          "trimGain48Db": 1.3326663865777348
+        },
+        {
+          "timeSec": 2.5,
+          "sampleIndex": 119999,
+          "driveEnv1": 0.05508371107929712,
+          "driveEnv2": 0.049477122318514324,
+          "trimGain24Db": 1.3623275863304383,
+          "trimGain48Db": 1.4108053728201728
+        },
+        {
+          "timeSec": 3,
+          "sampleIndex": 143999,
+          "driveEnv1": 0.034415581421225215,
+          "driveEnv2": 0.04438115212901886,
+          "trimGain24Db": 1.3583327143279962,
+          "trimGain48Db": 1.406276005076047
+        }
+      ]
+    },
+    {
+      "sampleRate": 96000,
+      "checkpoints": [
+        {
+          "timeSec": 0.25,
+          "sampleIndex": 23999,
+          "driveEnv1": 0.013971999431172367,
+          "driveEnv2": 0.0204579315847305,
+          "trimGain24Db": 0.9613029819645245,
+          "trimGain48Db": 0.9561254965924824
+        },
+        {
+          "timeSec": 0.5,
+          "sampleIndex": 47999,
+          "driveEnv1": 0.008867915372780968,
+          "driveEnv2": 0.016735748788679127,
+          "trimGain24Db": 0.8810923778423239,
+          "trimGain48Db": 0.8651830777050034
+        },
+        {
+          "timeSec": 1,
+          "sampleIndex": 95999,
+          "driveEnv1": 0.003894444310522961,
+          "driveEnv2": 0.009683272631064409,
+          "trimGain24Db": 0.7434917126912866,
+          "trimGain48Db": 0.7091720681096048
+        },
+        {
+          "timeSec": 1.25,
+          "sampleIndex": 119999,
+          "driveEnv1": 0.027188336885084062,
+          "driveEnv2": 0.012745926980235182,
+          "trimGain24Db": 0.7844202021550368,
+          "trimGain48Db": 0.7555766036941203
+        },
+        {
+          "timeSec": 1.5,
+          "sampleIndex": 143999,
+          "driveEnv1": 0.041316796915607995,
+          "driveEnv2": 0.02166767717315281,
+          "trimGain24Db": 0.9857704291729738,
+          "trimGain48Db": 0.9838665771826258
+        },
+        {
+          "timeSec": 2,
+          "sampleIndex": 191999,
+          "driveEnv1": 0.05508371107928817,
+          "driveEnv2": 0.039843263978188465,
+          "trimGain24Db": 1.2934071897399264,
+          "trimGain48Db": 1.3326637399872303
+        },
+        {
+          "timeSec": 2.5,
+          "sampleIndex": 239999,
+          "driveEnv1": 0.05508371107928817,
+          "driveEnv2": 0.04947706391653233,
+          "trimGain24Db": 1.3623275863304383,
+          "trimGain48Db": 1.4108053728201728
+        },
+        {
+          "timeSec": 3,
+          "sampleIndex": 287999,
+          "driveEnv1": 0.03441558142123003,
+          "driveEnv2": 0.04438125593704419,
+          "trimGain24Db": 1.358334160564488,
+          "trimGain48Db": 1.406277644812417
+        }
+      ]
     }
   ]
 }

@@ -132,6 +132,8 @@ public:
     void loadUserPreset(const juce::String& name);
     bool codecOn() const;
     rust::macros::Derived derivedParams() const;
+    struct DriveEnvState { double env1 = 0, env2 = 0, ref = 0; };
+    DriveEnvState driveEnvState() const;
     void values(float* to) const;
     int abSlot() const { return ab.load(); }
     void selectAb(int slot);
