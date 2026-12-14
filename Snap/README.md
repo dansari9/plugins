@@ -1,6 +1,6 @@
 # snap
 
-A one-screen drum multi-FX by daveydidit. Version 0.6.0. Mono or stereo.
+A one-screen drum multi-FX by daveydidit. Version 0.6.1. Mono or stereo.
 
 The 0.2 chain is six modules plus a master section, with one **Magnitude** macro that scales the
 module amounts and the master's continuous controls toward neutral:
@@ -30,6 +30,10 @@ The editor is one screen (1440 x 840 at 100 %, resizable 75–200 % from the cor
 reorder), the amount row (on/off, the big dial, hover for the lock), and the master strip, one group under each column (0.5.1: no bottom bar; snapshots A and B sit in the top bar). Every dial and fader: drag (Shift finer), Alt/Cmd-click resets,
 double-click types a value with units, the wheel nudges, right-click opens a menu. The preset name lists the
 presets; **browse** in the list opens the browser over the module columns: click a row to audition, ok keeps it, cancel goes back.
+
+## 0.6.1
+
+- drive: cleaner saturation. Every mode except crumble now runs antialiased (2x halfband plus ADAA, no added latency), so pushed hats and snares lose the metallic hash, and pocket, reel and glow no longer roll the top off. crumble is unchanged.
 
 ## 0.6.0
 
