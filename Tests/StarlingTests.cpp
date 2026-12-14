@@ -1,6 +1,7 @@
 #include "Starling.h"
 #include "BinaryData.h"
 #include <juce_cryptography/juce_cryptography.h>
+#include <juce_dsp/juce_dsp.h>
 #include <cstdlib>
 #include <functional>
 #include <iomanip>
@@ -66,7 +67,9 @@ static const Contract contract[] {
     {"band",0,100,0},{"centre",100,12000,1200},{"spectra",0,100,0},{"space",0,1,0,"pan,binaural"},{"width",0,200,100},
     {"feedback",0,95,0},{"filter",-100,100,0},{"sprayDir",0,2,0,"both,back,ahead"},{"onset",0,1,0,"ramp,full"},
     // 0.4.2, appended (version hint 3)
-    {"pitchSnap",0,1,0,"semi,free"}
+    {"pitchSnap",0,1,0,"semi,free"},
+    // 0.5.0, appended (version hint 4)
+    {"backwards",0,1,0,""}
 };
 static_assert(std::size(contract)==starling::numParams);
 static void set(Proc& p, const char* id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); }
@@ -168,7 +171,7 @@ static void testContract()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
     CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.4.6" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.5.0" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
     CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
@@ -176,7 +179,7 @@ static void testContract()
     {
         const auto& c=contract[i];
         auto* q=dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[i]);
-        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:3) && q->isAutomatable());
+        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:i<starling::numParamsV3?3:4) && q->isAutomatable());
         CHECK(q->getNormalisableRange().start==c.lo && q->getNormalisableRange().end==c.hi && get(p,c.id)==c.def);
         if(auto* choice=dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c.choices && choice->choices.joinIntoString(",")==c.choices);
         else if(dynamic_cast<juce::AudioParameterBool*>(q)) CHECK(c.choices && juce::String(c.choices).isEmpty());
@@ -346,6 +349,15 @@ static void testState()
     CHECK(ab.apvts.getParameter("mix")->getValue()==.25f && ab.apvts.getParameter("chaos")->getValue()==.25f);
     for(int k=starling::numParamsV1;k<starling::numParamsV2;++k)CHECK(get(ab,contract[k].id)==contract[k].def);
     CHECK(get(ab,"pitchSnap")==(std::abs(get(ab,"pitch")-std::round(get(ab,"pitch")))<.005f?0:1));
+    // A 0.4.2-0.4.6 A/B slot holds 39 values: backwards defaults to off (0) on load.
+    {
+        juce::StringArray slot39;
+        for(int k=0;k<starling::numParamsV3;++k)slot39.add(juce::String(ab.apvts.getParameter(contract[k].id)->convertTo0to1(contract[k].def),9));
+        Proc v3;set(v3,"backwards",1);
+        load(v3,blob("<SILT stateVersion=\"2\" slotB=\"4;"+slot39.joinIntoString(",")+"\"/>"));
+        CHECK(get(v3,"backwards")==0);
+        v3.selectAb(1);CHECK(get(v3,"backwards")==0);
+    }
     ab.selectAb(0);CHECK(get(ab,"scan")==-50 && get(ab,"centre")==300);
 }
 struct Gestures : juce::AudioProcessorListener
@@ -375,11 +387,11 @@ static void testPitchSnap()
     CHECK(grainPitch({{"pitch",7.3f}})==7 && std::abs(grainPitch({{"pitch",7.3f},{"pitchSnap",1}})-7.3f)<1e-4f);
     CHECK(render({{"pitch",7.3f}})==render({{"pitch",7}}) && !(render({{"pitch",7.3f},{"pitchSnap",1}})==render({{"pitch",7},{"pitchSnap",1}})));
     CHECK(render({{"pitch",7},{"pitchSnap",1}})==render({{"pitch",7}})); // on a semitone both modes sound alike
-    // scale keeps its own job: with no spread it leaves a free pitch between semitones alone, and with detune it snaps.
+    // 0.5.0: detune and scale spread are removed; even with detune/scale set in an old session, pitch stays exact.
     CHECK(std::abs(grainPitch({{"pitch",7.3f},{"pitchSnap",1},{"scale",1}})-7.3f)<1e-4f);
     {
         Proc p;set(p,{{"pitch",7.3f},{"pitchSnap",1},{"scale",1},{"detune",3}});prepare(p);
-        for(int k=0;k<20;++k){run(p,4800);const float st=p.feed.lastPitch.load();CHECK(std::abs(st-std::round(st))<1e-4f);}
+        for(int k=0;k<20;++k){run(p,4800);const float st=p.feed.lastPitch.load();CHECK(std::abs(st-7.3f)<1e-4f);}
     }
     // Sessions and preset files from before 0.4.2 have no pitchSnap.
     Proc p;
@@ -416,36 +428,32 @@ static void testPitchSnap()
     // Every factory preset pitches on a semitone in semi; nudge keeps semi's pitch whole.
     for(int i=0;i<starling::numPresets;++i){p.setCurrentProgram(i);CHECK(get(p,"pitchSnap")==0);}
     for(int seed=1;seed<40;++seed){Proc n;set(n,"pitch",5);n.nudge(seed);CHECK(get(n,"pitch")==std::round(get(n,"pitch")));}
-    // The editor (notes3b): semi / free live in the scale list, free · semi · chromatic · major · minor · pentatonic, one
-    // column under "scale"; the separate semi free row is gone. free / semi are scale free with pitchSnap free / semi, a
-    // scale sets pitchSnap semi. In semi the pitch dial lands on semitones, in free it is continuous.
+    // 0.5.0 editor: detune and scale are hidden (still registered in APVTS); snap shows semi / free directly on pitchSnap.
     {
         Proc e;std::unique_ptr<juce::AudioProcessorEditor> editor(e.createEditor());
         auto& timer=dynamic_cast<juce::Timer&>(*editor);timer.stopTimer();
-        CHECK(find(*editor,"pitchSnap:0")==nullptr && find(*editor,"pitchSnap:1")==nullptr);
-        std::array<juce::Button*,6> keys{};
-        for(int i=0;i<6;++i)keys[(size_t)i]=dynamic_cast<juce::Button*>(find(*editor,"scale:"+juce::String(i)));
-        auto *pitch=find(*editor,"pitch");
-        const bool all=pitch && std::all_of(keys.begin(),keys.end(),[](auto* k){return k!=nullptr;});
+        CHECK(find(*editor,"detune")==nullptr && e.apvts.getParameter("detune")!=nullptr);
+        for(int i=0;i<6;++i)CHECK(find(*editor,"scale:"+juce::String(i))==nullptr);
+        CHECK(e.apvts.getParameter("scale")!=nullptr);
+        auto* semiBtn=dynamic_cast<juce::Button*>(find(*editor,"pitchSnap:0"));
+        auto* freeBtn=dynamic_cast<juce::Button*>(find(*editor,"pitchSnap:1"));
+        auto* pitch=find(*editor,"pitch");
+        const bool all=pitch && semiBtn && freeBtn;
         CHECK(all);
         if(all)
         {
-            for(int i=1;i<6;++i)CHECK(keys[(size_t)i]->getX()==keys[0]->getX() && keys[(size_t)i]->getY()>keys[(size_t)i-1]->getY());
-            const auto click=[&](int i){keys[(size_t)i]->triggerClick();for(int k=0;k<20;++k)juce::MessageManager::getInstance()->runDispatchLoopUntil(5);};
-            const auto shown=[&]{return std::make_pair((int)get(e,"scale"),(int)get(e,"pitchSnap"));};
-            CHECK(shown()==std::make_pair(0,0)); // a new instance: semi
+            CHECK(semiBtn->getX()==freeBtn->getX() && freeBtn->getY()>semiBtn->getY());
+            const auto click=[&](juce::Button* b){b->triggerClick();for(int k=0;k<20;++k)juce::MessageManager::getInstance()->runDispatchLoopUntil(5);};
+            CHECK(get(e,"pitchSnap")==0); // a new instance: semi
             set(e,"pitch",12);
             CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(e,"pitch")==13);
             CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && pitch->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && get(e,"pitch")==11);
             timer.timerCallback();
-            click(0);CHECK(shown()==std::make_pair(0,1)); // free
+            click(freeBtn);CHECK(get(e,"pitchSnap")==1); // free
             dynamic_cast<juce::Timer*>(pitch)->timerCallback();
             CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(e,"pitch")>11 && get(e,"pitch")<12);
-            click(3);CHECK(shown()==std::make_pair(2,0)); // major: semi pitch, major spread
-            click(2);CHECK(shown()==std::make_pair(1,0)); // chromatic
-            click(5);CHECK(shown()==std::make_pair(4,0)); // pentatonic
-            click(1);CHECK(shown()==std::make_pair(0,0)); // semi
-            click(0);CHECK(shown()==std::make_pair(0,1));
+            click(semiBtn);CHECK(get(e,"pitchSnap")==0); // semi
+            click(freeBtn);CHECK(get(e,"pitchSnap")==1);
         }
     }
 }
@@ -460,7 +468,7 @@ static void testPresets()
     for(int i=0;i<starling::numPresets;++i)
     {
         p.setCurrentProgram(i);CHECK(p.getProgramName(i)==names[i] && p.getCurrentProgram()==i);
-        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0);
+        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?3.5f:i==13?9.5f:i==17?-1.5f:0) && get(p,"freeze")==0);
     }
     p.setCurrentProgram(0),set(p,"pitch",7);
     const auto before=params(p);
@@ -617,7 +625,7 @@ static void testTimingAndMidi()
         CHECK(p.feed.lastLength==(mode==1?4800:9600));
     }
     set(p,plain),set(p,{{"chaos",100},{"density",64}}),prepare(p);
-    Run notes;notes.perBlock=[&](int){if(p.feed.fired>0){const float st=p.feed.lastPitch;CHECK(std::abs(st-std::round(st))<1e-6f);}};run(p,48000,64,notes);
+    Run notes;notes.perBlock=[&](int t){if(t>0 && p.feed.fired>0){const float st=p.feed.lastPitch;CHECK(std::abs(st)<1e-6f);}};run(p,48000,64,notes);
     for(double fs:{44100.0,48000.0,96000.0})for(double bpm:{60.0,90.0,180.0})for(int hold:{0,1})
     {
         set(p,plain),set(p,{{"trigger",2},{"sizeSync",0},{"size",4000},{"freeze",(float)hold}}),prepare(p,fs);
@@ -699,7 +707,34 @@ static void testGrainFeatures()
         size_t at=48000;for(size_t i=at;i<a.l.size();++i)if(std::abs(a.l[i])>std::abs(a.l[at]))at=i;
         CHECK(std::abs((int)at-48000-(reverse>0?7200:2400))<=2);
     }
-    // The window of one 4800-sample grain: tilt moves its peak; shape goes bell -> flat top -> rectangle (1 ms edges).
+    // 0.5.0: backwards toggle reverses every grain (even with reverse=0, chaos=0) in both shift and tape modes.
+    for(int mode:{0,1}) for(float bw:{0.0f,1.0f})
+    {
+        Proc p;set(p,plain),set(p,{{"trigger",2},{"pitchMode",(float)mode},{"size",200},{"position",500},{"reverse",0},{"backwards",bw}}),prepare(p);
+        Run r;r.input=[](int i,int){return i==26400?.5f:0.0f;};r.side=[](int,int){return 0.0f;};
+        r.events={{48000,juce::MidiMessage::noteOn(1,60,(juce::uint8)127)}};
+        const auto a=run(p,57600,512,r);
+        size_t at=48000;for(size_t i=at;i<a.l.size();++i)if(std::abs(a.l[i])>std::abs(a.l[at]))at=i;
+        CHECK(std::abs((int)at-48000-(bw>0.5f?7200:2400))<=2);
+    }
+    // Backwards stress: long 4 s reversed grains at position 0, live and frozen, stay clean and block-size identical.
+    for(int mode:{0,1}) for(bool frozen:{false,true})
+    {
+        Audio ref;
+        for(int block:{512,17})
+        {
+            Proc p;set(p,plain),set(p,{{"backwards",1},{"size",4000},{"position",0},{"pitch",24},{"pitchMode",(float)mode},{"density",32},{"scatter",100}}),prepare(p);
+            run(p,194000,block);
+            if(frozen)set(p,"freeze",1);
+            Run r;r.offset=194000;
+            const auto out=run(p,24000,block,r);
+            for(float s:out.l)CHECK(std::isfinite(s) && std::fpclassify(s)!=FP_SUBNORMAL);
+            CHECK(maxStep(out)<0.25);
+            if(block==512)ref=out;else CHECK(out==ref);
+        }
+    }
+    // 0.5.0 window of one 4800-sample (100 ms) grain:
+    // shape 0% = full Hann cloud; 50% = monotonic half-duty pluck; 100% = quarter-duty percussive expodec (>= 1.5 ms raised-cosine attack, silent gap).
     const auto window=[](const Settings& s)
     {
         Proc p;set(p,plain),set(p,{{"trigger",2},{"size",100}}),set(p,s),prepare(p);
@@ -710,13 +745,18 @@ static void testGrainFeatures()
         return w;
     };
     const auto peak=[](const std::vector<float>& w){return (int)std::distance(w.begin(),std::max_element(w.begin(),w.end()));};
-    const auto flat=[](const std::vector<float>& w){return std::count_if(w.begin(),w.end(),[](float x){return x>.999f;});};
-    const auto bell=window({}),pluck=window({{"tilt",-100}}),swell=window({{"tilt",100}}),top=window({{"shape",50}}),rect=window({{"shape",100}});
-    std::cout<<"Window peaks: bell "<<peak(bell)<<" pluck "<<peak(pluck)<<" swell "<<peak(swell)<<"; flat samples "<<flat(bell)<<" / "<<flat(top)<<" / "<<flat(rect)<<"\n";
-    CHECK(std::abs(peak(bell)-2399)<=2 && std::abs(peak(pluck)-95)<=2 && std::abs(peak(swell)-4703)<=2);
-    // 0.4: shape narrows the window to 3/4 of the grain at 50 % and 1/2 at 100 % (square, 1 ms edges), silent after it
-    CHECK(flat(bell)<200 && flat(top)>450 && flat(top)<800 && flat(rect)>=2399-2*48-2 && flat(rect)<=2400 && rect.front()<.05f && rect.back()<=0.001f);
-    CHECK(top[3700]<=0.001f && top[3500]>0.001f); // 3/4 of the grain
+    const auto energy=[](const std::vector<float>& w){double e=0;for(float x:w)e+=(double)x*x;return e;};
+    const auto maxSlope=[](const std::vector<float>& w){double m=0;for(size_t i=1;i<w.size();++i)m=std::max(m,(double)std::abs(w[i]-w[i-1]));return m;};
+    const auto bell=window({}),mid=window({{"shape",50}}),sharp=window({{"shape",100}}),pluck=window({{"tilt",-100}}),swell=window({{"tilt",100}});
+    std::cout<<"Window peaks: bell "<<peak(bell)<<" mid "<<peak(mid)<<" sharp "<<peak(sharp)<<" pluck "<<peak(pluck)<<" swell "<<peak(swell)
+             <<"; energy "<<energy(bell)<<" / "<<energy(mid)<<" / "<<energy(sharp)<<"; maxSlope sharp "<<maxSlope(sharp)<<"\n";
+    CHECK(std::abs(peak(bell)-2399)<=2 && std::abs(peak(pluck)-71)<=2 && std::abs(peak(swell)-4727)<=2);
+    CHECK(peak(sharp)>=68 && peak(sharp)<=76); // ~1.5 ms raised-cosine attack (never < 1 ms)
+    CHECK(peak(mid)>peak(sharp) && peak(mid)<peak(bell)); // monotonic attack progression
+    CHECK(energy(bell)>2*energy(mid) && energy(mid)>2*energy(sharp)); // monotonic narrowing
+    CHECK(mid[2500]<=0.001f && mid[2200]>0.001f); // 50%: duty 0.50 (2400 samples active)
+    CHECK(sharp[1250]<=0.001f && sharp[300]>0.05f && sharp[600]<0.15f); // 100%: duty 0.25 (1200 active) + fast exponential decay
+    CHECK(maxSlope(sharp)<0.03 && maxSlope(pluck)<0.03 && maxSlope(swell)<0.03); // smooth raised-cosine edges, never clicky
     // Grain events: pitch, fire time and where each grain starts reading (capture frames).
     struct Grain{float pitch;juce::int64 frame;double start,back;};
     const auto grains=[](const Settings& s,int samples=48000)
@@ -730,21 +770,13 @@ static void testGrainFeatures()
         }
         return out;
     };
-    const auto inScale=[](float st,int mask){const int n=(int)std::lround(st);return std::abs(st-(float)n)<1e-4f && ((mask>>((n%12+12)%12))&1);};
-    for(auto [scale,mask]:{std::pair{0,0},{1,0xfff},{2,0xab5},{3,0x5ad},{4,0x295}})
+    // 0.5.0: detune, chaos and scale never introduce pitch deviation from the pitch knob.
+    for(int scale:{0,1,2,3,4})
     {
-        float lo=0,hi=0;bool fractional=false;
-        for(const auto& g:grains({{"detune",12},{"scale",(float)scale}}))
-        {
-            lo=std::min(lo,g.pitch),hi=std::max(hi,g.pitch),fractional|=std::abs(g.pitch-std::round(g.pitch))>.01f;
-            CHECK(std::abs(g.pitch)<=12.0f+(scale?2:0));
-            if(scale)CHECK(inScale(g.pitch,mask));
-        }
-        CHECK(hi-lo>12 && fractional==(scale==0));
-        // Chaos alone keeps 0.1.0's semitone rounding in free, and snaps to the chosen scale otherwise.
-        for(const auto& g:grains({{"chaos",40},{"scale",(float)scale}}))CHECK(inScale(g.pitch,scale?mask:0xfff));
+        for(const auto& g:grains({{"detune",12},{"scale",(float)scale}}))CHECK(std::abs(g.pitch)<1e-4f);
+        for(const auto& g:grains({{"chaos",100},{"scale",(float)scale}}))CHECK(std::abs(g.pitch)<1e-4f);
     }
-    for(const auto& g:grains({{"pitch",3.5f},{"scale",2},{"pitchSnap",1}}))CHECK(g.pitch==3.5f); // no spread: no snap (free pitch)
+    for(const auto& g:grains({{"pitch",3.5f},{"scale",2},{"pitchSnap",1}}))CHECK(g.pitch==3.5f); // free pitch stays exact
     // Drop silences a share of the clock's grains; the rest keep their ticks.
     const auto all=grains({}),half=grains({{"drop",50}});
     CHECK(grains({{"drop",100}}).empty() && half.size()>all.size()/4 && half.size()<all.size()*3/4);
@@ -838,12 +870,15 @@ static void testHeadsAndLock()
 {
     struct Fired{float pitch;juce::int64 frame;};
     const auto fired=[](Proc& p){std::vector<Fired> out;for(juce::int64 i=0;i<p.feed.events;++i){auto& e=p.feed.history[(size_t)i%starling::Feed::historySize];out.push_back({e.pitch,e.frame});}return out;};
-    // Heads deal the shared clock round-robin; each head adds its harmony interval (major: 0 4 7 12).
+    // 0.5.0: Heads deal the shared clock round-robin; harmony 0 is unison (0 0 0 0) and 1..4 are strictly octaves (0 12 -12 24).
+    for(int h=0;h<5;++h)
     {
-        Proc p;set(p,plain),set(p,{{"density",64},{"size",20},{"heads",3},{"harmony",3}}),prepare(p);run(p,24000); // 4 heads
+        Proc p;set(p,plain),set(p,{{"density",64},{"size",20},{"heads",3},{"harmony",(float)h}}),prepare(p);run(p,24000); // 4 heads
         const auto f=fired(p);CHECK(f.size()>20);
-        const float major[]{0,4,7,12};int first=0;while(f[0].pitch!=major[first])++first;
-        for(size_t k=0;k<f.size();++k)CHECK(f[k].pitch==major[((size_t)first+k)%4]);
+        const float expected[4]{0, h==0?0.0f:12.0f, h==0?0.0f:-12.0f, h==0?0.0f:24.0f};
+        int first=0;while(first<4 && f[0].pitch!=expected[first])++first;
+        CHECK(first<4);
+        for(size_t k=0;k<f.size();++k)CHECK(f[k].pitch==expected[((size_t)first+k)%4]);
     }
     // Held: each held note keeps its head; a middle note-off renumbers nothing; a new note takes the free head,
     // and with every head busy, the oldest note's.
@@ -1061,6 +1096,132 @@ static void testWindowAudible()
     CHECK(shape>=2 && tilt>=2);
 }
 
+// 0.5.0 (Phase 1 item 2): render a pure sine through every factory preset at several voice counts and assert
+// every grain and spectral energy sits strictly at input_pitch * 2^(pitch/12) * octaves (no fifths, no detune sidebands).
+static void testInTunePitch()
+{
+    constexpr double fs=48000.0;
+    constexpr int order=15, N=1<<order; // 32768 samples = 0.683 s, 1.46 Hz bin resolution
+    juce::dsp::FFT fft(order);
+    std::vector<float> buf(2*N), win(N);
+    for(int i=0;i<N;++i)win[(size_t)i]=(float)(0.5-0.5*std::cos(2*pi*i/(N-1)));
+    const auto makeSine=[](double freq){
+        Run s;
+        s.input=[freq](int i,int){return (float)(0.125*std::sin(2*pi*freq*i/fs));}; // -18 dBFS pure sine
+        s.side=s.input;
+        return s;
+    };
+    double worstNonOctaveDb=-200.0;
+    int checkedPresets=0;
+    for(int preset=0;preset<starling::numPresets;++preset)
+    {
+        for(int heads:{0,1,2,3})
+        {
+            for(int harm:{-1,0,2}) // -1 = preset's own harmony, 0 = unison, 2 = octave
+            {
+                Proc p;p.setCurrentProgram(preset);
+                if(heads!=juce::roundToInt(get(p,"heads")))set(p,"heads",(float)heads);
+                if(harm>=0)set(p,"harmony",(float)harm);
+                const double basePitch=get(p,"pitch");
+                // Grain size & shape determine window mainlobe bandwidth; ultra-percussive short grains (stutter/grit)
+                // use a 2.4 kHz sine so +-3 st (+-454 Hz) and fifths (+1196 Hz) sit cleanly outside the 3 ms pulse skirt.
+                const double sizeMs=get(p,"sizeSync")<0.5f ? 62.5 : (double)get(p,"size");
+                const double duty=std::pow(0.25,(double)get(p,"shape")/100.0);
+                const double activeSec=std::max(0.004, sizeMs*0.001*duty);
+                const double f0=activeSec<0.025 && std::abs(basePitch)<1.0 ? 2400.0 : 1000.0;
+                Run sine=makeSine(f0);
+                // Warm up 8 s when scan <= 0 (snapshot wraps at 8 s into live audio), else 4 s.
+                const int warm=(get(p,"scan")<=1.0f ? 8 : 4)*48000;
+                prepare(p,fs);
+                run(p,warm,512,sine);
+                Run tail=sine;tail.offset=warm;
+                const auto out=run(p,N,512,tail);
+                const auto evCount=p.feed.events.load();
+                for(auto i=std::max<juce::int64>(0,evCount-(juce::int64)starling::Feed::historySize);i<evCount;++i)
+                {
+                    const float gp=p.feed.history[(size_t)i%starling::Feed::historySize].pitch.load();
+                    const double diff=gp-basePitch;
+                    const double rem=std::abs(diff-12.0*std::round(diff/12.0));
+                    if(rem>1e-3)std::cerr<<"Pitch event failure preset "<<preset<<" ("<<p.getProgramName(preset)<<") heads "<<(heads+1)<<" harm "<<harm<<": gp="<<gp<<" base="<<basePitch<<"\n";
+                    CHECK(rem<1e-3);
+                }
+                // Spectral check on all presets except tone-lock synchronous synthesis ('organ', lock==2),
+                // where 261.6 Hz periodic grain triggering intentionally amplitude-modulates the input carrier.
+                if(juce::roundToInt(get(p,"lock"))==2)continue;
+                // Run FFT across all 19 non-tone presets x {1, 2, 4} voices at preset harmony & octave.
+                if(heads==2 || (harm==0 && heads>0))continue;
+                std::fill(buf.begin(),buf.end(),0.0f);
+                for(int i=0;i<N;++i)buf[(size_t)i]=0.5f*(out.l[(size_t)i]+out.r[(size_t)i])*win[(size_t)i];
+                fft.performFrequencyOnlyForwardTransform(buf.data());
+                const double target=f0*std::exp2(basePitch/12.0);
+                const double bandHz=std::max(55.0, 2.5/activeSec); // mainlobe + grain-clock AM tolerance around each octave
+                double octavePower=0, forbiddenPower=0, totalPower=0;
+                for(int b=1;b<N/2;++b)
+                {
+                    const double hz=b*fs/N;
+                    const double pw=(double)buf[(size_t)b]*buf[(size_t)b];
+                    totalPower+=pw;
+                    bool nearOctave=false;
+                    for(int oct=-4;oct<=4;++oct)
+                    {
+                        const double fOct=target*std::exp2((double)oct);
+                        if(fOct<20.0 || fOct>fs*0.48)continue;
+                        const double tol=std::max(bandHz, fOct*0.03); // +-0.5 st or mainlobe width
+                        if(std::abs(hz-fOct)<=tol){nearOctave=true;break;}
+                    }
+                    if(nearOctave)octavePower+=pw;
+                    else
+                    {
+                        // Check forbidden intervals specifically: fifths (+7 st), major/minor thirds (+3,+4 st), tritones (+6 st)
+                        for(int oct=-2;oct<=3;++oct)
+                            for(double badSt:{3.0, 4.0, 6.0, 7.0})
+                            {
+                                const double fBad=target*std::exp2(oct+badSt/12.0);
+                                if(fBad<40.0 || fBad>fs*0.45)continue;
+                                if(std::abs(12.0*std::log2(hz/fBad))<=0.25)forbiddenPower+=pw;
+                            }
+                    }
+                }
+                const double octShare=totalPower>0 ? octavePower/totalPower : 0;
+                const double badDb=10*std::log10((forbiddenPower+1e-30)/(octavePower+1e-30));
+                worstNonOctaveDb=std::max(worstNonOctaveDb,badDb);
+                ++checkedPresets;
+                const double minShare=activeSec<0.025 ? 0.78 : 0.92;
+                if(octShare<minShare || badDb>-18.0)
+                    std::cerr<<"Spectral pitch failure preset "<<preset<<" ("<<p.getProgramName(preset)<<") heads "<<(heads+1)
+                             <<" harm "<<harm<<": octShare="<<octShare<<" badDb="<<badDb<<"\n";
+                CHECK(octShare>=minShare && badDb<=-18.0);
+            }
+        }
+    }
+    // Also verify legacy session values (detune=6, chaos=100, harmony=fifth/major/minor) produce pure octave spectrum.
+    Run sine1k=makeSine(1000.0);
+    for(int legacyHarm:{1,3,4})
+    {
+        Proc p;set(p,plain),set(p,{{"size",250},{"density",24},{"heads",3},{"harmony",(float)legacyHarm},{"detune",6},{"chaos",100},{"scale",2}}),prepare(p,fs);
+        run(p,2*48000,512,sine1k);Run tail=sine1k;tail.offset=2*48000;
+        const auto out=run(p,N,512,tail);
+        std::fill(buf.begin(),buf.end(),0.0f);
+        for(int i=0;i<N;++i)buf[(size_t)i]=0.5f*(out.l[(size_t)i]+out.r[(size_t)i])*win[(size_t)i];
+        fft.performFrequencyOnlyForwardTransform(buf.data());
+        double octPw=0,badPw=0;
+        for(int b=1;b<N/2;++b)
+        {
+            const double hz=b*fs/N, pw=(double)buf[(size_t)b]*buf[(size_t)b];
+            bool isOct=false;
+            for(int oct=-2;oct<=3;++oct) if(std::abs(12.0*std::log2(hz/(1000.0*std::exp2((double)oct))))<=0.45){octPw+=pw;isOct=true;break;}
+            if(!isOct)
+                for(int oct=-2;oct<=3;++oct)
+                    for(double st:{1.0,2.0,3.0,4.0,7.0})
+                        if(std::abs(12.0*std::log2(hz/(1000.0*std::exp2(oct+st/12.0))))<=0.25){badPw+=pw;break;}
+        }
+        const double badDb=10*std::log10((badPw+1e-30)/(octPw+1e-30));
+        if(!(octPw>0 && badDb<-25.0))std::cerr<<"Legacy harm "<<legacyHarm<<" badDb="<<badDb<<"\n";
+        CHECK(octPw>0 && badDb<-25.0);
+    }
+    std::cout<<"In-tune spectral check ("<<checkedPresets<<" preset/voice configs): worst forbidden-interval level "<<worstNonOctaveDb<<" dB\n";
+}
+
 static void testLoudness(bool tableOnly=false)
 {
     const char* const names[]{"bass","pad","pluck"};
@@ -1135,7 +1296,7 @@ static void testEdges()
         {
             p.randomise(seed);lo=std::min(lo,get(p,"size")),hi=std::max(hi,get(p,"size"));
             CHECK(get(p,"trigger")==2 && get(p,"onset")==1 && get(p,"size")*get(p,"density")>1490);
-            CHECK(get(p,"lock")==0 && get(p,"harmony")<5 && get(p,"scan")>=100 && get(p,"band")==0); // see randomise()
+            CHECK(get(p,"lock")==0 && (get(p,"harmony")==0 || get(p,"harmony")==2) && get(p,"detune")==0 && get(p,"scale")==0 && get(p,"backwards")==0 && get(p,"scan")>=100 && get(p,"band")==0); // see randomise()
             coloured+=get(p,"spectra")>0,binaural+=get(p,"space")==1,heads+=get(p,"heads")>0;
         }
         CHECK(coloured>5 && coloured<45 && binaural>5 && binaural<45 && heads>20);
@@ -1426,7 +1587,10 @@ static void testEditor()
             timer.timerCallback();
         };
         CHECK(find(e,"group:macros")==nullptr); // 0.4.1: the macro row is gone; its parameters stay (hidden, automatable, saved)
-        for(const auto* id:{"motion","texture","bloom","chaos"})CHECK(find(e,id)==nullptr && p.apvts.getParameter(id)!=nullptr);
+        for(const auto* id:{"motion","texture","bloom","chaos","detune"})CHECK(find(e,id)==nullptr && p.apvts.getParameter(id)!=nullptr);
+        for(int k=0;k<5;++k)CHECK(find(e,"scale:"+juce::String(k))==nullptr);
+        for(int k:{1,3,4})CHECK(find(e,"harmony:"+juce::String(k))==nullptr);
+        CHECK(p.apvts.getParameter("scale")!=nullptr && p.apvts.getParameter("harmony")!=nullptr);
         const auto time=juce::Time::getCurrentTime();
         const auto mouse=[&](juce::Component* c,juce::Point<float> pos,juce::Point<float> down,int clicks=1,int flags=0)
         {
@@ -1441,13 +1605,12 @@ static void testEditor()
         for(const auto& spec:contract)
         {
             auto* param=p.apvts.getParameter(spec.id);
-            const bool macro=juce::String(spec.id)=="motion" || juce::String(spec.id)=="texture" || juce::String(spec.id)=="bloom" || juce::String(spec.id)=="chaos";
-            if(macro || juce::String(spec.id)=="pitchSnap")continue; // pitchSnap is set from the scale list
-            if(juce::String(spec.id)=="scale")
+            const juce::String sid(spec.id);
+            const bool hidden=sid=="motion" || sid=="texture" || sid=="bloom" || sid=="chaos" || sid=="detune" || sid=="scale";
+            if(hidden)continue;
+            if(sid=="harmony")
             {
-                // free · semi · chromatic · major · minor · pentatonic: (scale, pitchSnap)
-                const std::pair<int,int> want[]{{0,1},{0,0},{1,0},{2,0},{3,0},{4,0}};
-                for(int k=0;k<6;++k)press("scale:"+juce::String(k)),CHECK(get(p,"scale")==(float)want[k].first && get(p,"pitchSnap")==(float)want[k].second);
+                for(int k:{0,2,5})press("harmony:"+juce::String(k)),CHECK(get(p,"harmony")==(float)k);
                 continue;
             }
             if(dynamic_cast<juce::AudioParameterFloat*>(param))
@@ -1626,7 +1789,8 @@ static void testEditor()
             press("oversample:1");CHECK(oversample->hasKeyboardFocus(false));
             CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"oversample:2")->hasKeyboardFocus(false));
             find(e,"oversample:3")->grabKeyboardFocus();
-            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"freeze")->hasKeyboardFocus(false)); // the macros are gone: the cloud's freeze is next
+            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"backwards")->hasKeyboardFocus(false)); // reverse toggle precedes freeze on the cloud timeline
+            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"freeze")->hasKeyboardFocus(false));
             find(e,"width")->grabKeyboardFocus();
             CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"reverb")->hasKeyboardFocus(false));
             press("save");const auto saved=p.presetName();
@@ -1655,8 +1819,8 @@ static void testEditor()
             pointer(cloudPoint(60,11.5f),ModifierKeys::leftButtonModifier);
             pointer(cloudPoint(70,11.5f),ModifierKeys::leftButtonModifier);
             pointer(cloudPoint(70,11.5f));
-            CHECK(std::abs(get(p,"position")-8000*(1-70/87.0))<12);pairs(1);
-            pointer(cloudPoint(44.5f,11.5f),ModifierKeys::leftButtonModifier);pointer(cloudPoint(44.5f,11.5f));
+            CHECK(std::abs(get(p,"position")-8000*(1-70/77.0))<12);pairs(1);
+            pointer(cloudPoint(38.5f,11.5f),ModifierKeys::leftButtonModifier);pointer(cloudPoint(38.5f,11.5f));
             CHECK(find(e,"heads:0")->hasKeyboardFocus(false));pairs(0);
             press("window-glyph");CHECK(find(e,"shape")->hasKeyboardFocus(false));pairs(0);
 
@@ -1835,14 +1999,14 @@ static void testGoldens(bool record=false)
     const auto renderer=pixels(probe);
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
-    const char* expectedSound="c84295f77b28dd4228a7fe471bf7e41937303f55ff5663e927482f9dca5907da";
-    const char* expectedShots[]{"2b3180ffd97bf3f0d9448393ee3a97ec2eefd82477c73c8fa9cae4b7006c84d5","5232d17460c8f3442ec89c15e0cb849ab7c5f294e9d699b44879558fbcedc2d4","e3d5a3fa15dab97e7c56fe28a6ab9afe9b81114434a2bff811f203e854f40b04"}; // 0.4.6: the header title is set in Inter Medium (1.8 cells, col 3, row 1), matching Liven
+    const char* expectedSound="b4dfb0ae9a0a70879b02754beaa27ae04f3165c18a4bc56fed2b08a744b22862";
+    const char* expectedShots[]{"975a73f30b203d0fc0cb76c7aac554a2222bd5ca799f6904fbe5ac32361adb1f","286244809d8438ee92c8352332a85816a95aaa9c628a1ac1383fe899ee99707c","c7ac81f401c7e008253fd64899f9e04d7e5bce40950bac918e69163559b2f40d"}; // 0.5.0: reverse toggle on cloud timeline, hidden detune/scale/non-octave harmony, snap list
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
         const auto audio=soundHash();std::cout<<"Golden sound: "<<audio<<"\n";
         if(!record)CHECK(audio==expectedSound);
-        const char* expectedLegacy[]{"49a665f135552f91","6454966756e73380","20f30548f443f925","fb36f827a1e13baf","88aea60367c84d31","53cd7ca7d81578e1","3a8e7ffa6fbe0cd3","c3ccb5926b536e6a","a1a905fc3e8112d7","6454966756e73380","93353edc6e5795e7","a43203e4e8698b7f"}; // 0.1.0 sessions; 0.4.0 re-recorded: their shape and tilt are louder by design
+        const char* expectedLegacy[]{"8799a29f03c7f9fa","6bf8f7f4639d0d16","41b7763b608425ae","528ceecd5914b571","d9a5d5eb569435d1","262ed337505c26cd","a96139a39dd4d451","aeb0ae35a685570f","70584bea35be1240","6bf8f7f4639d0d16","5acd3e44ba867fdc","92f32f23a982acfe"}; // 0.5.0: in-tune pitch (no chaos pitch randomisation) & redesigned shape envelope
         const auto legacy=legacyHashes();CHECK(legacy.size()==std::size(expectedLegacy));
         for(size_t k=0;k<legacy.size();++k)
         {
@@ -1908,7 +2072,7 @@ int main(int argc,char** argv)
     onAudioThread=true;void* probe=::operator new(64);escape(probe);::operator delete(probe);onAudioThread=false;
     CHECK(audioAllocations>0);audioAllocations=0;
     testContract();testParameterText();testState();testPresets();testPitchSnap();testDryAndLifecycle();testTimingAndMidi();testRatios();testOnsetsAndSource();testFreezeAndWindows();
-    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testEdges();testDenseBlocks();
+    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testEdges();testDenseBlocks();
     if(argc<2 || juce::String(argv[1])!="--core")testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
     CHECK(audioAllocations==0);
     std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Starling tests FAILED\n":"All Starling tests passed\n");

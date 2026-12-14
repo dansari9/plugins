@@ -12,11 +12,11 @@ namespace
 const char* const ids[] { "mix", "output", "size", "sizeSync", "density", "position", "scatter", "pitch",
     "pitchMode", "trigger", "reverbOn", "reverb", "oversample", "freeze", "motion", "texture", "bloom", "chaos",
     "scan", "lock", "heads", "harmony", "shape", "tilt", "reverse", "detune", "scale", "drop", "repeat", "band",
-    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap" };
+    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap", "backwards" };
 enum { Mix, Output, Size, SizeSync, Density, Position, Scatter, Pitch, PitchMode, Trigger, ReverbOn, ReverbAmount,
        Oversample, Freeze, Motion, Texture, Bloom, Chaos,
        Scan, Lock, Heads, Harmony, Shape, Tilt, Reverse, Detune, Scale, Drop, Repeat, Band, Centre, Spectra, Space,
-       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap };
+       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap, Backwards };
 static_assert(std::size(ids) == starling::numParams);
 constexpr double pi = MathConstants<double>::pi;
 struct Travel
@@ -28,7 +28,7 @@ struct Travel
 };
 constexpr Travel sizeTravel { 0.5, 4000, 0.762, true };
 int pick(double travel, int count) { return jlimit(0, count - 1, roundToInt(travel * (count - 1))); }
-int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : 3; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's
+int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : i < starling::numParamsV3 ? 3 : 4; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's, 0.5.0's
 bool whole(double st) { return std::abs(st - std::round(st)) < .005; } // a pitch on a semitone
 int syncIndex(double n) { return pick(std::pow(n, 1.6), starling::numNotes); }
 float overlapOf(float density) { return 1 + 15 * (density - 1) / 63; }
@@ -48,7 +48,7 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
             AudioParameterFloatAttributes().withStringFromValueFunction([text](float v, int) { return text(v); }).withValueFromStringFunction([&self, i](const String& t) { return self.parse(ids[i], t).value_or(self.apvts.getRawParameterValue(ids[i])->load()); }));
     };
     auto choice = [](int i, const char* name, StringArray items, int def) { return std::make_unique<AudioParameterChoice>(ParameterID { ids[i], hint(i) }, name, items, def); };
-    auto toggle = [](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], 1 }, name, def); };
+    auto toggle = [](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], hint(i) }, name, def); };
     const auto percent = [](float v) { return String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1) + "%"; };
     const auto bipolar = [](float v) { return (v > 0 ? "+" : "") + String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1); };
     const auto sizeText = [&self](float v) { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f ? String(starling::noteNames[syncIndex(sizeTravel.to(v))]) : msText(v); };
@@ -99,7 +99,8 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
         num(Filter,"Filter",-100,100,0,.1f,{},[bipolar](float v) { return std::abs(v)<.05f ? String("off") : bipolar(v); }),
         choice(SprayDir,"Spray",{"both","back","ahead"},0),
         choice(OnsetMode,"Onset",{"ramp","full"},0),
-        choice(PitchSnap,"Pitch Snap",{"semi","free"},0) };
+        choice(PitchSnap,"Pitch Snap",{"semi","free"},0),
+        toggle(Backwards,"Reverse all",false) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -338,8 +339,7 @@ struct Grain
     float tap = 0, tapStep = 0, span = 0; // pitch: the first tap's distance behind the anchor, its step, the tap window
     float gl = 0, gr = 0, pitch = 0;
     float peak = 0.5f, attack = 1, decay = 1;
-    float morph = 0, edge = 2; // shape: 0 the texture's table, 1 the flat-top table, 2 a rectangle with 1 ms edges
-    float sharp = 1;           // tilt: the power the window's long side is raised to (1 with the peak centred)
+    float invDuty = 1, expRise = 0, expDecay = 0; // shape & tilt: active window fraction and exponential attack/decay rates
     unsigned tag = 0;
     int shape = 0, fade = 0;   // fade: a stolen grain's linear release length (samples), 0 = not stolen
     int level = 0;
@@ -432,7 +432,7 @@ struct StarlingProcessor::Engine
     static constexpr int tail = 16;
     std::array<Grain, starling::maxGrains + tail> grains {};
     int voiceCount = 0, stolen = 0;
-    std::array<float, 1025> env[starling::numWindows] {}, taps {}; // immutable windows; sin^2 pitch taps
+    std::array<float, 1025> env[starling::numWindows] {}, taps {}, expTab {}; // immutable windows; sin^2 pitch taps; exp(-8x) decay table
     Onset onsets[2];
     float fastRelease = 0, slowAttack = 0, slowRelease = 0, freezeStep = 0, ccGlide = 0;
     int holdoff = 0;
@@ -503,6 +503,7 @@ struct StarlingProcessor::Engine
         for (size_t j = 0; j < taps.size(); ++j)
         {
             taps[j] = (float) std::pow(std::sin(pi * (double) j / 1024), 2);
+            expTab[j] = (float) std::exp(-8.0 * (double) j / 1024);
             for (int shape = 0; shape < starling::numWindows; ++shape) env[shape][j] = (float) starling::window(shape, (double) j / 1024, 0.5);
         }
     }
@@ -539,38 +540,22 @@ struct StarlingProcessor::Engine
     }
     float envelope(const Grain& g) const
     {
-        // Shape narrows the window as it goes from the texture's curve to flat-top to square: it fills the whole grain at
-        // 0 %, three quarters at 50 % and half at 100 %, so the cloud thins into a gated chop.
-        const float duty = 1.0f - 0.25f * g.morph, at = (float) g.phase / duty;
+        // 0.5.0: shape morphs smoothly from a full-length Hann cloud (0%) to a sharp percussive expodec stutter
+        // (100%: fast raised-cosine attack >= 1.5 ms, short exponential decay, silent gaps between grains).
+        const float at = (float) g.phase * g.invDuty;
         if (at >= 1.0f)
             return 0.0f;
         const bool rising = at < g.peak;
         const float x = rising ? at * g.attack : 0.5f + (at - g.peak) * g.decay;
         float w = lookup(env[g.shape], x);
-        if (g.morph > 0) // shape 0: 0.1.0's windows
+        if (rising)
         {
-            const float flat = lookup(env[1], x);
-            if (g.morph <= 1)
-                w = w + g.morph * (flat - w);
-            else
-            {
-                const float rect = jmin(1.0f, at * g.edge, (1 - at) * g.edge);
-                w = flat + (g.morph - 1) * (rect - flat);
-            }
+            if (g.expRise > 0.0f)
+                w *= lookup(expTab, g.expRise * (1.0f - 2.0f * x) * 0.125f);
         }
-        // Tilt sharpens the long side as well as moving the peak: a real pluck (fast fall) or swell (late rise).
-        if (!exactlyEqual(g.sharp, 1.0f) && rising == (g.peak > 0.5f))
-            w = std::pow(w, g.sharp);
+        else if (g.expDecay > 0.0f)
+            w *= lookup(expTab, g.expDecay * (2.0f * x - 1.0f) * 0.125f);
         return w;
-    }
-    // The nearest note of a scale (chromatic, major, minor, pentatonic) over the source's pitch.
-    static double snap(double st, int mode)
-    {
-        constexpr int masks[] { 0xfff, 0xab5, 0x5ad, 0x295 };
-        double best = 1e9;
-        for (int n = (int) std::floor(st) - 6, end = n + 14; n < end; ++n)
-            if ((masks[mode - 1] >> ((n % 12 + 12) % 12) & 1) != 0 && std::abs(n - st) < std::abs(best - st)) best = n;
-        return best;
     }
 
     float random() { seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; return (float) (seed >> 8) * 0x1p-24f; } // 0..1
@@ -587,7 +572,7 @@ struct StarlingProcessor::Engine
     float loop() const { return jmin(0.95f, 0.12f + 0.48f * macro(Bloom) + v[Feedback] / 100); } // the feedback amount
     bool holding() const { return v[Freeze] > 0.5f && capture.head >= (int64) (4 * fs); }
     double separation() const { return v[Scatter] / 25 + 4 * macro(Chaos) + macro(Motion); }
-    bool pitched() const { return std::abs(v[Pitch]) > .005f || heldCount > 0 || v[Freeze] > .5f || (v[Heads] > .5f && v[Harmony] > .5f); }
+    bool pitched() const { return std::abs(v[Pitch]) > .005f || heldCount > 0 || v[Freeze] > .5f || (v[Heads] > .5f && v[Harmony] > .5f && v[Harmony] < 4.5f); }
     double note(int k, double bpm) const { return 240.0 * starling::noteNum[k] / starling::noteDen[k] / bpm * fs; }
     double grainSize(double bpm) const { return v[SizeSync] < .5f ? note(syncIndex(sizeTravel.to(v[Size])), bpm) : v[Size] * fs / 1000; }
     // Tone lock: one grain per period of the last held note, else of c3 transposed by pitch; 20 Hz - 2 kHz.
@@ -629,18 +614,25 @@ struct StarlingProcessor::Engine
         size *= (1 + (2 * random() - 1) * 0.65 * macro(Texture)) * (side == 1 ? 1 + 0.04 * stereo : 1.0);
         if (v[Lock] > 1.5f) size = jmin(size, 120 * gap); // tone: the window shrinks to fit the voices
         size = jlimit(0.0005 * fs, v[SizeSync] > .5f ? 4 * fs : jmax(4 * fs, note(starling::numNotes - 1, bpm)), size);
-        // Randomisation precedes chromatic snapping, then detune spreads and scale snaps. Zero spread preserves fractional pitch.
-        double st = v[Pitch] + (2 * random() - 1) * 24 * macro(Chaos);
-        if (macro(Chaos) > 0) st = std::round(st);
-        if (v[Detune] > 0) st += (2 * random() - 1) * v[Detune];
-        if (v[Scale] > .5f && (v[Detune] > 0 || macro(Chaos) > 0)) st = snap(st, roundToInt(v[Scale]));
-        constexpr int intervals[5][4] { { 0, 0, 0, 0 }, { 0, 7, 12, 19 }, { 0, 12, -12, 24 }, { 0, 4, 7, 12 }, { 0, 3, 7, 12 } };
-        st += harmony == 5 ? (heldNote >= 0 ? heldNote - 60 : 0) : (heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : 0) + intervals[harmony][head];
+        // 0.5.0: strictly in-tune pitch. Only the pitch knob, user-held MIDI notes, and unison/octave head lanes
+        // change pitch (no chaos pitch randomisation, no detune spread, no fifth/third harmony intervals).
+        double st = v[Pitch];
+        constexpr int intervals[5][4] { { 0, 0, 0, 0 }, { 0, 12, -12, 24 }, { 0, 12, -12, 24 }, { 0, 12, -12, 24 }, { 0, 12, -12, 24 } };
+        if (harmony == 5)
+            st += heldNote >= 0 ? heldNote - 60 : 0;
+        else
+        {
+            st += heldCount > 0 ? held[(size_t) heldCount - 1] - 60 : 0;
+            int oct = intervals[harmony][head];
+            while (st + oct > 48.0 && oct > 0) oct -= 12;
+            while (st + oct < -48.0 && oct < 0) oct += 12;
+            st += oct;
+        }
         st = jlimit(-48.0, 48.0, st);
         const double r = std::exp2(st / 12);
         const int mip = r <= 1.19 ? 0 : jmin(levels - 1, (int) std::ceil(std::log2(r / 1.19)));
         const int readMargin = Capture::readMargin(mip);
-        const bool reverse = random() < 0.65f * macro(Chaos) || (v[Reverse] > 0 && random() < v[Reverse] / 100), shifted = v[PitchMode] < 0.5f;
+        const bool reverse = (random() < 0.65f * macro(Chaos) || (v[Reverse] > 0 && random() < v[Reverse] / 100)) || v[Backwards] > 0.5f, shifted = v[PitchMode] < 0.5f;
         const double dir = reverse ? -1 : 1;
         // Keep the tap modulation below 25 Hz even at +48 st. Grain length stays independent of pitch;
         // a tiny grain can still read through a longer, smooth pitch crossfade.
@@ -665,16 +657,30 @@ struct StarlingProcessor::Engine
         else if (shifted) a = reverse ? size + span : 0, b = reverse ? size : span;
         else if (reverse) a = extent, b = dur;
         else a = jmax(0.0, dur * (r - 1)), b = jmax(0.0, dur * (1 - r));
-        // Fit the whole segment when possible; longer notes retain their duration and use the capture's splice.
-        back = a + b < maxBack - 2 * readMargin ? jlimit(readMargin + a, maxBack - readMargin - b, back) : jlimit((double) readMargin, maxBack - readMargin, back);
+        // Fit the whole segment when possible; longer notes keep their start behind the write head and use the capture's splice.
+        back = a + b < maxBack - 2 * readMargin ? jlimit(readMargin + a, maxBack - readMargin - b, back)
+                                                : jlimit(jmin(maxBack - readMargin, readMargin + a), maxBack - readMargin, back);
         const double start = (double) capture.head + (frozen ? 0 : wait) - back - (frozen ? 0 : early); // frozen, the head stood still
         lastStart = start;
         g->wait = wait, g->length = jmax(2, (int) dur), g->left = g->length, g->phase = 0, g->inc = 1.0 / g->left;
+        const double s = v[Shape] / 100.0, tilt = v[Tilt] / 100.0;
+        const double activeLen = jmax(jmin((double) g->length, 0.004 * fs), std::pow(0.25, s) * g->length);
+        const double duty = activeLen / g->length;
+        const double minEdge = jlimit(0.001, 0.5, (0.0015 * fs) / activeLen);
+        double basePeak = 0.5 * std::pow(minEdge / 0.5, s);
+        basePeak = jlimit(minEdge, 1.0 - minEdge, basePeak - 0.3 * macro(Texture) * (1.0 - s));
+        const double peak = tilt < 0 ? basePeak + (-tilt) * (minEdge - basePeak)
+                                     : basePeak + tilt * ((1.0 - minEdge) - basePeak);
         g->shape = macro(Texture) < .33f ? 0 : macro(Texture) < .66f ? 1 : 2;
-        g->peak = jlimit(0.02f, 0.98f, 0.5f - 0.3f * macro(Texture) + 0.0048f * v[Tilt]); // tilt: -100 pluck .. +100 swell
-        g->morph = v[Shape] / 50, g->edge = (float) jmax(2.0, g->length / (0.001 * fs));
-        g->attack = 0.5f / g->peak, g->decay = 0.5f / (1 - g->peak);
-        g->sharp = 1.0f + 0.02f * std::abs(v[Tilt]); // the tilt control alone: x3 at +-100 %, 1 (as before) at 0
+        g->invDuty = (float) (1.0 / duty);
+        g->peak = (float) jlimit(minEdge, 1.0 - minEdge, peak);
+        g->attack = 0.5f / g->peak, g->decay = 0.5f / (1.0f - g->peak);
+        if (tilt < 0)
+            g->expRise = 0.0f, g->expDecay = (float) jmin(8.0, 6.5 * s + 4.5 * (-tilt));
+        else if (tilt > 0)
+            g->expDecay = (float) (6.5 * s * (1.0 - tilt)), g->expRise = (float) jmin(8.0, (6.5 * s + 4.5) * tilt);
+        else
+            g->expRise = 0.0f, g->expDecay = (float) (6.5 * s);
         g->shifted = shifted && std::abs(r - 1) > 1e-8, g->pitch = (float) st;
         g->step = shifted ? dir : dir * r;
         g->pos = shifted ? (reverse ? start + size : start) : (reverse ? start + dur * r : start);
@@ -1240,6 +1246,8 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
             for (int i = starling::numParamsV1; i < starling::numParamsV2; ++i) slots[k].push_back(apvts.getParameter(ids[i])->getDefaultValue());
         if (slots[k].size() == starling::numParamsV2) // before 0.4.2: pitch snap as applyParams decides it
             slots[k].push_back(whole(apvts.getParameter(ids[Pitch])->convertFrom0to1(slots[k][Pitch])) ? 0.0f : 1.0f);
+        if (slots[k].size() == starling::numParamsV3) // before 0.5.0: backwards off
+            slots[k].push_back(apvts.getParameter(ids[Backwards])->getDefaultValue());
         if (slots[k].size() != starling::numParams) slots[k].clear();
     }
     ab = number(tree->getStringAttribute("ab")).value_or(0) > 0.5 ? 1 : 0;
@@ -1250,29 +1258,29 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
 // Values in frozen ID order. Preset 4 (tide) equals the parameter defaults.
 // All factory voicing is expressed by the parameters; no hidden preset values. 0.1.0's ten keep the 0.2 defaults.
 const starling::Preset starling::presets[] {
-    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
+    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
     // 0.2's ten: one idea each from the new controls. Output trims level-match them to the ten above (loudness suite).
     // organ: tone lock over a slowly walking anchor; short grains, because overlapped wavetable reads of
     // inharmonic input partly cancel (scan 100% would read time-aligned copies: a plain delay).
-    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,3,1,0,0,0,1200,0,1,150,0,0,0,0,0}},
-    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,1,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0}},
-    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0}},
-    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
-    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0}},
-    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0}},
-    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0}},
-    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0.3f,0,0,0,0,1200,0,0,100,0,0,0,0,0}},
+    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0}},
+    {"organ",    {100,3.5f,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0}},
+    {"stutter",  {100,9.5f,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0}},
+    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0,0}},
+    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0,0}},
+    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
 };
 
 const std::vector<starling::PresetGroup>& starling::presetGroups()
@@ -1424,15 +1432,15 @@ void StarlingProcessor::randomise(int64 seed)
     put(Size, std::exp(between(std::log(jmax(35.0f, 1500 / density)), std::log(900.0f))));
     put(SizeSync, 1), put(Density, density), put(Position, between(80, 2000)), put(Scatter, between(5, 70));
     const float intervals[] { -12, -7, 0, 0, 0, 7, 12 };
-    put(Pitch, intervals[r.nextInt(7)]), put(PitchMode, r.nextInt(2)), put(Freeze, 0);
+    put(Pitch, intervals[r.nextInt(7)]), put(PitchMode, r.nextInt(2)), put(Freeze, 0), put(Backwards, 0);
     put(ReverbOn, 1), put(ReverbAmount, between(10, 45));
     // 0.2: the free clock keeps the overlap above; each colour is applied at a moderate depth, often not at all.
     // Scan never falls below 100% (the anchor would leave a fresh capture). No narrow band: one far from the input's
     // partials is near silence, one on them rings; spectra alone only tilts (a wide band).
     const auto maybe = [&](float lo, float hi) { return r.nextBool() ? between(lo, hi) : 0.0f; };
-    put(Lock, 0), put(Heads, r.nextInt(4)), put(Harmony, r.nextInt(5)), put(Scan, 100 + maybe(0, 50));
-    put(Shape, between(0, 70)), put(Tilt, between(-60, 60)), put(Reverse, maybe(10, 60));
-    put(Detune, maybe(.1f, 5)), put(Scale, r.nextInt(5)), put(Drop, maybe(5, 30)), put(Repeat, maybe(10, 50));
+    put(Lock, 0), put(Heads, r.nextInt(4)), put(Harmony, r.nextBool() ? 2.0f : 0.0f), put(Scan, 100 + maybe(0, 50));
+    put(Shape, between(0, 50)), put(Tilt, between(-45, 55)), put(Reverse, maybe(10, 60));
+    put(Detune, 0), put(Scale, 0), put(Drop, maybe(5, 30)), put(Repeat, maybe(10, 50));
     put(Band, 0), put(Centre, std::exp(between(std::log(400.0f), std::log(2500.0f)))), put(Spectra, maybe(10, 40));
     put(Space, r.nextInt(2)), put(Width, between(60, 140)), put(Feedback, maybe(5, 20)), put(Filter, maybe(-30, 20));
     put(SprayDir, r.nextInt(3));
