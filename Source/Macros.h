@@ -1,5 +1,5 @@
 #pragma once
-// Rust 0.2.0 shared macro -> engine mapping (mirrors site/public/js/rust-macros.js verbatim).
+// Rust 0.2.1 shared macro -> engine mapping (mirrors site/public/js/rust-macros.js verbatim).
 // Pure IEEE-754 double functions with zero JUCE/audio dependencies.
 // Golden parity vectors in Tests/golden/mapping-vectors.json verify C++ matches JS within 1e-6 (exact for ints/choices).
 #include <algorithm>
@@ -10,7 +10,7 @@
 namespace rust::macros
 {
 
-inline constexpr const char* macroVersion = "0.2.0";
+inline constexpr const char* macroVersion = "0.2.1";
 
 // Locked curve constants (identical to CURVE in site/public/js/rust-macros.js)
 struct Curve
@@ -99,7 +99,7 @@ struct MacroInput
     double stereo = 0.0;
     double crushAmt = 0.0;
     double lossAmt = 0.0;
-    double lossStyle = 0.0;
+    double lossStyle = 2.0; // default: smear
     double djFilter = 0.0;
     double mix = 100.0;
     double output = 0.0;
@@ -149,7 +149,7 @@ inline Derived deriveParams(const MacroInput& input) noexcept
     const int stereo = clampi(roundHalfUp(clamp(finite(input.stereo, 0.0), 0.0, 2.0)), 0, 2);
     const double crushAmt = clamp(finite(input.crushAmt, 0.0), 0.0, 100.0);
     const double lossAmt = clamp(finite(input.lossAmt, 0.0), 0.0, 100.0);
-    const int lossStyle = clampi(roundHalfUp(clamp(finite(input.lossStyle, 0.0), 0.0, 2.0)), 0, 2);
+    const int lossStyle = clampi(roundHalfUp(clamp(finite(input.lossStyle, 2.0), 0.0, 2.0)), 0, 2);
     const double djFilter = clamp(finite(input.djFilter, 0.0), -100.0, 100.0);
     const double mix = clamp(finite(input.mix, 100.0), 0.0, 100.0);
     const double output = clamp(finite(input.output, 0.0), -24.0, 12.0);

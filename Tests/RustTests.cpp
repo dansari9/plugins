@@ -83,7 +83,7 @@ static void set(Proc& p, const Settings& s)
 static float get(Proc& p, const juce::String& id) { return p.apvts.getRawParameterValue(id)->load(); }
 static const Settings cleanMacros {
     { "preamp", 0 }, { "stereo", 0 }, { "crushAmt", 0 }, { "lossAmt", 0 },
-    { "lossStyle", 0 }, { "djFilter", 0 }, { "mix", 100 }, { "output", 0 },
+    { "lossStyle", 2 }, { "djFilter", 0 }, { "mix", 100 }, { "output", 0 },
 };
 static const Settings erodedMacros {
     { "preamp", 34 }, { "stereo", 0 }, { "crushAmt", 92 }, { "lossAmt", 88 },
@@ -199,7 +199,8 @@ static void testIdentity()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType)) == "'aufx'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "com.dripworks.rust");
     CHECK(juce::String(JucePlugin_Name) == "rust" && juce::String(JucePlugin_Manufacturer) == "daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString) == "0.2.0");
+    CHECK(juce::String(JucePlugin_VersionString) == "0.2.1");
+    CHECK(juce::String(rust::macros::macroVersion) == "0.2.1");
     static_assert(JUCE_VST3_CAN_REPLACE_VST2 == 0 && JUCE_FORCE_USE_LEGACY_PARAM_IDS == 0, "frozen host-facing IDs");
     CHECK(!JucePlugin_IsSynth && !JucePlugin_WantsMidiInput);
 
@@ -214,16 +215,18 @@ static void testIdentity()
     }
     CHECK(found == ids && found.size() == 35 && p.getName() == "rust");
     CHECK(p.getBypassParameter() == p.apvts.getParameter("bypass"));
-    // Exact frozen legacy defaults + 0.2.0 macro defaults (transparent clean)
+    // Exact frozen legacy defaults + 0.2.1 macro defaults (transparent clean, default lossStyle = 2 = smear)
     CHECK(get(p, "preamp") == 0 && get(p, "bits") == 12 && get(p, "dcShift") == 0 && get(p, "dither") == 0 && get(p, "rate") == 26040
           && get(p, "jitter") == 0 && get(p, "approxOn") == 1 && get(p, "approxDev") == 0 && get(p, "imagesOn") == 0
           && get(p, "imagesShift") == 0 && get(p, "fType") == 0 && get(p, "fOrder") == 1 && get(p, "cutoff") == 20000 && get(p, "reso") == 0
           && get(p, "mix") == 100 && get(p, "output") == 0 && get(p, "bypass") == 0 && get(p, "autoGain") == 0);
     CHECK(get(p, "loss") == 0 && get(p, "speed") == 100 && get(p, "drop") == 0 && get(p, "fill") == 0 && get(p, "keep") == 0 && get(p, "ear") == 0
           && get(p, "gate") == -96 && get(p, "stereo") == 0 && get(p, "lowCut") == 20 && get(p, "highCut") == 20000 && get(p, "slope") == 3 && get(p, "invert") == 0 && get(p, "auto") == 100);
-    CHECK(get(p, "crushAmt") == 0 && get(p, "lossAmt") == 0 && get(p, "djFilter") == 0 && get(p, "lossStyle") == 0);
+    CHECK(get(p, "crushAmt") == 0 && get(p, "lossAmt") == 0 && get(p, "djFilter") == 0 && (int) get(p, "lossStyle") == 2);
+    CHECK(p.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "smear");
+    CHECK(rust::presets[0].lossStyle == 2.0f && rust::presets[0].lossAmt == 0.0f);
     CHECK(p.getNumPrograms() == 41 && p.getLatencySamples() == 0 && p.getTailLengthSeconds() == 0);
-    std::cout << "ok   identity (Rust / Dwks / com.dripworks.rust / 35 params v1-4 / 41 presets / 0.2.0)\n";
+    std::cout << "ok   identity (Rust / Dwks / com.dripworks.rust / 35 params v1-4 / 41 presets / 0.2.1 / default lossStyle=smear)\n";
 }
 
 // ================================ 1b. C++ <-> JS Macro Mapping Golden Parity ================================
@@ -396,12 +399,42 @@ static void testState()
             R"(<PARAM id="crushAmt" value="0"/><PARAM id="lossAmt" value="0"/><PARAM id="djFilter" value="0"/><PARAM id="lossStyle" value="2"/></RUST>)";
         load(m, blob(v2State));
         CHECK(get(m, "crushAmt") == 0.0f && get(m, "lossAmt") == 0.0f && get(m, "djFilter") == 0.0f && (int) get(m, "lossStyle") == 2);
+
+        // Saved state with lossStyle=repeat (0) reloads as repeat (0), NOT overwritten by new default smear (2)
+        {
+            Proc src, dst;
+            CHECK((int) get(src, "lossStyle") == 2 && (int) get(dst, "lossStyle") == 2); // fresh instances default to smear
+            set(src, { { "lossAmt", 45.0f }, { "lossStyle", 0.0f } }); // repeat
+            CHECK((int) get(src, "lossStyle") == 0 && src.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "repeat");
+            juce::MemoryBlock savedRepeat;
+            src.getStateInformation(savedRepeat);
+            load(dst, savedRepeat);
+            CHECK((int) get(dst, "lossStyle") == 0 && std::abs(get(dst, "lossAmt") - 45.0f) < 1e-5f);
+            CHECK(dst.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "repeat");
+
+            // Also verify explicit 0.2.0 XML with lossStyle=0 (repeat) and lossStyle=1 (silence)
+            const juce::String v2Repeat =
+                R"(<RUST stateVersion="2"><PARAM id="crushAmt" value="10"/><PARAM id="lossAmt" value="30"/><PARAM id="djFilter" value="0"/><PARAM id="lossStyle" value="0"/></RUST>)";
+            load(dst, blob(v2Repeat));
+            CHECK((int) get(dst, "lossStyle") == 0);
+            const juce::String v2Silence =
+                R"(<RUST stateVersion="2"><PARAM id="crushAmt" value="10"/><PARAM id="lossAmt" value="30"/><PARAM id="djFilter" value="0"/><PARAM id="lossStyle" value="1"/></RUST>)";
+            load(dst, blob(v2Silence));
+            CHECK((int) get(dst, "lossStyle") == 1);
+        }
     }
 
-    // All 41 presets round-trip accurately and never write back to inert legacy params
+    // All 41 presets round-trip accurately, keep their explicit lossStyle, and never write back to inert legacy params
     {
         Proc pr;
         set(pr, { { "bits", 7 }, { "rate", 9200 }, { "loss", 55 } });
+        // Spot-check explicit preset styles: init=smear(2), 56k stream=repeat(0), 256k stream=silence(1), slow smear=smear(2)
+        pr.setCurrentProgram(0);  CHECK((int) get(pr, "lossStyle") == 2 && get(pr, "lossAmt") == 0.0f);
+        pr.setCurrentProgram(25); CHECK((int) get(pr, "lossStyle") == 1); // 256k stream (silence)
+        pr.setCurrentProgram(28); CHECK((int) get(pr, "lossStyle") == 0); // 56k stream (repeat)
+        pr.setCurrentProgram(30); CHECK((int) get(pr, "lossStyle") == 2); // slow smear (smear)
+        pr.setCurrentProgram(32); CHECK((int) get(pr, "lossStyle") == 1); // bad line (silence)
+        pr.setCurrentProgram(33); CHECK((int) get(pr, "lossStyle") == 0); // stuck buffer (repeat)
         for (int idx = 0; idx < rust::numPresets; ++idx)
         {
             pr.setCurrentProgram(idx);
@@ -977,11 +1010,196 @@ static void testEditor()
         CHECK(allBg(audioShot) && pixels(audioShot) == pixels(restShot));
     }
 
+    // Bypass visual: ~0.5 s calm ease to full grayscale (exact R==G==B across entire viz) + complete motion freeze,
+    // bottom deck unaffected (remains colourful), and ~0.5 s calm ease restoring colour + motion on un-bypass.
+    {
+        const auto chromaStats = [](const juce::Image& img) {
+            const juce::Image argb = img.convertedToFormat(juce::Image::ARGB);
+            const juce::Image::BitmapData d(argb, juce::Image::BitmapData::readOnly);
+            int maxChroma = 0;
+            double sumChroma = 0.0;
+            for (int y = 0; y < d.height; ++y)
+                for (int x = 0; x < d.width; ++x)
+                {
+                    const auto px = d.getPixelColour(x, y);
+                    const int r = (int) px.getRed(), g = (int) px.getGreen(), b = (int) px.getBlue();
+                    const int ch = std::max({ std::abs(r - g), std::abs(g - b), std::abs(r - b) });
+                    if (ch > maxChroma) maxChroma = ch;
+                    sumChroma += (double) ch;
+                }
+            return std::pair<int, double> { maxChroma, sumChroma / (double) std::max(1, d.width * d.height) };
+        };
+
+        Proc bp;
+        bp.scope.clock = testClock;
+        testMs = 1000.0;
+        bp.setCurrentProgram(28); // 56k stream (vivid sunset, teal wagon, orange rust, swaying grass, motes)
+        prepare(bp, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> be(bp.createEditor());
+        auto& bt = dynamic_cast<juce::Timer&>(*be);
+        bt.stopTimer();
+        const juce::Rectangle<int> vizRect(0, 0, rust::editorDesignWidth, rust::vizDesignHeight);
+        const juce::Rectangle<int> deckRect(0, rust::vizDesignHeight, rust::editorDesignWidth, rust::editorDesignHeight - rust::vizDesignHeight);
+        const auto step = [&](int frames) {
+            for (int k = 0; k < frames; ++k)
+            {
+                testMs += 1000.0 / 30.0;
+                bt.timerCallback();
+            }
+        };
+
+        // 1. Active: colourful and moving
+        const auto active0 = be->createComponentSnapshot(vizRect);
+        const auto [activeMaxCh, activeMeanCh] = chromaStats(active0);
+        CHECK(activeMaxCh > 100 && activeMeanCh > 5.0);
+        step(15); // 0.5 s active motion
+        const auto active1 = be->createComponentSnapshot(vizRect);
+        CHECK(pixels(active0) != pixels(active1)); // visibly moving when active
+
+        // 2. Engage bypass: smooth mid-transition at ~0.25 s (7 frames = 233 ms)
+        set(bp, "bypass", 1.0f);
+        step(7);
+        const auto midOffToOn = be->createComponentSnapshot(vizRect);
+        const auto [midMaxCh, midMeanCh] = chromaStats(midOffToOn);
+        CHECK(midMaxCh > 10 && midMeanCh > 0.5 && midMeanCh < activeMeanCh * 0.9); // smooth partial desaturation
+
+        // 3. Finish 0.5 s transition (total 18 frames = 600 ms): pure grayscale + completely frozen
+        step(11);
+        const auto frozen1 = be->createComponentSnapshot(vizRect);
+        const auto [frzMaxCh, frzMeanCh] = chromaStats(frozen1);
+        CHECK(frzMaxCh == 0 && frzMeanCh == 0.0); // EVERY pixel in viz is exact R == G == B
+        // Deck stays colourful (not desaturated)
+        const auto [deckMaxCh, deckMeanCh] = chromaStats(be->createComponentSnapshot(deckRect));
+        CHECK(deckMaxCh > 100);
+        // Advance 2.0 full seconds (60 frames at 30 Hz): must be 100% pixel-identical (frozen)
+        step(60);
+        const auto frozen2 = be->createComponentSnapshot(vizRect);
+        CHECK(pixels(frozen1) == pixels(frozen2));
+
+        // 4. Un-bypass: smooth mid-transition at ~0.25 s, then full colour + motion restored by ~0.55 s
+        set(bp, "bypass", 0.0f);
+        step(7);
+        const auto midOnToOff = be->createComponentSnapshot(vizRect);
+        const auto [midBackMax, midBackMean] = chromaStats(midOnToOff);
+        CHECK(midBackMax > 10 && midBackMean > 0.5 && midBackMean < activeMeanCh * 0.9);
+        step(11); // total 600 ms
+        const auto restored0 = be->createComponentSnapshot(vizRect);
+        const auto [restMaxCh, restMeanCh] = chromaStats(restored0);
+        CHECK(restMaxCh > 100 && restMeanCh > 5.0);
+        step(15); // 0.5 s active motion again
+        const auto restored1 = be->createComponentSnapshot(vizRect);
+        CHECK(pixels(restored0) != pixels(restored1));
+
+        // 5. Opening an already-bypassed editor starts immediately grayscale + frozen
+        Proc bpInit;
+        bpInit.scope.clock = testClock;
+        testMs = 5000.0;
+        bpInit.setCurrentProgram(28);
+        set(bpInit, "bypass", 1.0f);
+        prepare(bpInit, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> bi(bpInit.createEditor());
+        auto& bit = dynamic_cast<juce::Timer&>(*bi);
+        bit.stopTimer();
+        const auto initFrz1 = bi->createComponentSnapshot(vizRect);
+        CHECK(chromaStats(initFrz1).first == 0);
+        for (int k = 0; k < 60; ++k) { testMs += 1000.0 / 30.0; bit.timerCallback(); }
+        CHECK(pixels(initFrz1) == pixels(bi->createComponentSnapshot(vizRect)));
+    }
+
     folder.deleteRecursively();
-    std::cout << "ok   editor layout, resize, knobs, selectors, preset menu, header dB & meter absent\n";
+    std::cout << "ok   editor layout, resize, knobs, selectors, preset menu, header dB & meter absent, bypass grayscale+freeze\n";
 }
 
 // ================================ CLI: Native Editor Screenshots ================================
+static int renderBypassShots(const juce::String& outDirPath, float scale)
+{
+    const juce::File dir = juce::File::getCurrentWorkingDirectory().getChildFile(outDirPath);
+    dir.createDirectory();
+    int bad = 0;
+
+    // 1. Fresh default-state shot showing Smear (< smear >) and Rust 0.2.1
+    {
+        Proc p;
+        prepare(p, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        dynamic_cast<juce::Timer&>(*e).stopTimer();
+        rust::PictureHold h { 0.4, {} };
+        rust::holdPicture(*e, &h);
+        const auto img = e->createComponentSnapshot(e->getLocalBounds(), true, scale);
+        const auto out = dir.getChildFile("native-default.png");
+        if (savePng(img, out) != 0) ++bad;
+        else std::cout << "Saved " << out.getFullPathName() << " (" << img.getWidth() << "x" << img.getHeight() << ")\n";
+    }
+
+    // 2. Bypass off, bypass on frame1, bypass on frame2 (exact 2 s later), plus 30 fps transition frames
+    {
+        Proc p;
+        p.scope.clock = testClock;
+        testMs = 1000.0;
+        p.setCurrentProgram(28); // 56k stream (vivid dusk scene + active dust/grass motion)
+        prepare(p, 48000, 512, 2);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        auto& timer = dynamic_cast<juce::Timer&>(*e);
+        timer.stopTimer();
+
+        const auto snap = [&](const juce::File& out) {
+            const auto img = e->createComponentSnapshot(e->getLocalBounds(), true, scale);
+            if (savePng(img, out) != 0) ++bad;
+            return img;
+        };
+        const auto stepTick = [&] {
+            testMs += 1000.0 / 30.0;
+            timer.timerCallback();
+        };
+
+        // Active frame (bypass off)
+        for (int k = 0; k < 12; ++k) stepTick();
+        const auto imgOff = snap(dir.getChildFile("native-bypass-off.png"));
+        std::cout << "Saved " << dir.getChildFile("native-bypass-off.png").getFullPathName()
+                  << " (" << imgOff.getWidth() << "x" << imgOff.getHeight() << ")\n";
+
+        // Transition frames directory for native-bypass.gif
+        const auto framesDir = dir.getChildFile("bypass-frames");
+        framesDir.deleteRecursively();
+        framesDir.createDirectory();
+        int frameIdx = 0;
+        const auto dumpFrame = [&] {
+            char name[32];
+            std::snprintf(name, sizeof(name), "f%03d.png", frameIdx++);
+            snap(framesDir.getChildFile(name));
+        };
+
+        // 0.6 s active motion (18 frames at 30 fps)
+        for (int k = 0; k < 18; ++k) { stepTick(); dumpFrame(); }
+
+        // Engage bypass -> 0.5 s calm ease to grayscale + freeze (15 frames) + settle (3 frames)
+        set(p, "bypass", 1.0f);
+        for (int k = 0; k < 18; ++k) { stepTick(); dumpFrame(); }
+
+        // Capture frame 1 (settled bypassed)
+        const auto imgOn1 = snap(dir.getChildFile("native-bypass-on-frame1.png"));
+        std::cout << "Saved " << dir.getChildFile("native-bypass-on-frame1.png").getFullPathName()
+                  << " (" << imgOn1.getWidth() << "x" << imgOn1.getHeight() << ")\n";
+
+        // Hold frozen for 2.0 full seconds (60 ticks = 2000 ms), dumping first 24 frames for GIF hold
+        for (int k = 0; k < 60; ++k)
+        {
+            stepTick();
+            if (k < 24) dumpFrame();
+        }
+
+        // Capture frame 2 (exact 2.0 s after frame 1; must be pixel-identical = frozen)
+        const auto imgOn2 = snap(dir.getChildFile("native-bypass-on-frame2.png"));
+        std::cout << "Saved " << dir.getChildFile("native-bypass-on-frame2.png").getFullPathName()
+                  << " (" << imgOn2.getWidth() << "x" << imgOn2.getHeight() << ")\n";
+
+        // Un-bypass -> 0.5 s calm ease back to full colour + motion + 0.6 s active run
+        set(p, "bypass", 0.0f);
+        for (int k = 0; k < 36; ++k) { stepTick(); dumpFrame(); }
+        std::cout << "Saved " << frameIdx << " transition frames in " << framesDir.getFullPathName() << "\n";
+    }
+    return bad;
+}
 static int renderShots(const juce::String& outDirPath, float scale)
 {
     const juce::File dir = juce::File::getCurrentWorkingDirectory().getChildFile(outDirPath);
@@ -1039,6 +1257,8 @@ int main(int argc, char** argv)
     juce::StringArray args(argv + 1, argc - 1);
     if (args.size() >= 2 && args[0] == "--shots")
         return renderShots(args[1], args.size() >= 3 ? args[2].getFloatValue() : 2.0f);
+    if (args.size() >= 2 && args[0] == "--bypass-shots")
+        return renderBypassShots(args[1], args.size() >= 3 ? args[2].getFloatValue() : 1.0f);
     if (args.size() == 1 && args[0] == "--parity")
     {
         testWagonParity();

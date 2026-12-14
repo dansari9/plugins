@@ -123,7 +123,7 @@ AudioProcessorValueTreeState::ParameterLayout layout()
              std::make_unique<AudioParameterFloat>(ParameterID { ids[DjFilter], 4 }, "Filter", filterRange, 0.0f, AudioParameterFloatAttributes()
                                                        .withStringFromValueFunction([](float v, int) { return String(rust::macros::formatDjFilter((double) v)); })
                                                        .withValueFromStringFunction(parseDjFilter)),
-             choice(LossStyle, "Loss Style", { "repeat", "silence", "smear" }, 0) };
+             choice(LossStyle, "Loss Style", { "repeat", "silence", "smear" }, 2) };
 }
 
 // Minimum-phase lowpass sampled `over` times per host sample over `taps` samples: its impulse (unit DC gain per host
@@ -809,7 +809,7 @@ void RustProcessor::setStateInformation(const void* data, int size)
 // Columns: { name, preamp, stereo, crushAmt, lossAmt, lossStyle, djFilter, mix, output }
 // Identical to site/public/js/rust-macros.js RUST_PRESETS and presets-fit.json.
 constexpr rust::Preset rust::presets[numPresets] = {
-    { "init", 0.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 100.0f, 0.0f },
+    { "init", 0.0f, 0.0f, 17.0f, 0.0f, 2.0f, 0.0f, 100.0f, 0.0f },
     { "12\xc2\xb7" "26k dusty", 4.0f, 0.0f, 24.0f, 0.0f, 0.0f, -14.1f, 100.0f, -5.0f },
     { "12\xc2\xb7" "40k warm", 6.0f, 0.0f, 17.0f, 0.0f, 0.0f, -4.4f, 100.0f, -8.0f },
     { "8\xc2\xb7" "22k grit", 9.0f, 0.0f, 17.0f, 0.0f, 0.0f, 0.0f, 100.0f, -13.0f },
