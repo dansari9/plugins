@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
@@ -55,14 +56,50 @@ void correlate(Complex& result, Complex a, Complex b) {
     result.im += a.im * b.re - a.re * b.im;
 }
 
-// Exact-to-float-ULP exp(x) for x clamped to [-1.80, 1.20] (max rel err ~1.2e-7).
+// Exact-to-float-ULP exp(x) for x clamped to [-4.50, 4.50] (max rel err ~1.2e-7).
 inline float fastExpBounded(float x) {
-    static constexpr float pow2[7] = {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
-    const int k = static_cast<int>(x * 1.4426950408889634f + 3.5f) - 3;
+    static constexpr float pow2[15] = {
+        0.0078125f, 0.015625f, 0.03125f, 0.0625f, 0.125f, 0.25f, 0.5f,
+        1.0f,
+        2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f, 128.0f
+    };
+    x = std::clamp(x, -4.5f, 4.5f);
+    const int k = static_cast<int>(x * 1.4426950408889634f + 7.5f) - 7;
     const float r = x - static_cast<float>(k) * 0.6931471805599453f;
     const float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f
         + r * (0.041666668f + r * (0.008333334f + r * 0.0013888889f)))));
-    return p * pow2[k + 3];
+    return p * pow2[k + 7];
+}
+
+// Exact-to-float-ULP ln(x) for positive finite x (max abs err < 3e-8, bit-exact across platforms).
+inline float fastLog(float x) {
+    uint32_t bits;
+    std::memcpy(&bits, &x, sizeof(bits));
+    int e = int((bits >> 23) & 0xFFu) - 127;
+    bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+    if (bits >= 0x3FB504F3u) {
+        bits -= 0x00800000u;
+        ++e;
+    }
+    float m;
+    std::memcpy(&m, &bits, sizeof(m));
+    const float u = (m - 1.0f) / (m + 1.0f);
+    const float u2 = u * u;
+    const float poly = u * (2.0f + u2 * (0.66666667f + u2 * (0.4f + u2 * 0.2857143f)));
+    return float(e) * 0.6931471805599453f + poly;
+}
+
+// C1-smooth asymmetric soft clamp: exact identity inside [lo + knee, hi - knee].
+inline float softClamp(float x, float lo, float hi, float knee = 0.5f) {
+    if (x > hi - knee) {
+        const float d = x - (hi - knee);
+        return (hi - knee) + knee * d / (knee + d);
+    }
+    if (x < lo + knee) {
+        const float d = (lo + knee) - x;
+        return (lo + knee) - knee * d / (knee + d);
+    }
+    return x;
 }
 
 // Cascaded low passes in semitones keep the slope continuous even if
@@ -90,52 +127,126 @@ struct Ramp {
     }
 };
 
-// Estimate the upper spectral envelope in log amplitude. Peak pooling
-// bounds the cost independently of the main FFT size. Each iteration lifts
-// valleys before the next low-quefrency projection.
+// Pitch-adaptive iterative cepstral true-envelope estimator (Röbel & Rodet).
+// Grid scales with sample rate for constant ~93.75 Hz resolution across 44.1..192 kHz.
 class Envelope {
-    static constexpr int size = 256;
-    static constexpr int half = size / 2;
+    int size = 0;
+    int half = 0;
+    double sampleRate = 48000.0;
+    float maxOrderCap = 60.0f;
+    float smoothOrder = 48.0f;
     RealFFT fft;
-    std::array<Complex, half + 1> logSpectrum{};
-    std::array<float, size> cepstrum{}, lifter{};
-    std::array<float, half + 1> peaks{};
+    std::vector<Complex> logSpectrum;
+    std::vector<float> cepstrum, lifter, work;
+
 public:
-    void prepare(double sr) {
+    int numBins() const { return half + 1; }
+    int halfSize() const { return half; }
+
+    void prepare(double sr, int nFFT, int synthesisHalf) {
+        sampleRate = sr;
+        const int scale = sr > 112000.0 ? 4 : sr > 56000.0 ? 2 : 1;
+        const int targetSize = (nFFT <= 1024 * scale ? 256 : 512) * scale;
+        size = std::min(nFFT, targetSize);
+        half = size / 2;
+        // Bound cepstral impulse support within the synthesis half-window to avoid wraparound.
+        maxOrderCap = float(std::min({double(half - 4), sampleRate * 0.00125, double(synthesisHalf) * 0.45}));
         fft.prepare(size);
-        const double cutoff = std::min(120.0, sr / 650.0);
-        for (int i = 0; i < size; ++i) {
-            const double x = std::min(i, size - i) / cutoff;
-            lifter[i] = float(0.5 + 0.5 * std::cos(twoPi * std::clamp(x - 0.5, 0.0, 0.5)));
-        }
+        logSpectrum.assign(size_t(half + 1), Complex{});
+        cepstrum.assign(size_t(size), 0.0f);
+        lifter.assign(size_t(half + 1), 0.0f);
+        work.assign(size_t(half + 1), 0.0f);
+        reset();
     }
 
-    void compute(const std::vector<float>& power, float maximum) {
-        const int nyquist = int(power.size()) - 1;
-        const int stride = nyquist / half;
-        for (int i = 0; i <= half; ++i) {
-            float p = std::max(1.0e-24f, maximum * 1.0e-5f);
-            const int end = std::min(nyquist, i * stride + stride / 2);
-            for (int k = std::max(0, i * stride - stride / 2); k <= end; ++k)
-                p = std::max(p, power[k]);
-            peaks[i] = 0.5f * std::log(p);
+    void reset() {
+        smoothOrder = std::clamp(float(sampleRate * 0.00085), 10.0f, std::max(10.0f, maxOrderCap));
+        std::fill(logSpectrum.begin(), logSpectrum.end(), Complex{});
+    }
+
+    void compute(const float* power, int nyquist, float maximum,
+                 float f0Hz, float voicing, float orderAlpha,
+                 int validNyquist = -1) {
+        const float maxOrder = std::max(10.0f, maxOrderCap);
+        const float minOrder = float(std::clamp(sampleRate * 0.00035, 8.0, double(maxOrder)));
+        const float unvoicedOrder = std::clamp(float(sampleRate * 0.00085), minOrder, maxOrder);
+
+        float targetOrder = unvoicedOrder;
+        if (voicing > 0.30f && f0Hz > 50.0f) {
+            const float f0Order = std::clamp(float(sampleRate / (2.0 * double(f0Hz))), minOrder, maxOrder);
+            const float v = std::clamp((voicing - 0.30f) / 0.30f, 0.0f, 1.0f);
+            targetOrder = unvoicedOrder + v * (f0Order - unvoicedOrder);
         }
-        for (int pass = 0; pass < 3; ++pass) {
+        smoothOrder += orderAlpha * (targetOrder - smoothOrder);
+
+        const float cutoff = smoothOrder;
+        const float flatEnd = 0.5f * cutoff;
+        const float invSpan = 1.0f / std::max(1.0f, cutoff - flatEnd);
+        for (int q = 0; q <= half; ++q) {
+            if (float(q) <= flatEnd) {
+                lifter[q] = 1.0f;
+            } else if (float(q) >= cutoff) {
+                lifter[q] = 0.0f;
+            } else {
+                const float t = (float(q) - flatEnd) * invSpan;
+                lifter[q] = 1.0f - t * t * (3.0f - 2.0f * t);
+            }
+        }
+
+        const int stride = std::max(1, nyquist / half);
+        const float floorP = std::max(1.0e-26f, maximum * 1.0e-14f);
+        if (stride == 1) {
+            for (int i = 0; i <= half; ++i)
+                work[i] = 0.5f * fastLog(std::max(floorP, power[i]));
+        } else {
+            const int rad = stride >> 1;
+            for (int i = 0; i <= half; ++i) {
+                const int k0 = std::max(0, i * stride - rad);
+                const int k1 = std::min(nyquist, i * stride + rad);
+                float sum = 0.0f;
+                for (int k = k0; k <= k1; ++k) sum += power[k];
+                const float p = std::max(floorP, sum / float(k1 - k0 + 1));
+                work[i] = 0.5f * fastLog(p);
+            }
+        }
+
+        auto cepstralProject = [&]() {
             for (int k = 0; k <= half; ++k)
-                logSpectrum[k] = {peaks[k], 0};
+                logSpectrum[k] = {work[k], 0.0f};
             fft.inverse(logSpectrum.data(), cepstrum.data());
-            for (int i = 0; i < size; ++i)
-                cepstrum[i] *= lifter[i];
+            cepstrum[0] *= lifter[0];
+            cepstrum[half] *= lifter[half];
+            for (int q = 1; q < half; ++q) {
+                const float w = lifter[q];
+                cepstrum[q] *= w;
+                cepstrum[size - q] *= w;
+            }
             fft.forward(cepstrum.data(), logSpectrum.data());
-            for (int k = 0; k <= half; ++k)
-                peaks[k] = std::max(peaks[k], logSpectrum[k].re);
+        };
+
+        // Mirror symmetrically past the shifted Nyquist boundary so pitch-down
+        // never introduces an artificial cliff or Gibbs sag into the cepstrum.
+        if (validNyquist >= 0 && validNyquist < nyquist) {
+            const int vBin = std::clamp(validNyquist / stride, 1, half);
+            for (int i = vBin + 1; i <= half; ++i)
+                work[i] = work[std::max(0, 2 * vBin - i)];
         }
+
+        // True-envelope iteration: lift inter-harmonic valleys then project.
+        cepstralProject();
+        for (int k = 0; k <= half; ++k)
+            work[k] = std::max(work[k], logSpectrum[k].re);
+        cepstralProject();
     }
 
     float at(float normalized) const {
-        const float bin = std::clamp(normalized * half, 0.0f, float(half));
+        const float bin = std::clamp(normalized * float(half), 0.0f, float(half));
         const int i = std::min(half - 1, int(bin));
-        return logSpectrum[i].re + (bin - i) * (logSpectrum[i + 1].re - logSpectrum[i].re);
+        return logSpectrum[i].re + (bin - float(i)) * (logSpectrum[i + 1].re - logSpectrum[i].re);
+    }
+
+    float bin(int i) const {
+        return logSpectrum[i].re;
     }
 };
 
@@ -198,17 +309,19 @@ class Vocoder {
     int n = 0, half = 0, radius = 0, synthesis = 0, hop = 0;
     int lookahead = 0, mask = 0, cursor = 0, stage = 0, stageIndex = 0, nextStage = 0, center = 0, channels = 0;
     int count = 0, activeCount = 0;
-    float maximum = 0, normalization = 1, strength = 0, binHz = 0;
-    double ratio = 1, meanRatio = 1, formantRatio = 1;
+    float maximum = 0, strength = 0, binHz = 0;
+    float estF0 = 0, estVoicing = 0;
+    float envSmoothAlpha = 0.2f, orderSmoothAlpha = 0.15f;
+    double ratio = 1, meanRatio = 1, formantRatio = 1, targetFormantRatio = 1;
     double returnRate = 0, settle = 0;
-    double propBefore = 0, propAfter = 0;
-    bool propNeutral = true;
+    bool formantGainInit = false, formantActive = false;
     int modified = 0;
     RealFFT fft;
-    Envelope envelope;
+    Envelope envelope, shiftedEnvelope;
     std::vector<Channel> audio;
     std::vector<Control> controls;
-    std::vector<float> window, synthesisWindow, synWeight, time, power, previousPower, binGain;
+    std::vector<float> window, synthesisWindow, synWeight, time, power, previousPower, shiftedPower, binGain;
+    std::vector<float> smoothLogGain, formantGain;
     std::vector<double> phase;
     std::vector<Peak> peaks;
     std::vector<float> weight;
@@ -241,6 +354,7 @@ class Vocoder {
         ratio = std::exp2(now.pitch / 12.0);
         meanRatio = std::exp2((now.pitch + last.pitch) / 24.0);
         formantRatio = std::exp2((now.pitch - now.formant) / 12.0);
+        targetFormantRatio = std::exp2(now.formant / 12.0);
         settle = now.returning ? returnRate * std::max(0.0, 1 - 5 * std::abs(now.pitch)) : 0;
     }
 
@@ -292,6 +406,89 @@ class Vocoder {
         }
     }
 
+    void estimateF0() {
+        estF0 = 0.0f;
+        estVoicing = 0.0f;
+        if (count < 2 || maximum < 1.0e-20f) return;
+        const int minK = std::max(1, int(65.0f / binHz));
+        const int maxK = std::min(half - 1, int(4500.0f / binHz));
+        float pMaxLow = 0.0f;
+        for (int i = 0; i < count; ++i) {
+            const int k = peaks[i].bin;
+            if (k >= minK && k <= maxK) pMaxLow = std::max(pMaxLow, power[k]);
+        }
+        if (pMaxLow < 1.0e-20f) return;
+        const float floorLow = pMaxLow * 3.0e-4f;
+        struct TopPeak { float power; float freq; float weight; };
+        constexpr int kMaxTop = 14;
+        TopPeak top[kMaxTop];
+        int nTop = 0;
+        for (int i = 0; i < count; ++i) {
+            const int k = peaks[i].bin;
+            if (k < minK || k > maxK) continue;
+            const float v = power[k];
+            if (v < floorLow) continue;
+            float delta = 0.0f;
+            if (k > 0 && k < half) {
+                const float la = fastLog(power[k - 1] + 1.0e-30f);
+                const float lb = fastLog(v + 1.0e-30f);
+                const float lc = fastLog(power[k + 1] + 1.0e-30f);
+                const float denom = la - 2.0f * lb + lc;
+                if (std::abs(denom) > 1.0e-12f)
+                    delta = std::clamp(0.5f * (la - lc) / denom, -0.5f, 0.5f);
+            }
+            const TopPeak tp{v, (float(k) + delta) * binHz, std::sqrt(v)};
+            int pos = nTop;
+            if (nTop < kMaxTop) {
+                ++nTop;
+            } else if (v <= top[kMaxTop - 1].power) {
+                continue;
+            } else {
+                pos = kMaxTop - 1;
+            }
+            while (pos > 0 && top[pos - 1].power < v) {
+                top[pos] = top[pos - 1];
+                --pos;
+            }
+            top[pos] = tp;
+        }
+        if (nTop < 2) return;
+        float totalW = 0.0f;
+        for (int i = 0; i < nTop; ++i) totalW += top[i].weight;
+        const int nSeed = std::min(4, nTop);
+        float bestF0 = 0.0f, bestScore = 0.0f;
+        for (int s = 0; s < nSeed; ++s) {
+            for (int d = 1; d <= 5; ++d) {
+                const float f0 = top[s].freq / float(d);
+                if (f0 < 75.0f || f0 > 1200.0f) continue;
+                const float invF0 = 1.0f / f0;
+                uint32_t usedMask = 0;
+                float score = 0.0f;
+                for (int i = 0; i < nTop; ++i) {
+                    const float ratioH = top[i].freq * invF0;
+                    const int h = int(ratioH + 0.5f);
+                    if (h >= 1 && h <= 16) {
+                        const uint32_t bit = 1u << h;
+                        if (!(usedMask & bit)) {
+                            const float err = std::abs(ratioH - float(h));
+                            if (err < 0.06f) {
+                                score += top[i].weight * (1.0f - err * (1.0f / 0.06f)) / (1.0f + 0.04f * float(h - 1));
+                                usedMask |= bit;
+                            }
+                        }
+                    }
+                }
+                if ((usedMask & 6u) == 0u) score *= 0.6f; // neither h=1 nor h=2 present
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestF0 = f0;
+                }
+            }
+        }
+        estF0 = bestF0;
+        estVoicing = bestScore / (totalW + 1.0e-20f);
+    }
+
     void measure() {
         previousPower.swap(power);
         maximum = 0;
@@ -305,7 +502,7 @@ class Vocoder {
         // Boundaries lie in valleys. Do not split a partial at its shoulders.
         count = 0;
         int valley = 0;
-        const float floor = std::max(maximum * 1.0e-10f, 1.0e-24f);
+        const float floor = std::max(maximum * 1.0e-16f, 1.0e-26f);
         for (int k = 0; k <= half; ++k) {
             if (power[k] < power[valley]) valley = k;
             if (power[k] < floor ||
@@ -316,16 +513,9 @@ class Vocoder {
             valley = k;
         }
         if (count) peaks[count - 1].end = half + 1;
-        if (attack) {
-            count = half + 1;
-            for (int i = 0; i < count; ++i) {
-                peaks[i].bin = i;
-                peaks[i].end = i + 1;
-            }
-        }
         {
             // A lone partial does not define a vocal-tract envelope.
-            // Taper the correction if there is little evidence outside it.
+            // Compute spectral richness from true valley-segmented peaks before attack expansion.
             double total = 0, largest = 0;
             int start = 0;
             for (int i = 0; i < count; ++i) {
@@ -335,33 +525,40 @@ class Vocoder {
                 largest = std::max(largest, sum);
                 total += sum;
             }
-            strength = float(std::min(1.0, 8.0 * (total - largest) / (total + 1.0e-24)));
-            if (formantRatio != 1) envelope.compute(power, maximum);
+            strength = float(std::min(1.0, 200.0 * (total - largest) / (total + 1.0e-24)));
+        }
+        const bool needFormant = std::abs(formantRatio - 1.0) > 1.0e-6;
+        if (needFormant && maximum > 1.0e-22f) {
+            if (!attack) {
+                estimateF0();
+            } else {
+                estF0 = 0.0f;
+                estVoicing = 0.0f;
+            }
+            envelope.compute(power.data(), half, maximum, estF0, estVoicing, orderSmoothAlpha);
+        }
+        if (attack) {
+            count = half + 1;
+            for (int i = 0; i < count; ++i) {
+                peaks[i].bin = i;
+                peaks[i].end = i + 1;
+                peaks[i].energy = power[i];
+            }
         }
     }
 
-    void propagateRange(int beginIdx, int endIdx, bool firstHalf, bool lastHalf) {
-        if (firstHalf) {
-            propNeutral = ratio == 1 && meanRatio == 1 && formantRatio == 1;
-            propBefore = 0;
-            propAfter = 0;
-            activeCount = 0;
-        }
-        bool neutral = propNeutral;
-        double before = propBefore, after = propAfter;
+    void propagate() {
+        bool neutral = ratio == 1 && meanRatio == 1 && formantRatio == 1;
+        activeCount = 0;
         const double hopBins = double(hop) / n;
-        const float invHalf = 1.0f / float(half);
-        const float fRatio = float(formantRatio);
-        const float depthScale = binHz / 4800.0f;
-        const bool doFormant = formantRatio != 1;
         const bool guardNyquist = ratio > 1;
         const float nyqDepth = guardNyquist ? float(std::min(1.0, (ratio - 1) * 100.0)) : 0.0f;
-        int start = beginIdx > 0 ? peaks[beginIdx - 1].end : 0;
+        int start = 0;
         if (attack) {
             const double distOverN = double(distance) / double(n);
             const double oneMinusSettle = 1.0 - settle;
             const double ratioMinus1 = ratio - 1.0;
-            for (int i = beginIdx; i < endIdx; ++i) {
+            for (int i = 0; i < count; ++i) {
                 auto& p = peaks[i];
                 const double frequency = double(i);
                 const double offset = frequency * ratioMinus1;
@@ -372,14 +569,6 @@ class Vocoder {
                 p.phase = rotation;
                 phase[i] = rotation;
                 float gain = 1.0f;
-                if (doFormant) {
-                    const float f = float(i) * invHalf;
-                    const float correction = envelope.at(f * fRatio) - envelope.at(f);
-                    const float depth = 0.55f + 0.35f * std::min(1.0f, float(i) * depthScale);
-                    gain = fastExpBounded(std::clamp(depth * strength * correction, -1.80f, 1.20f));
-                }
-                before += p.energy;
-                after += p.energy * gain * gain;
                 if (guardNyquist && frequency * ratio > half - 8) {
                     const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
                     gain *= 1 - nyqDepth * (1 - t*t*(3-2*t));
@@ -388,7 +577,7 @@ class Vocoder {
                 if (gain != 0.0f) activeCount = i + 1;
             }
         } else {
-            for (int i = beginIdx; i < endIdx; ++i) {
+            for (int i = 0; i < count; ++i) {
                 auto& p = peaks[i];
                 const int k = p.bin;
                 // Summing cross spectra estimates a common phase advance without
@@ -419,22 +608,11 @@ class Vocoder {
                 if (ratio == 1 && std::abs(rotation) < 1.0e-7) rotation = 0;
                 if (rotation != 0) neutral = false;
                 p.phase = rotation;
-                float gain = 1;
-                if (doFormant) {
-                    const float f = float(frequency) * invHalf;
-                    const float correction = envelope.at(f * fRatio) - envelope.at(f);
-                    // Sparse low harmonics give a poor estimate of the vocal
-                    // tract. Gradually apply more correction in the upper bands.
-                    const float depth = 0.55f + 0.35f * std::min(1.0f, float(frequency) * depthScale);
-                    gain = fastExpBounded(std::clamp(depth * strength * correction, -1.80f, 1.20f));
-                }
+                float gain = 1.0f;
                 std::fill(phase.begin() + start, phase.begin() + p.end, rotation);
                 start = p.end;
-                before += p.energy;
-                after += p.energy * gain * gain;
                 // Reject the whole lobe when its centre crosses Nyquist.
-                // Apply after the energy estimate so normalization cannot
-                // restore a filtered partial. Ease into the guard at unity.
+                // Ease into the guard at unity.
                 if (guardNyquist && frequency * ratio > half - 8) {
                     const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
                     gain *= 1 - nyqDepth * (1 - t*t*(3-2*t));
@@ -443,22 +621,16 @@ class Vocoder {
                 if (gain != 0.0f) activeCount = i + 1;
             }
         }
-        propNeutral = neutral;
-        propBefore = before;
-        propAfter = after;
-        if (lastHalf) {
-            // During neutral playback the dry ring is exact. Keep all overlap
-            // and phase history live and wait until the last edited frame drains.
-            if (!neutral) modified = (center + delay + synthesis - cursor) & mask;
-            normalization = after > 0 ? float(std::sqrt(before / after)) : 1.0f;
-            // Far below a strong peak the phase measurement follows sidelobes
-            // and quantization noise. Regularize these bins before translating,
-            // especially when the envelope correction would boost them.
-            const float noise = maximum * 2.5e-8f * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
-            const float floorEps = noise + 1.0e-30f;
-            for (int k = 0; k <= half; ++k)
-                binGain[k] = power[k] / (power[k] + floorEps);
-        }
+        // During neutral playback the dry ring is exact. Keep all overlap
+        // and phase history live and wait until the last edited frame drains.
+        if (!neutral) modified = (center + delay + synthesis - cursor) & mask;
+        // Suppress window sidelobes on isolated tones (strength ~ 0) while
+        // preserving full dynamic range on rich harmonic/broadband spectra.
+        const float relFloor = (1.0f - strength) * 2.5e-8f;
+        const float noise = maximum * relFloor * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
+        const float floorEps = noise + 1.0e-30f;
+        for (int k = 0; k <= half; ++k)
+            binGain[k] = power[k] / (power[k] + floorEps);
     }
 
     void translateRange(int beginIdx, int endIdx, bool clearOutput) {
@@ -487,7 +659,7 @@ class Vocoder {
                 continue;
             }
             const Translation shift(p.offset);
-            const float gain = p.gain * normalization;
+            const float gain = p.gain;
             float re, im;
             if (linearPhase) {
                 if (!phValid || ((i - beginIdx) & 63) == 0) {
@@ -559,6 +731,120 @@ class Vocoder {
                 }
             }
             start = p.end;
+        }
+    }
+
+    void applyFormant() {
+        const bool needFormant = std::abs(formantRatio - 1.0) > 1.0e-6;
+        if (!needFormant && !formantActive) return;
+
+        const int eHalf = envelope.halfSize();
+        const float invEHalf = 1.0f / float(eHalf);
+        const float invRf = float(1.0 / targetFormantRatio);
+        const float alpha = (!formantGainInit) ? 1.0f : (attack ? std::max(envSmoothAlpha, 0.65f) : envSmoothAlpha);
+
+        float shMax = 0.0f;
+        for (int k = 0; k <= half; ++k) {
+            float p = 0.0f;
+            for (int c = 0; c < channels; ++c)
+                p += norm(audio[c].shifted[k]);
+            shiftedPower[k] = p;
+            shMax = std::max(shMax, p);
+        }
+
+        float maxAbsLog = 0.0f;
+        if (needFormant && maximum > 1.0e-22f) {
+            const float shF0 = estF0 > 0.0f ? float(double(estF0) * ratio) : 0.0f;
+            const int validNyq = ratio < 1.0 ? std::max(1, int(double(half) * ratio) - 4) : half;
+            shiftedEnvelope.compute(shiftedPower.data(), half, shMax, shF0, estVoicing, orderSmoothAlpha, validNyq);
+            const float fMaxValid = float(std::min(1.0, ratio));
+            const float fTaperStart = fMaxValid * 0.94f;
+            const float invTaperSpan = 1.0f / std::max(1.0e-4f, fMaxValid - fTaperStart);
+            const bool guardSubF0 = ratio > 1.0 && estVoicing > 0.35f && estF0 > 60.0f;
+            const float fCutSubF0 = guardSubF0 ? float(double(estF0) * ratio) * 0.85f : 0.0f;
+            const float invFCut = guardSubF0 ? 1.0f / std::max(1.0f, fCutSubF0) : 0.0f;
+            const float nyqHz = float(half) * binHz;
+            for (int i = 0; i <= eHalf; ++i) {
+                const float f = float(i) * invEHalf;
+                const float fHz = f * nyqHz;
+                float corr = envelope.at(f * invRf) - shiftedEnvelope.bin(i);
+                if (guardSubF0 && corr > 0.0f && fHz < fCutSubF0) {
+                    const float t = std::clamp(fHz * invFCut, 0.0f, 1.0f);
+                    corr *= t * t * (3.0f - 2.0f * t);
+                }
+                if (ratio < 1.0 && f > fTaperStart) {
+                    const float t = std::clamp((f - fTaperStart) * invTaperSpan, 0.0f, 1.0f);
+                    corr *= 1.0f - t * t * (3.0f - 2.0f * t);
+                }
+                // Ease formant shaping off above the vocal-tract plane-wave cutoff (~11-17 kHz)
+                // so ultra-high air / cymbal shimmer and 96-192 kHz ultrasonic bands stay natural.
+                if (fHz > 11000.0f) {
+                    const float t = std::clamp((fHz - 11000.0f) * (1.0f / 6000.0f), 0.0f, 1.0f);
+                    corr *= 1.0f - t * t * (3.0f - 2.0f * t);
+                }
+                const float target = softClamp(strength * corr, -4.0f, 3.6f, 0.5f);
+                smoothLogGain[i] += alpha * (target - smoothLogGain[i]);
+                maxAbsLog = std::max(maxAbsLog, std::abs(smoothLogGain[i]));
+            }
+            formantGainInit = true;
+            formantActive = maxAbsLog > 1.0e-6f;
+        } else {
+            for (int i = 0; i <= eHalf; ++i) {
+                smoothLogGain[i] *= (1.0f - alpha);
+                maxAbsLog = std::max(maxAbsLog, std::abs(smoothLogGain[i]));
+            }
+            if (maxAbsLog <= 1.0e-6f) {
+                std::fill(smoothLogGain.begin(), smoothLogGain.end(), 0.0f);
+                formantGainInit = false;
+                formantActive = false;
+                return;
+            }
+        }
+
+        if (!formantActive) return;
+
+        // Expand smooth log gain from envelope grid to full FFT bins via exact geometric step.
+        const int stride = std::max(1, half / eHalf);
+        if (stride == 1) {
+            for (int k = 0; k <= half; ++k)
+                formantGain[k] = fastExpBounded(smoothLogGain[k]);
+        } else {
+            const float invStride = 1.0f / float(stride);
+            float gCur = fastExpBounded(smoothLogGain[0]);
+            for (int i = 0; i < eHalf; ++i) {
+                const float gNext = fastExpBounded(smoothLogGain[i + 1]);
+                const float step = fastExpBounded((smoothLogGain[i + 1] - smoothLogGain[i]) * invStride);
+                const int base = i * stride;
+                float g = gCur;
+                for (int s = 0; s < stride; ++s) {
+                    formantGain[base + s] = g;
+                    g *= step;
+                }
+                gCur = gNext;
+            }
+            formantGain[half] = gCur;
+        }
+
+        // Stereo-linked RMS energy conservation on surviving shifted spectrum.
+        double ePre = 0.0, ePost = 0.0;
+        const float* fg = formantGain.data();
+        const float* sp = shiftedPower.data();
+        for (int k = 1; k < half; ++k) {
+            const float p = sp[k];
+            const float g = fg[k];
+            ePre += double(p);
+            ePost += double(p) * double(g * g);
+        }
+        const float rmsScale = (ePre > 1.0e-20 && ePost > 1.0e-20)
+            ? std::clamp(float(std::sqrt(ePre / ePost)), 0.25f, 4.0f)
+            : 1.0f;
+        for (int c = 0; c < channels; ++c) {
+            Complex* y = audio[c].shifted.data();
+            for (int k = 0; k <= half; ++k) {
+                const float g = fg[k] * rmsScale;
+                y[k].re *= g;
+                y[k].im *= g;
+            }
         }
     }
 
@@ -668,7 +954,10 @@ public:
             a.shifted.resize(half + 1);
         }
         fft.prepare(n);
-        envelope.prepare(sr);
+        envelope.prepare(sr, n, synthesis);
+        shiftedEnvelope.prepare(sr, n, synthesis);
+        envSmoothAlpha = float(1.0 - std::exp(-double(hop) / (sr * 0.006)));
+        orderSmoothAlpha = float(1.0 - std::exp(-double(hop) / (sr * 0.025)));
         time.resize(n);
         controls.resize(mask + 1);
         weight.resize(mask + 1);
@@ -680,7 +969,10 @@ public:
         phase.resize(half + 1);
         power.resize(half + 1);
         previousPower.resize(half + 1);
+        shiftedPower.resize(half + 1);
         binGain.resize(half + 1);
+        smoothLogGain.resize(size_t(envelope.numBins()));
+        formantGain.resize(half + 1);
         reset();
     }
 
@@ -689,6 +981,12 @@ public:
         age = n;
         feather = transition = 0;
         decayedPeak = 0;
+        estF0 = estVoicing = 0;
+        formantGainInit = formantActive = false;
+        envelope.reset();
+        shiftedEnvelope.reset();
+        std::fill(smoothLogGain.begin(), smoothLogGain.end(), 0.0f);
+        std::fill(formantGain.begin(), formantGain.end(), 1.0f);
         std::fill(level.begin(), level.end(), 0.0f);
         std::fill(weight.begin(), weight.end(), 0.0f);
         std::fill(power.begin(), power.end(), 0.0f);
@@ -727,14 +1025,13 @@ public:
         // Eight sub-hop units run on the audio clock, independent of callback size.
         if (stage == nextStage) {
             const int midCh = (channels + 1) >> 1;
-            const int midCount = count >> 1;
             switch (stageIndex) {
                 case 0: analyseInit(); analyseChannels(0, midCh); break;
                 case 1: analyseChannels(midCh, channels); break;
                 case 2: measure(); break;
-                case 3: propagateRange(0, midCount, true, false); break;
-                case 4: propagateRange(midCount, count, false, true); break;
-                case 5: translateRange(0, activeCount, true); break;
+                case 3: propagate(); break;
+                case 4: translateRange(0, activeCount, true); break;
+                case 5: applyFormant(); break;
                 case 6: synthesizeChannels(0, midCh); break;
                 case 7: synthesizeChannels(midCh, channels); break;
             }
