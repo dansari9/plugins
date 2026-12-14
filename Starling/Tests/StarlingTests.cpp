@@ -70,7 +70,9 @@ static const Contract contract[] {
     // 0.4.2, appended (version hint 3)
     {"pitchSnap",0,1,0,"semi,free"},
     // 0.5.0, appended (version hint 4)
-    {"backwards",0,1,0,""}
+    {"backwards",0,1,0,""},
+    // 0.5.4, appended (version hint 5)
+    {"detuneSpread",0,10,0}
 };
 static_assert(std::size(contract)==starling::numParams);
 static void set(Proc& p, const char* id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); }
@@ -172,7 +174,7 @@ static void testContract()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
     CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.5.3" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.5.4" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
     CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
@@ -180,7 +182,7 @@ static void testContract()
     {
         const auto& c=contract[i];
         auto* q=dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[i]);
-        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:i<starling::numParamsV3?3:4) && q->isAutomatable());
+        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:i<starling::numParamsV3?3:i<starling::numParamsV4?4:5) && q->isAutomatable());
         CHECK(q->getNormalisableRange().start==c.lo && q->getNormalisableRange().end==c.hi && get(p,c.id)==c.def);
         if(auto* choice=dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c.choices && choice->choices.joinIntoString(",")==c.choices);
         else if(dynamic_cast<juce::AudioParameterBool*>(q)) CHECK(c.choices && juce::String(c.choices).isEmpty());
@@ -256,6 +258,7 @@ static void testParameterText()
     for(const auto* t:{"x","","1e3","12 apples","--3","1.2.3","c3","%","inf","nan","1/0"})bad("mix",t);
     bad("pitch","h3"),bad("pitch","c3st"),bad("detune","g3"),bad("output","-6 st"),bad("size","1/8x"),bad("density","3/bar");
     bad("filter","lp"),bad("tilt","hp 30"),bad("scan","50 st"),bad("centre","1.2 s");
+    bad("detuneSpread","4 st"),bad("detuneSpread","g3"),bad("detuneSpread","4%"),bad("detuneSpread",juce::String::fromUTF8("±").toRawUTF8());
     is("mix","45",45),is("mix","45%",45),is("mix","0.45",.45f),is("mix","1,5",1.5f),is("mix","150",100),is("mix"," 45 % ",45);
     is("output","-6",-6),is("output","-6 dB",-6),is("output","-6DB",-6),is("output","-inf",-24),is("output","-INF dB",-24),is("output","MIN",-24),is("output",juce::String::fromUTF8("−6").toRawUTF8(),-6);
     set(p,"pitchSnap",1); // free: cents and fractions as typed (semi rounds them: testPitchSnap)
@@ -263,6 +266,8 @@ static void testParameterText()
     is("pitch","+1 oct",12),is("pitch","-2oct",-24),is("pitch","7.5",7.5f),is("pitch","g3",7),is("pitch","c2",-12),is("pitch","C3",0),is("pitch","f#3",6),is("pitch","bb2",-2);
     set(p,"pitchSnap",0);
     is("detune","7",7),is("detune","50c",.5f),is("detune","1 oct",12);
+    is("detuneSpread","0",0),is("detuneSpread","4",4),is("detuneSpread","4.0c",4),is("detuneSpread",juce::String::fromUTF8("±4.0c").toRawUTF8(),4),is("detuneSpread","+-6.5 cents",6.5f),is("detuneSpread","15c",10);
+    CHECK(shown("detuneSpread")==juce::String::fromUTF8("±0.0c"));
     is("centre","1200",1200),is("centre","1.2k",1200),is("centre","1.2 kHz",1200),is("centre","800 hz",800),is("centre","a4",440),is("centre","a5",880);
     is("scan","50",50),is("scan","50%",50),is("scan","0.5x",50),is("scan","-1x",-100),is("scan","stop",0),is("scan","normal",100),is("scan","rev",-100);
     is("filter","-40",-40),is("filter","+40",40),is("filter","lp 40",-40),is("filter","hp40",40),is("filter","off",0);
@@ -336,7 +341,7 @@ static void testState()
     juce::MemoryBlock fixture;
     CHECK(juce::File(STARLING_TEST_SOURCE_DIR "/state-v1.bin").loadFileAsData(fixture));
     load(p,fixture);
-    CHECK(get(p,"size")==350 && get(p,"pitch")==-7 && p.presetName()=="v1 fixture" && p.abSlot()==1);
+    CHECK(get(p,"size")==350 && get(p,"pitch")==-7 && get(p,"detuneSpread")==0 && p.presetName()=="v1 fixture" && p.abSlot()==1);
     const auto v1=params(p);
     Proc q;load(q,save(p));CHECK(params(q)==v1 && q.presetName()==p.presetName());
     CHECK(juce::String(static_cast<const char*>(save(p).getData())+8).contains("stateVersion=\"2\""));
@@ -354,10 +359,23 @@ static void testState()
     {
         juce::StringArray slot39;
         for(int k=0;k<starling::numParamsV3;++k)slot39.add(juce::String(ab.apvts.getParameter(contract[k].id)->convertTo0to1(contract[k].def),9));
-        Proc v3;set(v3,"backwards",1);
+        Proc v3;set(v3,"backwards",1);set(v3,"detuneSpread",6.5f);
         load(v3,blob("<SILT stateVersion=\"2\" slotB=\"4;"+slot39.joinIntoString(",")+"\"/>"));
-        CHECK(get(v3,"backwards")==0);
-        v3.selectAb(1);CHECK(get(v3,"backwards")==0);
+        CHECK(get(v3,"backwards")==0 && get(v3,"detuneSpread")==0);
+        v3.selectAb(1);CHECK(get(v3,"backwards")==0 && get(v3,"detuneSpread")==0);
+    }
+    // A 0.5.0-0.5.3 state & A/B slot holds 40 values (no detuneSpread): detuneSpread defaults to 0 on load.
+    {
+        juce::StringArray slot40;
+        juce::String xml="<SILT stateVersion=\"2\" preset=\"4\"";
+        for(int k=0;k<starling::numParamsV4;++k)slot40.add(juce::String(ab.apvts.getParameter(contract[k].id)->convertTo0to1(contract[k].def),9));
+        xml+=" slotB=\"4;"+slot40.joinIntoString(",")+"\">";
+        for(int k=0;k<starling::numParamsV4;++k)xml+="<PARAM id=\""+juce::String(contract[k].id)+"\" value=\""+juce::String((double)contract[k].def,9)+"\"/>";
+        xml+="</SILT>";
+        Proc v4;set(v4,"detuneSpread",7.5f);
+        load(v4,blob(xml));
+        CHECK(get(v4,"detuneSpread")==0);
+        v4.selectAb(1);CHECK(get(v4,"detuneSpread")==0);
     }
     ab.selectAb(0);CHECK(get(ab,"scan")==-50 && get(ab,"centre")==300);
 }
@@ -1429,7 +1447,7 @@ static void testEdges()
         {
             p.randomise(seed);lo=std::min(lo,get(p,"size")),hi=std::max(hi,get(p,"size"));
             CHECK(get(p,"trigger")==2 && get(p,"onset")==1 && get(p,"size")*get(p,"density")>1490);
-            CHECK(get(p,"lock")==0 && (get(p,"harmony")==0 || get(p,"harmony")==2) && get(p,"detune")==0 && get(p,"scale")==0 && get(p,"backwards")==0 && get(p,"scan")>=100 && get(p,"band")==0); // see randomise()
+            CHECK(get(p,"lock")==0 && (get(p,"harmony")==0 || get(p,"harmony")==2) && get(p,"detune")==0 && get(p,"scale")==0 && get(p,"backwards")==0 && get(p,"detuneSpread")==0 && get(p,"scan")>=100 && get(p,"band")==0); // see randomise()
             coloured+=get(p,"spectra")>0,binaural+=get(p,"space")==1,heads+=get(p,"heads")>0;
         }
         CHECK(coloured>5 && coloured<45 && binaural>5 && binaural<45 && heads>20);
@@ -1503,6 +1521,151 @@ static void testEdges()
         }
         std::cout<<"Stutter click guard kind "<<kind<<": dryMaxD="<<dryMaxD<<" wetMaxD="<<wetMaxD<<" overJumps="<<overJumps<<" rms="<<Level(out).rmsDb()<<" dBFS\n";
         CHECK(overJumps==0 && Level(out).rmsDb()>-32.0);
+    }
+}
+
+// 0.5.4: symmetric +-cents wet detune (detuneSpread). Null at 0 across all presets, click-free 0->10->0 sweep,
+// no NaN/denormals, block-size equivalence, dual +-10c spectral peaks + stereo decorrelation, loudness matching.
+static void testDetuneSpread()
+{
+    constexpr double fs=48000.0;
+    // 1. Dry untouched even at 10c; detune=0 null vs re-bypassed after engaging across every factory preset.
+    {
+        Proc dry0,dry10;
+        set(dry0,{{"mix",0},{"detuneSpread",0}}),set(dry10,{{"mix",0},{"detuneSpread",10}});
+        prepare(dry0,fs),prepare(dry10,fs);
+        CHECK(run(dry0,24000)==run(dry10,24000));
+    }
+    double maxNullDiff=0.0;
+    for(int preset=0;preset<starling::numPresets;++preset)
+    {
+        Proc a,b;
+        a.setCurrentProgram(preset),b.setCurrentProgram(preset);
+        CHECK(get(a,"detuneSpread")==0);
+        prepare(a,fs),prepare(b,fs);
+        const auto outA=run(a,24000,512);
+        const auto outB=run(b,24000,17); // also confirms block-size bit-identity at 0
+        for(size_t i=0;i<outA.l.size();++i)
+            maxNullDiff=std::max({maxNullDiff,std::abs((double)outA.l[i]-outB.l[i]),std::abs((double)outA.r[i]-outB.r[i])});
+        CHECK(outA==outB);
+    }
+    std::cout<<"Detune 0 null check (all "<<starling::numPresets<<" factory presets): max diff "<<maxNullDiff<<"\n";
+    CHECK(maxNullDiff<1e-7);
+    // 2. Sweep 0 -> 10 -> 0 over 2 s on sine (440 Hz) and synthetic drums: no clicks, no NaNs, no subnormals.
+    const auto drumSample=[](int i,int){
+        const int beat=i%12000; // 4 hits/sec at 48 kHz
+        const double t=beat/fs;
+        const int which=(i/12000)%4;
+        if(which==0 || which==2) // kick
+            return (float)(0.55*std::exp(-t*18.0)*std::sin(2*pi*(55.0+120.0*std::exp(-t*35.0))*t));
+        // snare/hat transient + body
+        return (float)(0.35*std::exp(-t*28.0)*std::sin(2*pi*190.0*t) + 0.25*std::exp(-t*45.0)*noise(i));
+    };
+    const auto maxSecondDiff=[](const Audio& a,size_t from){
+        double m=0;
+        for(size_t i=std::max<size_t>(2,from);i<a.l.size();++i)
+        {
+            const double d2l=std::abs((double)a.l[i]-2.0*a.l[i-1]+a.l[i-2]);
+            const double d2r=std::abs((double)a.r[i]-2.0*a.r[i-1]+a.r[i-2]);
+            m=std::max({m,d2l,d2r});
+        }
+        return m;
+    };
+    for(int kind:{0,1}) // 0 = sine, 1 = drums
+    {
+        Proc base,swept;
+        for(auto* p:{&base,&swept})
+        {
+            set(*p,plain),set(*p,{{"size",120},{"density",24},{"position",200},{"scatter",15},{"reverbOn",1},{"reverb",20}});
+            prepare(*p,fs);
+        }
+        Run r;
+        r.input=kind==0 ? std::function<float(int,int)>([](int i,int){return (float)(0.25*std::sin(2*pi*440.0*i/fs));})
+                        : std::function<float(int,int)>(drumSample);
+        r.side=r.input;
+        const int warm=48000, sweepLen=2*48000;
+        run(base,warm,512,r),run(swept,warm,512,r);
+        Run rBase=r,rSweep=r;
+        rBase.offset=rSweep.offset=warm;
+        rSweep.perBlock=[&](int t){
+            const double u=(double)(t-warm)/(double)sweepLen; // 0..1 over 2 s
+            const float cents=(float)(u<0.5 ? 20.0*u : 20.0*(1.0-u));
+            set(swept,"detuneSpread",juce::jlimit(0.0f,10.0f,cents));
+        };
+        const auto aBase=run(base,sweepLen,64,rBase), aSweep=run(swept,sweepLen,64,rSweep);
+        double baseStep=0,sweepStep=0;
+        for(size_t i=1;i<aBase.l.size();++i)
+        {
+            CHECK(std::isfinite(aSweep.l[i]) && std::fpclassify(aSweep.l[i])!=FP_SUBNORMAL);
+            CHECK(std::isfinite(aSweep.r[i]) && std::fpclassify(aSweep.r[i])!=FP_SUBNORMAL);
+            baseStep=std::max({baseStep,std::abs((double)aBase.l[i]-aBase.l[i-1]),std::abs((double)aBase.r[i]-aBase.r[i-1])});
+            sweepStep=std::max({sweepStep,std::abs((double)aSweep.l[i]-aSweep.l[i-1]),std::abs((double)aSweep.r[i]-aSweep.r[i-1])});
+        }
+        const double baseD2=maxSecondDiff(aBase,2), sweepD2=maxSecondDiff(aSweep,2);
+        std::cout<<"Detune 0->10->0 sweep ("<<(kind?"drums":"sine")<<"): baseStep="<<baseStep<<" sweepStep="<<sweepStep
+                 <<" baseD2="<<baseD2<<" sweepD2="<<sweepD2<<"\n";
+        // Smooth Doppler + loudness makeup (up to 1.6x on constructive sine beats) never produces clicks.
+        CHECK(sweepStep <= std::max(baseStep*1.65 + 1e-4, 0.05));
+        CHECK(sweepD2 <= std::max(baseD2*2.0 + 1e-4, 0.02));
+        // After returning to 0 and letting the 30 ms engage ramp settle (50 ms), output matches baseline bit-identically.
+        set(swept,"detuneSpread",0.0f);
+        Run rPost=r;rPost.offset=warm+sweepLen;
+        run(base,4800,512,rPost),run(swept,4800,512,rPost);
+        rPost.offset=warm+sweepLen+4800;
+        const auto tailBase=run(base,12000,512,rPost), tailSweep=run(swept,12000,512,rPost);
+        CHECK(tailBase==tailSweep);
+    }
+    // 3. Block-size equivalence with detuneSpread active (6c).
+    {
+        Audio ref;
+        for(int block:{512,1,17,64,0})
+        {
+            Proc p;p.setCurrentProgram(4);set(p,"detuneSpread",6.0f);prepare(p,fs);
+            const auto out=run(p,36000,block);
+            if(block==512)ref=out;else CHECK(out==ref);
+        }
+    }
+    // 4. Spectral check: 1000 Hz sine at detuneSpread=10c produces BOTH +10c (1005.79 Hz) and -10c (994.24 Hz) peaks + L/R decorrelation.
+    {
+        constexpr int order=17, N=1<<order; // 0.366 Hz bin resolution
+        juce::dsp::FFT fft(order);
+        std::vector<float> buf(2*N), win(N);
+        for(int i=0;i<N;++i)win[(size_t)i]=(float)(0.5-0.5*std::cos(2*pi*i/N));
+        Proc p;set(p,plain),set(p,{{"size",250},{"density",24},{"position",200},{"width",0},{"detuneSpread",10.0f}}),prepare(p,fs);
+        Run sine;sine.input=[](int i,int){return (float)(0.25*std::sin(2*pi*1000.0*i/fs));};sine.side=sine.input;
+        run(p,48000,512,sine);
+        Run tail=sine;tail.offset=48000;
+        const auto out=run(p,N,512,tail);
+        CHECK(out.l!=out.r); // L/R phase offset swap decorrelates stereo even from mono width=0 wet
+        std::fill(buf.begin(),buf.end(),0.0f);
+        for(int i=0;i<N;++i)buf[(size_t)i]=out.l[(size_t)i]*win[(size_t)i];
+        fft.performFrequencyOnlyForwardTransform(buf.data());
+        const double bin=fs/N;
+        const double fDown=1000.0*std::exp2(-10.0/1200.0), fUp=1000.0*std::exp2(10.0/1200.0);
+        const auto bandMax=[&](double hz){
+            double m=0;for(int b=std::max(1,(int)((hz-1.5)/bin));b<=std::min(N/2-1,(int)((hz+1.5)/bin));++b)m=std::max(m,(double)buf[(size_t)b]*buf[(size_t)b]);return m;
+        };
+        const double pDown=bandMax(fDown), pMid=bandMax(1000.0), pUp=bandMax(fUp);
+        std::cout<<"Detune 10c spectrum (1 kHz): -10c="<<10*std::log10(pDown+1e-30)<<" dB, 0c="<<10*std::log10(pMid+1e-30)
+                 <<" dB, +10c="<<10*std::log10(pUp+1e-30)<<" dB\n";
+        CHECK(pDown>pMid*100.0 && pUp>pMid*100.0 && std::abs(10*std::log10((pUp+1e-30)/(pDown+1e-30)))<2.0);
+    }
+    // 5. Loudness compensation: 6c vs 0c within +-1.5 dB on sustained synth (pad) and synthetic drums.
+    for(int kind:{0,1})
+    {
+        double db[2]{};
+        for(int k=0;k<2;++k)
+        {
+            Proc p;p.setCurrentProgram(4);set(p,"detuneSpread",k?6.0f:0.0f);prepare(p,fs);
+            Run r;
+            r.input=kind==0 ? std::function<float(int,int)>([](int i,int c){return pad(i+c*47,fs);})
+                            : std::function<float(int,int)>(drumSample);
+            r.side=r.input;
+            run(p,2*48000,512,r);r.offset=2*48000;
+            db[k]=Level(run(p,3*48000,512,r)).rmsDb();
+        }
+        std::cout<<"Detune loudness 6c vs 0c ("<<(kind?"drums":"synth")<<"): "<<db[0]<<" -> "<<db[1]<<" dBFS (delta "<<(db[1]-db[0])<<" dB)\n";
+        CHECK(std::abs(db[1]-db[0])<1.5);
     }
 }
 // A sustained full-voice workload at 96 kHz guards the cost behind the pluginval watchdog failure.
@@ -2143,6 +2306,28 @@ static void testSkin()
     CHECK(has(3,21,5,1,cobalt) && has(20,20,11,5,aqua) && has(94,21,8,3,sand)); // input, grain, the window glyph
     CHECK(has(6,44,1,1,lilac) && has(83,36,1,1,coral));                        // heads 1, the reverb switch
     CHECK(!has(0,0,106,48,red));                                               // no 0.2 red anywhere
+    // 0.5.4: symmetric detune dial at (14, 36) lights BOTH left and right halves symmetrically in lilac as detuneSpread rises.
+    {
+        const double cell=1024.0/60;
+        const int y0=juce::roundToInt(2*cell*(36-1+1)), y1=juce::roundToInt(2*cell*(36-1+4));
+        const int xMid=juce::roundToInt(cell*19.25);
+        int zeroLit=0;
+        for(int py=y0;py<y1;++py)
+            for(int px=juce::roundToInt(cell*14);px<juce::roundToInt(cell*25);++px)
+                if(shot.getPixelAt(px,py).getARGB()==lilac)++zeroLit;
+        CHECK(zeroLit==0);
+        Proc p;prepare(p);set(p,"detuneSpread",6.0f);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        e->setSize(905,819);
+        const auto img=e->createComponentSnapshot(e->getLocalBounds(),true,2.0f);
+        int leftLit=0,rightLit=0;
+        for(int py=y0;py<y1;++py)
+        {
+            for(int px=juce::roundToInt(cell*14);px<xMid-4;++px) if(img.getPixelAt(px,py).getARGB()==lilac)++leftLit;
+            for(int px=xMid+4;px<juce::roundToInt(cell*25);++px) if(img.getPixelAt(px,py).getARGB()==lilac)++rightLit;
+        }
+        CHECK(leftLit>20 && rightLit>20 && std::abs(leftLit-rightLit)<=8);
+    }
 }
 // The golden render: a playing host, a note with a mod-wheel move, then its release.
 static Audio goldenRun(Proc& p,int samples)
@@ -2202,7 +2387,7 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="1c538a6372713b32e64361e61c7182a966420154007f7c558d6e6038a7347c64"; // 0.5.2 (gauntlet r2+r3b)
-    const char* expectedShots[]{"708712bfeb9fa0a5d4a133cabe51871f6588f5b4fd3c1984e3234e2ea7d162cd","c743bf685bdcded13ffc1338acc1a0fb6f56026e8a99158dd1de1e0fa4c7c68d","56d084d8cd0607272e67384b48adb3197bdfb805e62de40073b1c14e0876dda3"}; // 0.5.2 (gauntlet r2+r3b)
+    const char* expectedShots[]{"7f81da301d0dc28f4271749b2383cb809b0341c968faf5a7757e15c6b28b1484","fe7cae2041841c385e0ec7bb13bea02ee15b1ded2010b151ee867afc22d9c216","9d2afe50baae28bebcdbcf48abb4414db404839a164763c7d14d077290c8473c"}; // 0.5.4 (symmetric detune knob)
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
@@ -2265,6 +2450,16 @@ int main(int argc,char** argv)
         juce::FileOutputStream out(file);
         return out.openedOk() && juce::PNGImageFormat().writeImageToStream(e->createComponentSnapshot(e->getLocalBounds(),true,2.0f),out)?0:1;
     }
+    if(argc>=3 && juce::String(argv[1])=="--screenshot-detune")
+    {
+        const float cents=argc>=4?juce::jlimit(0.0f,10.0f,juce::String(argv[3]).getFloatValue()):6.0f;
+        Proc p;prepare(p);set(p,"detuneSpread",cents);run(p,230400);
+        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+        e->setSize(905,819);
+        const juce::File file=juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);file.deleteFile();
+        juce::FileOutputStream out(file);
+        return out.openedOk() && juce::PNGImageFormat().writeImageToStream(e->createComponentSnapshot(e->getLocalBounds(),true,2.0f),out)?0:1;
+    }
     if(argc>=3 && juce::String(argv[1])=="--renders"){renderFiles(juce::File(argv[2]));return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--benchmark"){testPerformance();return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--editor"){testEditor();testPresetMenu();testSkin();return failures?1:0;}
@@ -2274,7 +2469,7 @@ int main(int argc,char** argv)
     onAudioThread=true;void* probe=::operator new(64);escape(probe);::operator delete(probe);onAudioThread=false;
     CHECK(audioAllocations>0);audioAllocations=0;
     testContract();testParameterText();testState();testPresets();testPitchSnap();testDryAndLifecycle();testTimingAndMidi();testRatios();testOnsetsAndSource();testFreezeAndWindows();
-    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testDominantPeakCents();testEdges();testDenseBlocks();
+    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testDominantPeakCents();testEdges();testDetuneSpread();testDenseBlocks();
     if(argc<2 || juce::String(argv[1])!="--core")testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
     CHECK(audioAllocations==0);
     std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Starling tests FAILED\n":"All Starling tests passed\n");

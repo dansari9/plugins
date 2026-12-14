@@ -12,11 +12,11 @@ namespace
 const char* const ids[] { "mix", "output", "size", "sizeSync", "density", "position", "scatter", "pitch",
     "pitchMode", "trigger", "reverbOn", "reverb", "oversample", "freeze", "motion", "texture", "bloom", "chaos",
     "scan", "lock", "heads", "harmony", "shape", "tilt", "reverse", "detune", "scale", "drop", "repeat", "band",
-    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap", "backwards" };
+    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap", "backwards", "detuneSpread" };
 enum { Mix, Output, Size, SizeSync, Density, Position, Scatter, Pitch, PitchMode, Trigger, ReverbOn, ReverbAmount,
        Oversample, Freeze, Motion, Texture, Bloom, Chaos,
        Scan, Lock, Heads, Harmony, Shape, Tilt, Reverse, Detune, Scale, Drop, Repeat, Band, Centre, Spectra, Space,
-       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap, Backwards };
+       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap, Backwards, DetuneSpread };
 static_assert(std::size(ids) == starling::numParams);
 constexpr double pi = MathConstants<double>::pi;
 struct Travel
@@ -28,7 +28,7 @@ struct Travel
 };
 constexpr Travel sizeTravel { 0.5, 4000, 0.762, true };
 int pick(double travel, int count) { return jlimit(0, count - 1, roundToInt(travel * (count - 1))); }
-int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : i < starling::numParamsV3 ? 3 : 4; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's, 0.5.0's
+int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : i < starling::numParamsV3 ? 3 : i < starling::numParamsV4 ? 4 : 5; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's, 0.5.0's, 0.5.4's
 bool whole(double st) { return std::abs(st - std::round(st)) < .005; } // a pitch on a semitone
 int syncIndex(double n) { return pick(std::pow(n, 1.6), starling::numNotes); }
 float overlapOf(float density) { return 1 + 15 * (density - 1) / 63; }
@@ -88,7 +88,7 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
         num(Shape,"Shape",0,100,0,.1f,{},percent),
         num(Tilt,"Tilt",-100,100,0,.1f,{},bipolar),
         num(Reverse,"Reverse",0,100,0,.1f,{},percent),
-        num(Detune,"Detune",0,24,0,.01f,{},[](float v) { return String(v,std::abs(v-std::round(v))<.005f?0:2)+" st"; }),
+        num(Detune,"Detune (legacy)",0,24,0,.01f,{},[](float v) { return String(v,std::abs(v-std::round(v))<.005f?0:2)+" st"; }),
         choice(Scale,"Scale",{"free","chromatic","major","minor","pentatonic"},0),
         num(Drop,"Drop",0,100,0,.1f,{},percent),num(Repeat,"Repeat",0,100,0,.1f,{},percent),
         num(Band,"Band",0,100,0,.1f,{},percent),
@@ -100,7 +100,8 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
         choice(SprayDir,"Spray",{"both","back","ahead"},0),
         choice(OnsetMode,"Onset",{"ramp","full"},0),
         choice(PitchSnap,"Pitch Snap",{"semi","free"},0),
-        toggle(Backwards,"Reverse all",false) };
+        toggle(Backwards,"Reverse all",false),
+        num(DetuneSpread,"Detune",0,10,0,.01f,{},[](float v) { return String::fromUTF8("±") + String(v, 1) + "c"; }) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -146,6 +147,17 @@ std::optional<float> StarlingProcessor::parse(const String& id, const String& ty
             out = i == Pitch && name ? *name - 36 : in({ { "", 1 }, { "st", 1 }, { "semi", 1 }, { "semis", 1 }, { "c", .01 }, { "cent", .01 }, { "cents", .01 }, { "oct", 12 } }); // c3 = 0
             if (out && i == Pitch && apvts.getRawParameterValue("pitchSnap")->load() < .5f) out = std::round(*out);
             break;
+        case DetuneSpread:
+        {
+            auto s = t.replace(String::fromUTF8("±"), "");
+            if (s.startsWith("+-") || s.startsWith("-+")) s = s.substring(2);
+            const auto w2 = s.initialSectionContainingOnly("abcdefghijklmnopqrstuvwxyz#"), r2 = s.substring(w2.length());
+            const auto d2 = r2.initialSectionContainingOnly("+-.0123456789"), u2 = r2.substring(d2.length());
+            const auto v2 = number(d2);
+            if (v2 && w2.isEmpty() && (u2.isEmpty() || u2 == "c" || u2 == "cent" || u2 == "cents"))
+                out = *v2;
+            break;
+        }
         case Centre: out = name ? 440 * std::pow(2.0, (*name - 57) / 12) : in({ { "", 1 }, { "hz", 1 }, { "k", 1000 }, { "khz", 1000 } }); break; // a4 = 440 Hz
         case Scan: out = t == "stop" ? 0.0 : t == "normal" ? 100.0 : t == "rev" ? -100.0 : in({ { "", 1 }, { "%", 1 }, { "x", 100 } }); break;
         case Filter: out = t == "off" ? 0.0 : prefixed("lp", "hp"); break;
@@ -548,6 +560,118 @@ struct Azimuth
         y[left ? 0 : 1] += near * x, y[left ? 1 : 0] += far * shade.low(d0 + f * (d1 - d0), coef);
     }
 };
+
+// 0.5.4: symmetric +-d cents wet detune (two Doppler delay-line pitch shifters per channel, loudness-matched).
+struct DetuneSpreadUnit
+{
+    std::vector<float> buf[2];
+    size_t mask = 0, w = 0;
+    double wn = 1920.0, invWn = 1.0 / 1920.0;
+    double c50 = 0.0, c300 = 0.0, eStep = 0.0;
+    double d = 0.0, e = 0.0;
+    double ph[2][2] {}; // [channel][0=up, 1=down]
+    double eIn = 0.0, eOut = 0.0, g = 1.0;
+
+    void prepare(double fs)
+    {
+        const int win = jmax(16, roundToInt(0.040 * fs));
+        wn = (double) win;
+        invWn = 1.0 / wn;
+        const auto size = (size_t) nextPowerOfTwo(win + 16);
+        mask = size - 1;
+        for (int c = 0; c < 2; ++c) buf[c].assign(size, 0.0f);
+        c50 = 1.0 - std::exp(-1.0 / (0.050 * fs));
+        c300 = 1.0 - std::exp(-1.0 / (0.300 * fs));
+        eStep = 1.0 / (0.030 * fs);
+        reset();
+    }
+    void reset()
+    {
+        for (int c = 0; c < 2; ++c) std::fill(buf[c].begin(), buf[c].end(), 0.0f);
+        w = 0;
+        d = 0.0, e = 0.0;
+        resetPhaseAndGain();
+    }
+    void resetPhaseAndGain()
+    {
+        ph[0][0] = 0.0, ph[0][1] = 0.25; // L: UP 0.0, DOWN 0.25
+        ph[1][0] = 0.25, ph[1][1] = 0.0; // R: UP 0.25, DOWN 0.0
+        eIn = 0.0, eOut = 0.0, g = 1.0;
+    }
+    inline float readTap(int c, double tapDelay) const
+    {
+        const int dInt = (int) std::floor(tapDelay);
+        const float frac = (float) (tapDelay - (double) dInt);
+        const auto& b = buf[c];
+        return cubic(b[(w - (size_t) dInt + 1) & mask], b[(w - (size_t) dInt) & mask],
+                     b[(w - (size_t) dInt - 1) & mask], b[(w - (size_t) dInt - 2) & mask], frac);
+    }
+    inline void processSample(float& wl, float& wr, float paramCents)
+    {
+        const size_t wi = w;
+        buf[0][wi] = wl;
+        buf[1][wi] = wr;
+        const double target = (double) paramCents;
+        const bool engaged = target > 0.0005;
+        if (!engaged && e <= 0.0)
+        {
+            if (d > 0.0)
+            {
+                d += c50 * (target - d);
+                if (d < 1e-12) d = 0.0;
+            }
+            w = (wi + 1) & mask;
+            return;
+        }
+        d += c50 * (target - d);
+        if (d < 1e-12) d = 0.0;
+        if (engaged) e = jmin(1.0, e + eStep);
+        else e = jmax(0.0, e - eStep);
+        if (e <= 0.0)
+        {
+            resetPhaseAndGain();
+            w = (wi + 1) & mask;
+            return;
+        }
+        const double rUp = std::exp2(d / 1200.0);
+        const double rDown = 1.0 / rUp;
+        const double inc[2] { (1.0 - rUp) * invWn, (1.0 - rDown) * invWn };
+        double y[2];
+        for (int c = 0; c < 2; ++c)
+        {
+            double sum = 0.0;
+            for (int s = 0; s < 2; ++s)
+            {
+                double p = ph[c][s];
+                double p2 = p + 0.5;
+                if (p2 >= 1.0) p2 -= 1.0;
+                const double sp = std::sin(pi * p);
+                const double g1 = sp * sp;
+                const double g2 = 1.0 - g1;
+                sum += g1 * (double) readTap(c, 1.0 + p * wn) + g2 * (double) readTap(c, 1.0 + p2 * wn);
+                p += inc[s];
+                p -= std::floor(p);
+                if (p >= 1.0) p = 0.0;
+                ph[c][s] = p;
+            }
+            y[c] = 0.5 * sum;
+        }
+        const double inE = (double) wl * (double) wl + (double) wr * (double) wr;
+        const double outE = y[0] * y[0] + y[1] * y[1];
+        eIn += c300 * (inE - eIn);
+        eOut += c300 * (outE - eOut);
+        if (eIn < 1e-24) eIn = 0.0;
+        if (eOut < 1e-24) eOut = 0.0;
+        const double gTarget = jlimit(1.0, 1.6, std::sqrt((eIn + 1e-12) / (eOut + 1e-12)));
+        g += c50 * (gTarget - g);
+        const double det0 = y[0] * g, det1 = y[1] * g;
+        const float out0 = (float) ((double) wl * (1.0 - e) + det0 * e);
+        const float out1 = (float) ((double) wr * (1.0 - e) + det1 * e);
+        wl = std::abs(out0) < 1e-30f ? 0.0f : out0;
+        wr = std::abs(out1) < 1e-30f ? 0.0f : out1;
+        w = (wi + 1) & mask;
+    }
+};
 } // namespace
 
 const char* const starling::noteNames[] = { "1/64", "1/32T", "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T", "1/2", "1/2D", "1 bar", "2 bars" };
@@ -624,6 +748,7 @@ struct StarlingProcessor::Engine
     float toneCoef = 0, toneMix = 0;
     int toneMode = 0;
     StarlingReverb reverb; // STARLING_REVERB
+    DetuneSpreadUnit detuneSpread;
     // 0.5.2 phase coherence: the last grain of each pitch (ratio, direction, mode) is a chain the next one continues in phase.
     struct Chain { double st = 0, p0 = 0, t0 = 0; int dir = 0; bool shifted = false, live = false; double span = 0; int64 spanAt = -1; };
     std::array<Chain, 8> chains {};
@@ -649,6 +774,7 @@ struct StarlingProcessor::Engine
             oversamplers[q]->initProcessing(K);
         }
         reverb.prepare(fs); // STARLING_REVERB
+        detuneSpread.prepare(fs);
         fastRelease = (float) std::exp(-1 / (0.015 * fs)), slowAttack = (float) (1 - std::exp(-1 / (0.03 * fs)));
         slowRelease = (float) (1 - std::exp(-1 / (0.3 * fs))), holdoff = (int) (0.05 * fs);
         freezeStep = (float) (1 / (0.02 * fs)), ccGlide = (float) (1 - std::exp(-1 / (0.03 * fs)));
@@ -698,6 +824,7 @@ struct StarlingProcessor::Engine
         std::fill(std::begin(diffusionAt), std::end(diffusionAt), (size_t) 0);
         lows[0] = lows[1] = highs[0] = highs[1] = dc[0] = dc[1] = outputDc[0] = outputDc[1] = {};
         for (int b = 0; b < 7; ++b) buses[(size_t) b].prepare(b, fs);
+        detuneSpread.reset();
         spatial = 0, toneMode = 0, toneMix = 0, tone[0][0] = tone[0][1] = tone[1][0] = tone[1][1] = {};
         for (auto& w : feed.wave) w.store(0, std::memory_order_relaxed);
         feed.at.store(0, std::memory_order_relaxed);
@@ -1749,6 +1876,7 @@ struct StarlingProcessor::Engine
                         wet[0] *= lg, wet[1] *= lg;
                     }
                 }
+                detuneSpread.processSample(wet[0], wet[1], v[DetuneSpread]);
                 if (outs == 1) wet[0] = 0.5f * (wet[0] + wet[1]);
                 for (int c = 0; c < outs; ++c)
                     buffer.setSample(c, t, exactlyEqual(m, 0.0f) ? dry[c] : exactlyEqual(m, 1.0f) ? wet[c] : dry[c] + m * (wet[c] - dry[c]));
@@ -1883,6 +2011,8 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
             slots[k].push_back(whole(apvts.getParameter(ids[Pitch])->convertFrom0to1(slots[k][Pitch])) ? 0.0f : 1.0f);
         if (slots[k].size() == starling::numParamsV3) // before 0.5.0: backwards off
             slots[k].push_back(apvts.getParameter(ids[Backwards])->getDefaultValue());
+        if (slots[k].size() == starling::numParamsV4) // before 0.5.4: detuneSpread 0
+            slots[k].push_back(apvts.getParameter(ids[DetuneSpread])->getDefaultValue());
         if (slots[k].size() != starling::numParams) slots[k].clear();
     }
     ab = number(tree->getStringAttribute("ab")).value_or(0) > 0.5 ? 1 : 0;
@@ -1893,29 +2023,29 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
 // Values in frozen ID order. Preset 4 (tide) equals the parameter defaults.
 // All factory voicing is expressed by the parameters; no hidden preset values. 0.1.0's ten keep the 0.2 defaults.
 const starling::Preset starling::presets[] {
-    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
     // 0.2's ten: one idea each from the new controls. Output trims level-match them to the ten above (loudness suite).
     // organ: tone lock over a slowly walking anchor; short grains, because overlapped wavetable reads of
     // inharmonic input partly cancel (scan 100% would read time-aligned copies: a plain delay).
-    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0}},
-    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0}},
-    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
-    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0}},
-    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0,0}},
-    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0,0}},
-    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0}},
+    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0,0}},
+    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0,0}},
+    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0,0}},
+    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0,0,0}},
+    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0,0,0}},
+    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
 };
 
 const std::vector<starling::PresetGroup>& starling::presetGroups()
@@ -2067,7 +2197,7 @@ void StarlingProcessor::randomise(int64 seed)
     put(Size, std::exp(between(std::log(jmax(35.0f, 1500 / density)), std::log(900.0f))));
     put(SizeSync, 1), put(Density, density), put(Position, between(80, 2000)), put(Scatter, between(5, 70));
     const float intervals[] { -12, -7, 0, 0, 0, 7, 12 };
-    put(Pitch, intervals[r.nextInt(7)]), put(PitchMode, r.nextInt(2)), put(Freeze, 0), put(Backwards, 0);
+    put(Pitch, intervals[r.nextInt(7)]), put(PitchMode, r.nextInt(2)), put(Freeze, 0), put(Backwards, 0), put(DetuneSpread, 0);
     put(ReverbOn, 1), put(ReverbAmount, between(10, 45));
     // 0.2: the free clock keeps the overlap above; each colour is applied at a moderate depth, often not at all.
     // Scan never falls below 100% (the anchor would leave a fresh capture). No narrow band: one far from the input's
