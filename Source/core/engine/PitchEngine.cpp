@@ -158,7 +158,7 @@ struct Control {
 
 struct Peak {
     int bin, end;
-    double offset, phase;
+    double offset, phase, energy;
     float gain;
 };
 
@@ -196,7 +196,7 @@ class Vocoder {
     Envelope envelope;
     std::vector<Channel> audio;
     std::vector<Control> controls;
-    std::vector<float> window, synthesisWindow, time, power, previousPower;
+    std::vector<float> window, synthesisWindow, time, power, previousPower, binGain;
     std::vector<double> phase;
     std::vector<Peak> peaks;
     std::vector<float> weight;
@@ -281,6 +281,7 @@ class Vocoder {
             for (int i = 0; i < count; ++i) {
                 double sum = 0;
                 while (start < peaks[i].end) sum += power[start++];
+                peaks[i].energy = sum;
                 largest = std::max(largest, sum);
                 total += sum;
             }
@@ -337,14 +338,18 @@ class Vocoder {
                 const float depth = 0.55f + 0.35f * std::min(1.0f, float(frequency) * binHz / 4800);
                 gain = std::exp(std::clamp(depth * strength * correction, -1.80f, 1.20f));
             }
-            double weight = 0;
-            for (int j = start; j < p.end; ++j) {
-                phase[j] = rotation;
-                weight += power[j];
-            }
+            std::fill(phase.begin() + start, phase.begin() + p.end, rotation);
             start = p.end;
-            before += weight;
-            after += weight * gain * gain;
+            before += p.energy;
+            after += p.energy * gain * gain;
+            // Reject the whole lobe when its centre crosses Nyquist.
+            // Apply after the energy estimate so normalization cannot
+            // restore a filtered partial. Ease into the guard at unity.
+            if (ratio > 1 && frequency * ratio > half - 8) {
+                const float t = float(std::clamp((half - frequency * ratio) / 8, 0.0, 1.0));
+                const float depth = float(std::min(1.0, (ratio - 1) * 100.0));
+                gain *= 1 - depth * (1 - t*t*(3-2*t));
+            }
             p.gain = gain;
         }
         // During neutral playback the dry ring is exact. Keep all overlap
@@ -356,7 +361,7 @@ class Vocoder {
         // especially when the envelope correction would boost them.
         const float noise = maximum * 2.5e-8f * float(std::min(1.0, 100.0 * std::abs(ratio - 1)));
         for (int k = 0; k <= half; ++k)
-            previousPower[k] = power[k] / (power[k] + noise + 1.0e-30f);
+            binGain[k] = power[k] / (power[k] + noise + 1.0e-30f);
     }
 
     void translate() {
@@ -367,6 +372,10 @@ class Vocoder {
         int start = 0;
         for (int i = 0; i < count; ++i) {
             const auto& p = peaks[i];
+            if (p.gain == 0) {
+                start = p.end;
+                continue;
+            }
             const Translation shift(p.offset);
             const float gain = p.gain * normalization;
             const float re = gain * float(std::cos(twoPi * p.phase));
@@ -377,7 +386,7 @@ class Vocoder {
                 for (int j = start; j < p.end; ++j) {
                     const int dest = j + shift.first;
                     if (dest > half) break;  // reject, never wrap across Nyquist
-                    const float scale = previousPower[j] * ((j == 0 || j == half) ? 0.5f : 1.0f);
+                    const float scale = binGain[j] * ((j == 0 || j == half) ? 0.5f : 1.0f);
                     const float r = (x[j].re * re - x[j].im * im) * scale;
                     const float s = (x[j].re * im + x[j].im * re) * scale;
                     if (dest >= 0 && dest + 5 <= half) {
@@ -473,6 +482,7 @@ public:
         phase.resize(half + 1);
         power.resize(half + 1);
         previousPower.resize(half + 1);
+        binGain.resize(half + 1);
         reset();
     }
 
