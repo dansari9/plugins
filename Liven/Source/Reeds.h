@@ -520,7 +520,7 @@ private:
 // over the panel) and the maker's name on the right. Liven has no presets.
 constexpr const char* title = "Liven";
 constexpr int titleX = 3, headerY = 1;
-constexpr double titleSize = 1.8; // in cell widths: 14.4 px on the 8 px cell
+constexpr double titleSize = 18.72; // design px at 100% editor size (14.4 * 1.3)
 
 // One frame of the face, as the site panel composes it.
 inline void compose(Grid& g, const Reeds& reeds, double amount, double time, const Feel& feel, double life = 1)
