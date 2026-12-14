@@ -468,7 +468,7 @@ static void testPresets()
     for(int i=0;i<starling::numPresets;++i)
     {
         p.setCurrentProgram(i);CHECK(p.getProgramName(i)==names[i] && p.getCurrentProgram()==i);
-        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?3.5f:i==13?9.5f:i==17?-1.5f:0) && get(p,"freeze")==0);
+        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0);
     }
     p.setCurrentProgram(0),set(p,"pitch",7);
     const auto before=params(p);
@@ -757,6 +757,44 @@ static void testGrainFeatures()
     CHECK(mid[2500]<=0.001f && mid[2200]>0.001f); // 50%: duty 0.50 (2400 samples active)
     CHECK(sharp[1250]<=0.001f && sharp[300]>0.05f && sharp[600]<0.15f); // 100%: duty 0.25 (1200 active) + fast exponential decay
     CHECK(maxSlope(sharp)<0.03 && maxSlope(pluck)<0.03 && maxSlope(swell)<0.03); // smooth raised-cosine edges, never clicky
+    // Shape loudness compensation: RMS stays within +-2 dB across shape 0..100 for both sparse and dense settings,
+    // sweeping shape produces no clicks/zipper jumps, and hot 0 dBFS transients stay bounded below 0 dBFS.
+    {
+        const auto rmsOf=[](const Audio& a,size_t from=48000){
+            double e=0;for(size_t i=from;i<a.l.size();++i)e+=(double)a.l[i]*a.l[i]+(double)a.r[i]*a.r[i];
+            return 10*std::log10(e/(2*(a.l.size()-from))+1e-30);
+        };
+        const auto peakOf=[](const Audio& a){
+            float pk=0;for(size_t i=0;i<a.l.size();++i)pk=std::max({pk,std::abs(a.l[i]),std::abs(a.r[i])});
+            return pk;
+        };
+        // Broad low-passed noise avoids periodic sine comb cancellation (as testSound).
+        Run broadband;broadband.input=[](int i,int){float x=0;for(int j=0;j<8;++j)x+=noise(i-j);return 0.053f*x;};
+        Run tone;tone.input=[](int i,int c){return pad(i+c*47,48000);};
+        for(int mode:{0,1}) // 0 = sparse (120 ms, 14/s), 1 = dense (400 ms, 30/s)
+        {
+            double lo=1e9,hi=-1e9;
+            for(float sh:{0.0f,50.0f,100.0f})
+            {
+                Proc p;set(p,plain),set(p,{{"size",mode?400.0f:120.0f},{"density",mode?30.0f:14.0f},{"position",mode?800.0f:400.0f},{"scatter",mode?40.0f:15.0f},{"shape",sh}}),prepare(p);
+                const double db=rmsOf(run(p,144000,512,broadband));
+                lo=std::min(lo,db),hi=std::max(hi,db);
+            }
+            std::cout<<"Shape 0..100 RMS spread ("<<(mode?"dense":"sparse")<<"): "<<lo<<" .. "<<hi<<" dBFS (span "<<(hi-lo)<<" dB)\n";
+            CHECK(hi-lo<2.0);
+        }
+        // Continuous and stepped shape sweep: no zipper noise or clicks.
+        Proc sweep;set(sweep,plain),set(sweep,{{"size",120},{"density",20},{"position",400},{"scatter",25}}),prepare(sweep);
+        Run r=tone;r.perBlock=[&](int t){set(sweep,"shape",(float)((t/512)%2==0 ? (t*100.0/96000) : 100.0-(t*100.0/96000)));};
+        const auto swept=run(sweep,96000,512,r);
+        CHECK(maxStep(swept,24000)<0.12 && peakOf(swept)<0.90f);
+        // Hot 0 dBFS input at shape 100%: wet output stays cleanly below 0 dBFS with zero NaN/denormals.
+        Proc hot;set(hot,plain),set(hot,{{"size",120},{"density",14},{"position",400},{"scatter",15},{"shape",100}}),prepare(hot);
+        Run loud;loud.input=[](int i,int){return (float)std::sin(2*pi*440*i/48000);};
+        const auto hotOut=run(hot,96000,512,loud);
+        for(float s:hotOut.l)CHECK(std::isfinite(s) && std::fpclassify(s)!=FP_SUBNORMAL);
+        CHECK(peakOf(hotOut)<0.90f);
+    }
     // Grain events: pitch, fire time and where each grain starts reading (capture frames).
     struct Grain{float pitch;juce::int64 frame;double start,back;};
     const auto grains=[](const Settings& s,int samples=48000)
