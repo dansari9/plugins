@@ -2,6 +2,7 @@
 #include "BinaryData.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <juce_dsp/juce_dsp.h>
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <iomanip>
@@ -664,7 +665,7 @@ static void testOnsetsAndSource()
     }
 }
 static double maxStep(const Audio& a,size_t begin=1)
-{double m=0;for(size_t i=juce::jmax<size_t>(1,begin);i<a.l.size();++i)m=juce::jmax(m,(double)std::abs(a.l[i]-a.l[i-1]));return m;}
+{double m=0;for(size_t i=std::max<size_t>(1,begin);i<a.l.size();++i)m=juce::jmax(m,(double)std::abs(a.l[i]-a.l[i-1]));return m;}
 static void testFreezeAndWindows()
 {
     for(int shape=0;shape<starling::numWindows;++shape)for(double skew:{0.0,.5,1.0})
