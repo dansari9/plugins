@@ -11,22 +11,22 @@ namespace arsonist
 struct Preset
 {
     const char* name;
-    float v[7];
+    float v[8];
 };
 inline constexpr int numPresets = 12;
 inline constexpr Preset presets[numPresets] {
-    { "lamplight", { 25, 50, 0, 0, 0, 100, 0 } }, // the default sound
-    { "embers", { 14, 36, 0, 0, 0, 100, 0 } },
-    { "hearth", { 34, 62, 0, 0, 0, 100, 0 } },
-    { "kindling", { 48, 52, 0, 0, 0, 100, 0 } },
-    { "dry tinder", { 58, 72, 0, 0, 0, 100, 0 } },
-    { "smoulder", { 62, 28, 0, 0, 0, 100, 0 } },
-    { "flashover", { 78, 58, 0, 0, 0, 100, 0 } },
-    { "backdraft", { 90, 38, 0, 0, 0, 100, 0 } },
-    { "engulfed", { 100, 55, 0, 0, 0, 100, 0 } },
-    { "coal bed", { 30, 42, 0, 0, 70, 100, 0 } }, // 0.2.0: fuel
-    { "flue howl", { 55, 55, 0, 70, 20, 100, 0 } }, // feedback
-    { "wildfire", { 85, 50, 0, 50, 60, 85, 0 } }, // both, a little of the input under it
+    { "lamplight", { 25, 50, 0, 0, 0, 100, 0, 0 } }, // the default sound
+    { "embers", { 14, 36, 0, 0, 0, 100, 0, 0 } },
+    { "hearth", { 34, 62, 0, 0, 0, 100, 0, 0 } },
+    { "kindling", { 48, 52, 0, 0, 0, 100, 0, 0 } },
+    { "dry tinder", { 58, 72, 0, 0, 0, 100, 0, 0 } },
+    { "smoulder", { 62, 28, 0, 0, 0, 100, 0, 0 } },
+    { "flashover", { 78, 58, 0, 0, 0, 100, 0, 0 } },
+    { "backdraft", { 90, 38, 0, 0, 0, 100, 0, 0 } },
+    { "engulfed", { 100, 55, 0, 0, 0, 100, 0, 0 } },
+    { "coal bed", { 30, 42, 0, 0, 70, 100, 0, 0 } }, // 0.2.0: fuel
+    { "flue howl", { 55, 55, 0, 70, 20, 100, 0, 0 } }, // feedback
+    { "wildfire", { 85, 50, 0, 50, 60, 85, 0, 0 } }, // both, a little of the input under it
 };
 // The types' list: every type once, by what it does (the site's typeGroups).
 struct TypeGroup

@@ -8,20 +8,20 @@
 // ParameterID version 2: AU hosts keep the first three where they were), type (0.3.0, ParameterID version 3: a choice of
 // seven, after the six) and the state format (APVTS XML <ARSONIST> plus additive root attributes). Never rename, remove
 // or reorder; only append.
-// stateVersion 1 is 0.1.0's (three parameters; an A/B slot holds three values); 2 is 0.2.0's (six); 3 is 0.3.0's (seven).
-// A version 1 session loads with feedback 0, fuel 0, mix 100, a version 1 or 2 session with type soft (in the
-// parameters and in its slots): the sound it was saved with.
+// stateVersion 1 is 0.1.0's (three parameters; an A/B slot holds three values); 2 is 0.2.0's (six); 3 is 0.3.0's (seven);
+// 4 is 0.4.0's (eight, appending trash with ParameterID version 4).
+// A version 1..3 session loads missing parameters at their defaults (feedback 0, fuel 0, mix 100, type soft, trash 0).
 namespace arsonist
 {
-inline constexpr int numParams = 7;
-inline constexpr const char* ids[numParams] { "drive", "tone", "output", "feedback", "fuel", "mix", "type" };
-enum { Drive, Tone, Output, Feedback, Fuel, Mix, Type };
+inline constexpr int numParams = 8;
+inline constexpr const char* ids[numParams] { "drive", "tone", "output", "feedback", "fuel", "mix", "type", "trash" };
+enum { Drive, Tone, Output, Feedback, Fuel, Mix, Type, Trash };
 } // namespace arsonist
 
 class ArsonistProcessor : public juce::AudioProcessor
 {
 public:
-    static constexpr int stateVersion = 3;
+    static constexpr int stateVersion = 4;
 
     ArsonistProcessor();
     ~ArsonistProcessor() override;
