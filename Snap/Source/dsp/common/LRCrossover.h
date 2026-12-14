@@ -16,11 +16,16 @@ public:
         filter.prepare({ fs, 1, (juce::uint32) channels });
         for (auto* smoother : { &logHz, &toSplit, &toLow, &toHigh })
             smoother->prepare(fs);
+        reset();
+    }
+    void reset()
+    {
+        filter.reset();
         const float hz = std::log2(cutoffHz);
         logHz.reset(hz), filter.setCutoffFrequency(clampHz(hz));
         toSplit.reset(route(1)), toLow.reset(route(2)), toHigh.reset(route(0));
+        s = toSplit.value(), l = toLow.value(), h = toHigh.value();
     }
-    void reset() { filter.reset(); }
 
     void setCutoff(float hz)
     {

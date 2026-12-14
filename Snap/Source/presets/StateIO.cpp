@@ -70,7 +70,7 @@ std::optional<double> number(const Entries& entries, std::string_view key)
     std::istringstream in { std::string(it->second) };
     in.imbue(std::locale::classic());
     double d = 0;
-    if (in >> d && (in >> std::ws).eof())
+    if (in >> d && (in >> std::ws).eof() && std::isfinite(d))
         return jlimit(-1.0e6, 1.0e6, d);
     return std::nullopt;
 }

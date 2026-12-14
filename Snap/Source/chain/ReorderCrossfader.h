@@ -28,6 +28,13 @@ struct MiddleChain
         for (ModuleBase* m : std::array<ModuleBase*, 3> { &shift, &press, &drive })
             m->reset();
     }
+    void reset(const Space::Settings& spaceSettings)
+    {
+        space.reset(spaceSettings);
+        for (ModuleBase* m : std::array<ModuleBase*, 3> { &shift, &press, &drive })
+            m->reset();
+    }
+    void release() { space.stopWorker(); }
     void setLowLatency(bool low)
     {
         for (ModuleBase* m : std::array<ModuleBase*, 3> { &shift, &press, &drive })
@@ -36,14 +43,14 @@ struct MiddleChain
     int latency() const { return shift.latency() + space.getLatencySamples() + press.latency() + drive.latency(); }
 
     // io holds exactly the samples to process.
-    void process(const ChainOrder& order, juce::AudioBuffer<float>& io, const Space::Settings& spaceSettings)
+    void process(const ChainOrder& order, juce::AudioBuffer<float>& io, const Space::Settings& spaceSettings, bool nonRealtime = false)
     {
         const int n = io.getNumSamples();
         for (auto m : order)
             switch (m)
             {
                 case Module::shift: shift.process(io, n); break;
-                case Module::space: space.process(io, spaceSettings); break;
+                case Module::space: space.process(io, spaceSettings, nonRealtime); break;
                 case Module::press: press.process(io, n); break;
                 case Module::drive: drive.process(io, n); break;
                 case Module::subHiss:
@@ -67,8 +74,21 @@ public:
         for (auto& s : sets)
             s.prepare(fs, channels, maxBlock, lowLatency, initial);
         spare.setSize(channels, maxBlock);
-        sampleRate = fs, active = 0, running = order, phase = Phase::idle;
-        fadeLength = (int) std::lround(fs * constants::reorderFadeMs * 0.001);
+        sampleRate = fs, active = 0, running = order;
+        phase.store(Phase::idle, std::memory_order_release);
+        fadeLength = std::max(1, (int) std::lround(fs * constants::reorderFadeMs * 0.001));
+    }
+    void reset(const ChainOrder& order, const Space::Settings& spaceSettings)
+    {
+        for (auto& s : sets)
+            s.reset(spaceSettings);
+        active = 0, running = pending = order, position = 0, warmup = 0;
+        phase.store(Phase::idle, std::memory_order_release);
+    }
+    void release()
+    {
+        for (auto& s : sets)
+            s.release();
     }
     void setLowLatency(bool low)
     {
@@ -77,43 +97,45 @@ public:
     }
     int latency() const { return sets[0].latency(); }
     const ChainOrder& order() const { return running; }
-    bool transitioning() const { return phase != Phase::idle; }
+    bool transitioning() const { return phase.load(std::memory_order_acquire) != Phase::idle; }
     int fadeSamples() const { return fadeLength; }
     const MiddleChain& current() const { return sets[active]; } // audio thread
 
-    void process(const ChainOrder& wanted, juce::AudioBuffer<float>& io, const Space::Settings& spaceSettings)
+    void process(const ChainOrder& wanted, juce::AudioBuffer<float>& io, const Space::Settings& spaceSettings, bool nonRealtime = false)
     {
         const int n = io.getNumSamples(), channels = io.getNumChannels();
         auto& next = sets[1 - active];
-        if (phase == Phase::idle && wanted != running)
+        auto curPhase = phase.load(std::memory_order_relaxed);
+        if (curPhase == Phase::idle && wanted != running)
         {
             next.reset();
             next.press.seedDetectors(sets[active].press);
-            pending = wanted, phase = Phase::warming, position = 0;
+            pending = wanted, curPhase = Phase::warming, position = 0;
+            phase.store(curPhase, std::memory_order_release);
             warmup = next.latency() + (int) std::lround(sampleRate * constants::reorderWarmupMs * 0.001);
         }
-        if (phase == Phase::idle)
+        if (curPhase == Phase::idle)
         {
-            sets[active].process(running, io, spaceSettings);
+            sets[active].process(running, io, spaceSettings, nonRealtime);
             juce::AudioBuffer<float> none(spare.getArrayOfWritePointers(), channels, 0); // keeps the spare's IR request current
-            next.space.process(none, spaceSettings);
+            next.space.process(none, spaceSettings, false);
             return;
         }
         juce::AudioBuffer<float> other(spare.getArrayOfWritePointers(), channels, n);
         for (int c = 0; c < channels; ++c)
             other.copyFrom(c, 0, io, c, 0, n);
-        sets[active].process(running, io, spaceSettings);
-        next.process(pending, other, spaceSettings);
+        sets[active].process(running, io, spaceSettings, nonRealtime);
+        next.process(pending, other, spaceSettings, nonRealtime);
         for (int i = 0; i < n; ++i, ++position)
         {
-            if (phase == Phase::warming && position >= warmup)
-                phase = Phase::fading, position = 0;
-            const float g = phase == Phase::fading ? std::min(1.0f, (float) position / (float) fadeLength) : 0.0f;
+            if (curPhase == Phase::warming && position >= warmup)
+                curPhase = Phase::fading, phase.store(curPhase, std::memory_order_release), position = 0;
+            const float g = curPhase == Phase::fading ? std::min(1.0f, (float) position / (float) fadeLength) : 0.0f;
             for (int c = 0; c < channels; ++c)
                 io.setSample(c, i, io.getSample(c, i) + g * (other.getSample(c, i) - io.getSample(c, i)));
         }
-        if (phase == Phase::fading && position >= fadeLength)
-            active = 1 - active, running = pending, phase = Phase::idle;
+        if (curPhase == Phase::fading && position >= fadeLength)
+            active = 1 - active, running = pending, phase.store(Phase::idle, std::memory_order_release);
     }
 
 private:
@@ -123,6 +145,6 @@ private:
     size_t active = 0;
     int warmup = 0, position = 0, fadeLength = 1;
     ChainOrder running = defaultChainOrder, pending = defaultChainOrder;
-    Phase phase = Phase::idle;
+    std::atomic<Phase> phase { Phase::idle };
 };
 } // namespace snap

@@ -367,6 +367,10 @@ static void testIdentity() // (4)
 
 static void testLatency() // one constant latency; Low Latency Mode reports exactly 64 samples
 {
+    {
+        Proc fresh;
+        CHECK(fresh.getLatencySamples() == snap::chainLatency(48000.0, false));
+    }
     for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
     {
         Proc p;
@@ -379,11 +383,14 @@ static void testLatency() // one constant latency; Low Latency Mode reports exac
             CHECK(p.getLatencySamples() == normal);
         }
         set(p, "low_latency", 1);
+        CHECK(p.getLatencySamples() == normal); // deferred to message queue (never synchronous in parameterChanged)
+        flushMessages();
         CHECK(p.getLatencySamples() == 64 && snap::Shift::latencyFor(fs, true) == 0);
         CHECK(snap::SubHiss::latencyFor(fs, true) + 2 * snap::TargetFocusMix::lookaheadFor(fs, true) + snap::Master::latencyFor(fs, true) <= 64);
         prepare(p, fs, 256, 2);
         CHECK(p.getLatencySamples() == 64);
         set(p, "low_latency", 0);
+        flushMessages();
         CHECK(p.getLatencySamples() == normal);
     }
     for (bool low : { false, true }) // the dry path lands exactly on the reported latency, also when bypassed
@@ -595,6 +602,17 @@ namespace juce::detail
 bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages); // JUCE's message loop step (Linux)
 }
 #endif
+
+void flushMessages()
+{
+#if JUCE_LINUX
+    while (juce::detail::dispatchNextMessageOnSystemQueue(true))
+        ;
+#else
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+        mm->runDispatchLoopUntil(1);
+#endif
+}
 
 // The editor's widgets, found by title (the accessible name) or component ID.
 template <typename T> static T* find(juce::Component& root, const juce::String& name)
@@ -1209,17 +1227,16 @@ static void testEditor()
         tick(ed);
     }
 
-    // Latency toggle off message thread
+        // Latency toggle off message thread
     {
         const int normal = p.getLatencySamples();
         std::thread([&] { p.apvts.getParameter("low_latency")->setValueNotifyingHost(1); }).join();
         CHECK(p.getLatencySamples() == normal);
-#if JUCE_LINUX
-        while (juce::detail::dispatchNextMessageOnSystemQueue(true))
-            ;
+        flushMessages();
         CHECK(p.getLatencySamples() == 64);
-#endif
         set(p, "low_latency", 0);
+        CHECK(p.getLatencySamples() == 64);
+        flushMessages();
         CHECK(p.getLatencySamples() == normal);
     }
 
@@ -1677,6 +1694,8 @@ int main(int argc, char** argv)
         testChain();
     else if (argc == 2 && juce::String(argv[1]) == "--presets") // the M8 preset tests on their own
         testPresets();
+    else if (argc == 2 && juce::String(argv[1]) == "--host-compat")
+        testHostCompat();
     else
     {
     testIdentity();
@@ -1707,6 +1726,7 @@ int main(int argc, char** argv)
     testSubHiss();
     testChain();
     testPresets();
+    testHostCompat();
     }
     std::cout << (failures == 0 ? "All Snap tests passed\n" : "Snap tests FAILED\n");
     return failures == 0 ? 0 : 1;

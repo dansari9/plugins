@@ -45,6 +45,7 @@ public:
     // Prepare and load the embedded noise on a non-audio thread.
     void prepare(const juce::dsp::ProcessSpec&, const Settings&, bool lowLatency = false);
     void reset() noexcept;
+    void reset(const Settings&) noexcept;
     int getLatencySamples() const noexcept { return dryDelay.getDelay(); }
     static int latencyFor(double fs, bool lowLatency)
     {

@@ -253,13 +253,13 @@ juce::AudioBuffer<float> makeImpulse(int type, double decayPercent, double stret
         const float scale = (float) (trim * gain * taper / ratio);
         const double at = i / ratio;
         const int index = (int) at;
-        const int phase = (int) std::lround((at - index) * resamplePhases);
+        const int phase = std::clamp((int) std::lround((at - index) * resamplePhases), 0, resamplePhases);
         for (int c = 0; c < channels; ++c)
         {
             const auto* input = source.getReadPointer(c);
             float sample = 0.0f;
             if (table.empty())
-                sample = input[index];
+                sample = index >= 0 && index < sourceLength ? input[index] : 0.0f;
             else
             {
                 const auto* weights = table.data() + phase * taps;
@@ -329,16 +329,24 @@ private:
     std::vector<PartitionTier> tiers;
 };
 
-static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<std::uint32_t>::is_always_lock_free
+              && std::atomic<bool>::is_always_lock_free);
 
 Space::Space() = default;
 Space::~Space() { stopWorker(); }
+
+void Space::wakeWorker() noexcept
+{
+    wakeSeq.fetch_add(1, std::memory_order_release);
+    wakeSeq.notify_one();
+}
 
 void Space::stopWorker()
 {
     if (!worker.joinable())
         return;
-    stopRequested.store(true, std::memory_order_relaxed);
+    stopRequested.store(true, std::memory_order_release);
+    wakeWorker();
     worker.join();
 }
 
@@ -353,9 +361,11 @@ Space::Request Space::encode(const Settings& settings)
 
 void Space::buildResponses()
 {
-    while (!stopRequested.load(std::memory_order_relaxed))
+    while (!stopRequested.load(std::memory_order_acquire))
     {
-        const auto request = requested.load(std::memory_order_relaxed);
+        const auto seq = wakeSeq.load(std::memory_order_acquire);
+        bool built = false;
+        const auto request = requested.load(std::memory_order_acquire);
         const auto alreadyBuilt = [&](const Slot& slot)
         {
             return slot.occupied.load(std::memory_order_acquire) && slot.request == request;
@@ -371,9 +381,36 @@ void Space::buildResponses()
                     slot.request = request;
                     slot.occupied.store(true, std::memory_order_release);
                     responseReady.signal();
+                    built = true;
                     break;
                 }
-        std::this_thread::sleep_for(std::chrono::milliseconds(workerPollMs));
+        if (!built && !stopRequested.load(std::memory_order_acquire))
+            wakeSeq.wait(seq, std::memory_order_acquire);
+    }
+}
+
+void Space::waitForRequest(Request request)
+{
+    if (!worker.joinable())
+        return;
+    const auto hasRequest = [&]
+    {
+        return (slots[active].occupied.load(std::memory_order_acquire) && slots[active].request == request)
+            || (slots[1 - active].occupied.load(std::memory_order_acquire) && slots[1 - active].request == request);
+    };
+    if (hasRequest() || (transitioning && warmupLeft == 0))
+        return;
+    if (transitioning)
+        transitioning = false;
+    while (!hasRequest() && !stopRequested.load(std::memory_order_acquire))
+    {
+        auto& other = slots[1 - active];
+        if (other.occupied.load(std::memory_order_acquire) && other.request != request)
+            other.occupied.store(false, std::memory_order_release);
+        responseReady.reset();
+        wakeWorker();
+        if (!hasRequest())
+            (void) responseReady.wait(10);
     }
 }
 
@@ -391,6 +428,7 @@ void Space::prepare(const juce::dsp::ProcessSpec& spec, const Settings& initial)
     active = 0;
     transitioning = false;
     idle = !initial.enabled || initial.amount <= 0.0f;
+    justReset = false;
     warmupLength = (int) std::lround(spec.sampleRate * warmupSeconds);
     fadeLength = std::max(2, (int) std::lround(spec.sampleRate * crossfadeSeconds));
     highpass.setCutoff(std::min(initial.focusLoHz, initial.focusHiHz));
@@ -404,9 +442,11 @@ void Space::prepare(const juce::dsp::ProcessSpec& spec, const Settings& initial)
 
     setContinuousTargets(initial);
     amount.reset(amount.targetValue());
-    requested.store(encode(initial), std::memory_order_relaxed);
+    lastRequested = encode(initial);
+    requested.store(lastRequested, std::memory_order_release);
+    wakeSeq.store(0, std::memory_order_relaxed);
     responseReady.reset();
-    stopRequested.store(false, std::memory_order_relaxed);
+    stopRequested.store(false, std::memory_order_release);
     worker = std::thread([this] { buildResponses(); });
     (void) responseReady.wait();
     clearHistory();
@@ -434,7 +474,21 @@ void Space::reset()
         finishTransition();
     amount.reset(amount.targetValue());
     idle = amount.value() <= 0.0f;
+    justReset = true;
     clearHistory();
+}
+
+void Space::reset(const Settings& settings)
+{
+    setContinuousTargets(settings);
+    const auto request = encode(settings);
+    if (request != lastRequested)
+    {
+        lastRequested = request;
+        requested.store(request, std::memory_order_release);
+        wakeWorker();
+    }
+    reset();
 }
 
 void Space::setContinuousTargets(const Settings& settings)
@@ -462,11 +516,14 @@ void Space::startTransition(Request request)
     if (other.request != request)
     {
         other.occupied.store(false, std::memory_order_release);
+        wakeWorker();
         return;
     }
-    if (idle)
+    if (idle || justReset)
     {
         finishTransition();
+        if (slots[active].engine != nullptr)
+            slots[active].engine->reset();
         return;
     }
     warmupLeft = warmupLength;
@@ -479,16 +536,25 @@ void Space::finishTransition()
     slots[active].occupied.store(false, std::memory_order_release);
     active = 1 - active;
     transitioning = false;
+    wakeWorker();
 }
 
-void Space::process(juce::AudioBuffer<float>& io, const Settings& settings)
+void Space::process(juce::AudioBuffer<float>& io, const Settings& settings, bool nonRealtime)
 {
     juce::ScopedNoDenormals noDenormals;
     const int channels = io.getNumChannels();
-    jassert(channels == (int) preparedSpec.numChannels);
+    if (channels <= 0 || channels != (int) preparedSpec.numChannels)
+        return;
 
     const auto request = encode(settings);
-    requested.store(request, std::memory_order_relaxed);
+    if (request != lastRequested)
+    {
+        lastRequested = request;
+        requested.store(request, std::memory_order_release);
+        wakeWorker();
+    }
+    if (nonRealtime)
+        waitForRequest(request);
     setContinuousTargets(settings);
     wetMeter = 0.0f;
     if (amount.value() <= 0.0f && !amount.isSmoothing())
@@ -503,11 +569,15 @@ void Space::process(juce::AudioBuffer<float>& io, const Settings& settings)
     }
 
     startTransition(request);
+    if (slots[active].engine == nullptr)
+        return;
     if (idle)
     {
         delayFrom = delayTo = delayTarget;
         idle = false;
     }
+    if (io.getNumSamples() > 0)
+        justReset = false;
 
     const int ringSize = delayRing.getNumSamples();
     auto* const* ring = delayRing.getArrayOfWritePointers();
