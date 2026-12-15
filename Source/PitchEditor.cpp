@@ -8,6 +8,7 @@
 #include "BinaryData.h"
 #include "Pitch.h"
 #include "PresetMenu.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -51,11 +52,105 @@ const Colour inkFormant { 0xffff6054 };
 const Colour inkFine    { 0xffff9a35 };
 const Colour inkMix     { 0xffffc83d };
 
+// Calm 8 s looping breath & flowing pitch-arc colour palette (exact opt-3 parity)
+constexpr double loopSec = 8.0;
+constexpr double omega = MathConstants<double>::twoPi / loopSec;
+
+const Colour pitchTrough     { 0xff226490 };
+const Colour pitchCrest      { 0xffeaf9ff };
+const Colour warmHigh        { 0xfffff2db };
+const Colour smallLowFormant { 0xffc8443a };
+const Colour smallLowFine    { 0xffc97320 };
+const Colour smallLowMix     { 0xffcca028 };
+
 String u(const char* s) { return String::fromUTF8(s); }
 String minus(const String& s) { return s.replace("-", u("−")); }
 Rectangle<int> cells(int x, int y, int w, int h) { return { x * cellW, y * cellH, w * cellW, h * cellH }; }
 constexpr uint8 brailleBit(int dx, int dy) { return (uint8) (dy == 3 ? 0x40 << dx : 1 << (dy + 3 * dx)); }
 int jsRound(double v) { return (int) std::floor(v + 0.5); }
+
+double wrapLoop(double tSec)
+{
+    return std::fmod(std::fmod(tSec, loopSec) + loopSec, loopSec);
+}
+
+Colour mixRgb(Colour a, Colour b, double t)
+{
+    const double uVal = jlimit(0.0, 1.0, t);
+    const auto mixCh = [uVal](uint8 ca, uint8 cb) -> uint8 {
+        return (uint8) jlimit(0, 255, jsRound((double) ca + (double) ((int) cb - (int) ca) * uVal));
+    };
+    return Colour::fromRGB(mixCh(a.getRed(), b.getRed()),
+                           mixCh(a.getGreen(), b.getGreen()),
+                           mixCh(a.getBlue(), b.getBlue()));
+}
+
+// Smooth, deterministic, seamlessly-looping simulated vocal envelope (two organic phrases per 8 s)
+double audioBreath(double tSec)
+{
+    const double th = tSec * omega;
+    const double s =
+        0.52 * std::sin(2.0 * th - 0.55) +
+        0.28 * std::sin(1.0 * th + 0.35) +
+        0.14 * std::sin(3.0 * th + 1.15) +
+        0.06 * std::sin(4.0 * th - 0.80);
+    const double uVal = jlimit(0.0, 1.0, (s + 0.94) / 1.90);
+    return uVal * uVal * (3.0 - 2.0 * uVal);
+}
+
+// Travelling organic shimmer along the lit pitch arc, flowing from 0 (t = 0.5) toward v
+Colour pitchArcColour(double t, double v, double tSec, double env)
+{
+    const double span = std::abs(v - 0.5);
+    const Colour base = inkPitch;
+    if (span < 0.005)
+    {
+        // At 0 st: single centre dot breathes calmly in place
+        return env >= 0.42
+            ? mixRgb(base, pitchCrest, ((env - 0.42) / 0.58) * 0.58)
+            : mixRgb(base, pitchTrough, ((0.42 - env) / 0.42) * 0.48);
+    }
+    // Distance along the arc from 0 in the direction of shift (clockwise for +, counter-clockwise for -)
+    const double s = std::abs(t - 0.5);
+    const double uVal = wrapLoop(tSec) / loopSec;
+    // Two gently dispersive forward-travelling ripples (3 & 5 cycles / 8 s) with a soft capillary
+    // leading edge and trailing wake, so direction from 0 toward v reads calmly and unmistakably
+    const double p1 = MathConstants<double>::twoPi * (s / 0.215 - 3.0 * uVal);
+    const double w1 = (std::sin(p1) - 0.22 * std::sin(2.0 * p1)) / 1.12;
+    const double p2 = MathConstants<double>::twoPi * (s / 0.132 - 5.0 * uVal + 0.31);
+    const double w2 = std::sin(p2);
+    const double wave01 = jlimit(0.0, 1.0, 0.5 + 0.5 * (0.78 * w1 + 0.22 * w2));
+    const double crest = std::pow(wave01, 1.45);
+    const double presence = jlimit(0.0, 1.0, span / 0.04);
+    const double breathLift = 0.76 + 0.24 * env;
+    // Map crest [0..1] across deep sapphire -> signature blue -> pearlescent ice-white highlight
+    if (crest < 0.44)
+    {
+        const double k = (0.44 - crest) / 0.44;
+        return mixRgb(base, pitchTrough, k * 0.84 * presence);
+    }
+    const double k = (crest - 0.44) / 0.56;
+    return mixRgb(base, pitchCrest, k * 0.88 * breathLift * presence + (1.0 - presence) * env * 0.35);
+}
+
+// Calm in-place breathing for a small dial's lit arc
+Colour smallArcColour(Colour base, Colour low, double env)
+{
+    if (low.isTransparent()) return base;
+    if (env < 0.38) return mixRgb(base, low, ((0.38 - env) / 0.38) * 0.68);
+    return mixRgb(base, warmHigh, ((env - 0.38) / 0.62) * 0.38);
+}
+
+// Subtle radial breath inside a dial's dark stippled dot disc
+Colour discDotColour(Colour ink, bool hasInk, bool isHi, double rNorm, double tSec, double phase, double depth)
+{
+    const Colour base = isHi ? faceHi : faceLo;
+    if (depth <= 0.0 || !hasInk) return base;
+    const double env = audioBreath(tSec - phase - rNorm * 0.38);
+    const double radial = 1.0 - 0.36 * rNorm;
+    const double sideScale = isHi ? 1.0 : 0.78;
+    return mixRgb(base, ink, env * radial * depth * sideScale);
+}
 
 Typeface::Ptr monoFace(bool bold)
 {
@@ -77,6 +172,8 @@ struct KnobSpec
     const char* id;
     const char* label;
     Colour ink;
+    Colour smallLow;
+    double phase;
     int xc, labelRow, cy, valRow;
     double scale;
     bool centred;
@@ -89,28 +186,28 @@ struct KnobSpec
 
 const KnobSpec knobSpecs[] = {
     {
-        "pitch", "pitch", inkPitch,
+        "pitch", "pitch", inkPitch, Colour {}, 0.00,
         29, 3, 33, 12,
         0.90, true, 14, 18, 10,
         -24, 24, 0, 240,
         { 0.25, (24.0 - 7.0) / 48.0, 0.5, (24.0 + 7.0) / 48.0, 0.75 }, 5
     },
     {
-        "formant", "formant", inkFormant,
+        "formant", "formant", inkFormant, smallLowFormant, 0.18,
         13, 14, 69, 19,
         0.50, true, 12, 10, 6,
         -24, 24, 0, 200,
         { 0.25, 0.5, 0.75, 0.0, 0.0 }, 3
     },
     {
-        "fine", "fine", inkFine,
+        "fine", "fine", inkFine, smallLowFine, 0.34,
         29, 14, 69, 19,
         0.50, true, 12, 10, 6,
         -50, 50, 0, 200,
         { 0.5, 0.0, 0.0, 0.0, 0.0 }, 1
     },
     {
-        "mix", "mix", inkMix,
+        "mix", "mix", inkMix, smallLowMix, 0.50,
         45, 14, 69, 19,
         0.50, false, 12, 10, 6,
         0, 100, 100, 200,
@@ -166,6 +263,7 @@ struct Grid
     std::vector<Cell> cells;
 
     Grid(int c, int r) : cols(c), rows(r), cells((size_t) (c * r)) {}
+    void clear() { std::fill(cells.begin(), cells.end(), Cell {}); }
     Cell& cell(int x, int y) { return cells[(size_t) (y * cols + x)]; }
     const Cell& cell(int x, int y) const { return cells[(size_t) (y * cols + x)]; }
 
@@ -207,8 +305,18 @@ struct Grid
     }
 };
 
-// Murmur/Crumb bigKnob dial (identical to grid.js at scale 1.0 / 0.50).
-void bigKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, Colour ink, bool isOff)
+struct DialAnim
+{
+    double tSec = 0.0;
+    double phase = 0.0;
+    double discDepth = 0.0;
+    bool flowArc = false;
+    bool smallBreath = false;
+    Colour smallLow {};
+};
+
+// Murmur/Crumb bigKnob dial (identical to grid.js at scale 1.0 / 0.50) with opt-3 radial breath.
+void bigKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, Colour ink, bool isOff, const DialAnim& anim)
 {
     const double k = scale;
     const double cx = 2.0 * (double) xc - 0.5;
@@ -224,17 +332,31 @@ void bigKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, C
     };
     const auto angle = [](double t) { return (t - 0.5) * MathConstants<double>::pi * 1.5; };
 
+    const double discDepth = isOff ? 0.0 : anim.discDepth;
+    // Arc sits just past rNorm = 1 (0.38 s), so the breath ripples seamlessly from centre -> disc -> arc
+    const double arcEnv = isOff ? 0.0 : audioBreath(anim.tSec - anim.phase - 0.44);
+    const Colour litArc = (!isOff && anim.smallBreath) ? smallArcColour(ink, anim.smallLow, arcEnv) : lit;
+
     for (int dy = -14; dy <= 14; ++dy)
         for (int dx = -14; dx <= 14; ++dx)
         {
             if (dx * dx + dy * dy > 192 || (dx + dy) % 3 != 0) continue;
-            putDot(jsRound(19.5 + (double) dx), jsRound(20.0 + (double) dy), dx - dy > 3 ? faceHi : faceLo, 8);
+            const double rNorm = jmin(1.0, std::hypot((double) dx, (double) dy) / 13.86);
+            const Colour col = discDotColour(ink, !isOff, dx - dy > 3, rNorm, anim.tSec, anim.phase, discDepth);
+            putDot(jsRound(19.5 + (double) dx), jsRound(20.0 + (double) dy), col, 8);
         }
+    // Unlit arc pass, then lit arc pass (keeps endpoints crisp and symmetric)
     for (int i = 0; i <= 90; ++i)
     {
         const double t = (double) i / 90.0;
         const bool on = centred ? (t >= jmin(0.5, v) && t <= jmax(0.5, v)) : t <= v;
-        mark(angle(t), 16.0, on ? lit : unlit, 13);
+        if (!on) mark(angle(t), 16.0, unlit, 13);
+    }
+    for (int i = 0; i <= 90; ++i)
+    {
+        const double t = (double) i / 90.0;
+        const bool on = centred ? (t >= jmin(0.5, v) && t <= jmax(0.5, v)) : t <= v;
+        if (on) mark(angle(t), 16.0, litArc, 13);
     }
     for (int i = 0; i <= 24; ++i)
         mark(angle((double) i / 24.0), 18.0, i % 6 == 0 ? muted : rule, 8);
@@ -255,12 +377,12 @@ double dialTickRadius(double scale)
     return jmax(rArc + 1.6, 18.0 * scale);
 }
 
-// Arbitrary-scale dial helper built directly on bigKnob geometry (identical to grid.js dialKnob).
-void dialKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, Colour ink, bool isOff)
+// Arbitrary-scale dial helper built directly on bigKnob geometry (identical to grid.js dialKnob) with opt-3 shimmer & breath.
+void dialKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, Colour ink, bool isOff, const DialAnim& anim)
 {
     if (isNativeScale(scale))
     {
-        bigKnob(g, xc, cy, norm, scale, centred, ink, isOff);
+        bigKnob(g, xc, cy, norm, scale, centred, ink, isOff, anim);
         return;
     }
     const double k = scale;
@@ -281,17 +403,31 @@ void dialKnob(Grid& g, int xc, int cy, double norm, double scale, bool centred, 
     const double rDisc2 = (double) (rDisc * rDisc) + (double) rDisc * 0.35;
     const int stride = k >= 0.72 ? 3 : 2;
 
+    const double discDepth = isOff ? 0.0 : anim.discDepth;
+    const double arcEnv = isOff ? 0.0 : audioBreath(anim.tSec - anim.phase - 0.44);
+
     for (int dy = -rDisc; dy <= rDisc; ++dy)
         for (int dx = -rDisc; dx <= rDisc; ++dx)
         {
             if ((double) (dx * dx + dy * dy) > rDisc2 || (dx + dy) % stride != 0) continue;
-            g.dot(jsRound(cx + (double) dx), jsRound((double) cy + (double) dy), dx - dy > 2 ? faceHi : faceLo, 8);
+            const double rNorm = jmin(1.0, std::hypot((double) dx, (double) dy) / (double) rDisc);
+            const Colour col = discDotColour(ink, !isOff, dx - dy > 2, rNorm, anim.tSec, anim.phase, discDepth);
+            g.dot(jsRound(cx + (double) dx), jsRound((double) cy + (double) dy), col, 8);
         }
+    // Unlit arc pass, then lit arc pass (keeps endpoints crisp and symmetric)
     for (int i = 0; i <= 90; ++i)
     {
         const double t = (double) i / 90.0;
         const bool on = centred ? (t >= jmin(0.5, v) && t <= jmax(0.5, v)) : t <= v;
-        mark(angle(t), rArc, on ? lit : unlit, 13);
+        if (!on) mark(angle(t), rArc, unlit, 13);
+    }
+    for (int i = 0; i <= 90; ++i)
+    {
+        const double t = (double) i / 90.0;
+        const bool on = centred ? (t >= jmin(0.5, v) && t <= jmax(0.5, v)) : t <= v;
+        if (!on) continue;
+        const Colour col = (!isOff && anim.flowArc) ? pitchArcColour(t, v, anim.tSec, arcEnv) : lit;
+        mark(angle(t), rArc, col, 13);
     }
     for (int i = 0; i <= 24; ++i)
         mark(angle((double) i / 24.0), rTick, i % 6 == 0 ? muted : rule, 8);
@@ -534,30 +670,11 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu fmodeMenu  { "fmodeMenu",  "formant", "fmode:" };
     PresetMenu qualityMenu { "qualityMenu", "quality", "quality:" };
 
-    struct RenderKey
-    {
-        int params[numParams] {};
-        int presetIdx = -2;
-        bool isHeld = false;
-        String label;
-        uint32_t hotMask = 0;
-
-        bool operator!=(const RenderKey& o) const
-        {
-            if (presetIdx != o.presetIdx || isHeld != o.isHeld || hotMask != o.hotMask || label != o.label)
-                return true;
-            for (int i = 0; i < numParams; ++i)
-                if (params[i] != o.params[i])
-                    return true;
-            return false;
-        }
-    };
-
     bool held = false;
     PictureHold holdState {};
-    RenderKey lastKey {};
-    bool sheetDirty = true;
+    double animStartMs = Time::getMillisecondCounterHiRes();
 
+    Grid work { COLS, ROWS };
     Sheet face { COLS, ROWS, { 0, 0, W, H } };
 
     explicit Editor(PitchProcessor& p) : AudioProcessorEditor(p), proc(p)
@@ -649,11 +766,16 @@ struct Editor : AudioProcessorEditor, Timer
         const int width = stored > 0 ? jlimit(W / 2, W * 2, stored) : W;
         setSize(width, roundToInt((double) width * (double) H / (double) W));
 
-        startTimerHz(30);
-        timerCallback();
+        syncKnobs();
+        refreshSheet();
+        syncTimer();
     }
 
-    ~Editor() override { setLookAndFeel(nullptr); }
+    ~Editor() override
+    {
+        stopTimer();
+        setLookAndFeel(nullptr);
+    }
 
     float rawValue(const char* id) const { return proc.apvts.getRawParameterValue(id)->load(std::memory_order_relaxed); }
     int intValue(const char* id) const { return roundToInt(rawValue(id)); }
@@ -763,29 +885,28 @@ struct Editor : AudioProcessorEditor, Timer
         proc.editorWidth.store(getWidth(), std::memory_order_relaxed);
     }
 
-    RenderKey currentKey() const
+    void syncTimer()
     {
-        RenderKey k;
-        for (int i = 0; i < numParams; ++i)
-            k.params[i] = intValue(ids[i]);
-        k.presetIdx = proc.preset.load(std::memory_order_relaxed);
-        k.isHeld = held;
-        if (held)
-            k.label = holdState.customLabel;
-        uint32_t hot = 0;
-        if (prev.isMouseOver() || prev.hasKeyboardFocus(true)) hot |= 1u << 0;
-        if (next.isMouseOver() || next.hasKeyboardFocus(true)) hot |= 1u << 1;
-        for (int i = 0; i < numKnobs; ++i)
-            if (knobs[i].isMouseOver() || knobs[i].isMouseButtonDown() || knobs[i].hasKeyboardFocus(true))
-                hot |= 1u << (2 + i);
-        for (int i = 0; i < numSelectors; ++i)
+        if (isShowing())
         {
-            if (selArrows[2 * i]->isMouseOver() || selArrows[2 * i]->hasKeyboardFocus(true)) hot |= 1u << (6 + 3 * i);
-            if (selArrows[2 * i + 1]->isMouseOver() || selArrows[2 * i + 1]->hasKeyboardFocus(true)) hot |= 1u << (7 + 3 * i);
-            if (selMenuBtns[i]->isMouseOver() || selMenuBtns[i]->hasKeyboardFocus(true)) hot |= 1u << (8 + 3 * i);
+            if (!isTimerRunning())
+                startTimerHz(30);
         }
-        k.hotMask = hot;
-        return k;
+        else if (isTimerRunning())
+        {
+            stopTimer();
+        }
+    }
+
+    void visibilityChanged() override { syncTimer(); }
+    void parentHierarchyChanged() override { syncTimer(); }
+
+    void syncKnobs()
+    {
+        for (int i = 0; i < numKnobs; ++i)
+            if (auto& k = knobs[i]; !k.isMouseButtonDown())
+                if (const double v = (double) knobIntValue(i); std::abs(v - k.getValue()) > 1e-6)
+                    k.setValue(v, dontSendNotification);
     }
 
     void hold(const PictureHold* h)
@@ -793,28 +914,29 @@ struct Editor : AudioProcessorEditor, Timer
         held = h != nullptr;
         if (held)
             holdState = *h;
-        sheetDirty = true;
-        timerCallback();
+        syncKnobs();
+        refreshSheet();
     }
 
     void timerCallback() override
     {
-        for (int i = 0; i < numKnobs; ++i)
-            if (auto& k = knobs[i]; !k.isMouseButtonDown())
-                if (const double v = (double) knobIntValue(i); std::abs(v - k.getValue()) > 1e-6)
-                    k.setValue(v, dontSendNotification);
-
-        const auto key = currentKey();
-        if (sheetDirty || key != lastKey)
-            refreshSheet();
+        if (isTimerRunning() && !isShowing())
+        {
+            stopTimer();
+            return;
+        }
+        syncKnobs();
+        refreshSheet();
     }
 
     void refreshSheet()
     {
-        lastKey = currentKey();
-        sheetDirty = false;
+        const double tSec = wrapLoop(held ? holdState.timeSec
+                                          : (Time::getMillisecondCounterHiRes() - animStartMs) * 0.001);
+        const double mixNorm = knobNorm(3);
 
-        Grid g(COLS, ROWS);
+        work.clear();
+        auto& g = work;
 
         // Row 1: Compact family header — Pitch | fixed < preset > | blank | daveydidit
         // (NO row-2 hairline per David's mandatory change.)
@@ -838,8 +960,20 @@ struct Editor : AudioProcessorEditor, Timer
             const auto& k = knobSpecs[i];
             const double norm = knobNorm(i);
             const bool active = knobs[i].isMouseOver() || knobs[i].isMouseButtonDown() || knobs[i].hasKeyboardFocus(true);
+            const bool isPitch = (i == 0);
+            const double discDepth = isPitch
+                ? 0.33
+                : (i == 3 ? 0.10 + 0.22 * mixNorm : 0.30);
+            const DialAnim anim {
+                tSec,
+                k.phase,
+                discDepth,
+                isPitch,
+                !isPitch,
+                k.smallLow
+            };
 
-            dialKnob(g, k.xc, k.cy, norm, k.scale, k.centred, k.ink, false);
+            dialKnob(g, k.xc, k.cy, norm, k.scale, k.centred, k.ink, false, anim);
             drawSweetSpots(g, k, norm, false);
 
             const int x0 = jsRound((double) k.xc - (double) k.span * 0.5);
@@ -868,6 +1002,9 @@ struct Editor : AudioProcessorEditor, Timer
 
     void paint(Graphics& g) override
     {
+        if (isShowing() && !isTimerRunning())
+            startTimerHz(30);
+
         face.paint(g, getLocalBounds());
 
         // Inter Medium "Pitch" title at col 2, row 1 (18.72 px at 100%, matching family header size)

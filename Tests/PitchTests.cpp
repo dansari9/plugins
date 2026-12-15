@@ -751,7 +751,8 @@ static void testEditor()
         }
     }
 
-    // Header meter cells (cols 39..43 on row 1) stay completely blank both idle and under loud audio
+    // Header meter cells (cols 39..43 on row 1) stay completely blank both idle and under loud audio;
+    // dials animate purely from the monotonic 8 s loop (never driven by audio).
     {
         Proc mp;
         prepare(mp, 48000, 256, 2);
@@ -761,6 +762,8 @@ static void testEditor()
         const juce::Colour bg(0xff0d0d0d);
         const juce::Rectangle<int> freedMeterBox(39 * 8, 16, 5 * 8, 16);
         const juce::Rectangle<int> brandBox(46 * 8, 16, 10 * 8, 16);
+        const juce::Rectangle<int> headerBand(0, 0, 464, 3 * 16);
+        const juce::Rectangle<int> footerBand(0, 20 * 16, 464, 3 * 16);
         auto allBg = [&](const juce::Image& img) {
             for (int y = 0; y < img.getHeight(); ++y)
                 for (int x = 0; x < img.getWidth(); ++x)
@@ -770,17 +773,55 @@ static void testEditor()
         mt.timerCallback();
         CHECK(allBg(me->createComponentSnapshot(freedMeterBox)));
         CHECK(!allBg(me->createComponentSnapshot(brandBox)));
-        const auto idleHash = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
+        const auto idleHeaderHash = pixelsHash(me->createComponentSnapshot(headerBand));
+        const auto idleFooterHash = pixelsHash(me->createComponentSnapshot(footerBand));
+
+        // At a fixed hold time, loud audio must leave the entire face pixel-identical
+        pitchplugin::PictureHold fixed { {}, 1.25 };
+        pitchplugin::holdPicture(*me, &fixed);
+        const auto fixedIdleHash = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
         for (int f = 0; f < 6; ++f)
         {
             runAudio(mp, 256, 2, 1024, [](int i) { return 0.8f * (float) std::sin(i * 0.05); });
             mt.timerCallback();
         }
         CHECK(allBg(me->createComponentSnapshot(freedMeterBox)));
-        CHECK(pixelsHash(me->createComponentSnapshot(me->getLocalBounds())) == idleHash);
+        CHECK(pixelsHash(me->createComponentSnapshot(headerBand)) == idleHeaderHash);
+        CHECK(pixelsHash(me->createComponentSnapshot(footerBand)) == idleFooterHash);
+        CHECK(pixelsHash(me->createComponentSnapshot(me->getLocalBounds())) == fixedIdleHash);
+
+        // Seamless 8 s loop and time-based dial motion at 0 st, +7 st, and -12 st
+        for (int pitchSt : { 0, 7, -12 })
+        {
+            setParam(mp, "pitch", (float) pitchSt);
+            const pitchplugin::PictureHold h0 { {}, 0.0 };
+            const pitchplugin::PictureHold h1 { {}, 1.5 };
+            const pitchplugin::PictureHold h8 { {}, 8.0 };
+            pitchplugin::holdPicture(*me, &h0);
+            const auto hash0 = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
+            const auto hdr0  = pixelsHash(me->createComponentSnapshot(headerBand));
+            const auto ftr0  = pixelsHash(me->createComponentSnapshot(footerBand));
+            pitchplugin::holdPicture(*me, &h1);
+            const auto hash1 = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
+            CHECK(hash1 != hash0);
+            CHECK(pixelsHash(me->createComponentSnapshot(headerBand)) == hdr0);
+            CHECK(pixelsHash(me->createComponentSnapshot(footerBand)) == ftr0);
+            pitchplugin::holdPicture(*me, &h8);
+            CHECK(pixelsHash(me->createComponentSnapshot(me->getLocalBounds())) == hash0);
+        }
+
+        // Unheld live monotonic clock advances dial animation across timer ticks
+        setParam(mp, "pitch", 7.0f);
+        pitchplugin::holdPicture(*me, nullptr);
+        mt.timerCallback();
+        const auto live0 = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
+        juce::Thread::sleep(60);
+        mt.timerCallback();
+        const auto live1 = pixelsHash(me->createComponentSnapshot(me->getLocalBounds()));
+        CHECK(live1 != live0);
     }
 
-    std::cout << "ok   editor layout, resize, stepped dial, popups, zero hairlines, no header meter\n";
+    std::cout << "ok   editor layout, resize, stepped dial, popups, zero hairlines, no header meter, 8s dial motion\n";
 }
 
 // ================================ CLI: Native Editor Screenshots ================================

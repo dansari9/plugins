@@ -37,10 +37,11 @@ extern const Preset presets[numPresets];
 struct PresetGroup { const char* name; std::vector<int> presets; };
 const std::vector<PresetGroup>& presetGroups();
 
-// Deterministic hold for editor screenshots & tests (non-empty label overrides preset text).
+// Deterministic hold for editor screenshots & tests (non-empty label overrides preset text; timeSec freezes dial phase).
 struct PictureHold
 {
     juce::String customLabel;
+    double timeSec = 0.0;
 };
 void holdPicture(juce::AudioProcessorEditor& editor, const PictureHold* hold);
 } // namespace pitchplugin
