@@ -1,0 +1,1138 @@
+name: CI
+
+# Builds and tests only the plugins whose folder changed (plus root build files / this workflow).
+# Run all plugins manually: Actions > CI > Run workflow, with "all" checked.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Build and test every plugin
+        type: boolean
+        default: true
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Which plugins changed
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.pick.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_ALL: ${{ github.event.inputs.all }}
+          BEFORE: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          declare -A DIR=([arsonist]=arsonist [crumb]=crumb [gulp]=gulp [liven]=liven [pitch]=pitch [rust]=rust [starling]=starling [snap]=legacy/snap)
+          ALL='["arsonist","crumb","gulp","liven","pitch","rust","starling","snap"]'
+          files=""
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$RUN_ALL" != "false" ]; then echo "plugins=$ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
+          elif [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" HEAD)
+          else
+            echo "plugins=$ALL" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "changed files:"; echo "$files"
+          root=false
+          if echo "$files" | grep -qE '^(CMakeLists\.txt|\.github/workflows/ci\.yml)$'; then root=true; fi
+          if [ "$root" = true ]; then echo "plugins=$ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
+          out=""
+          for p in arsonist crumb gulp liven pitch rust starling snap; do
+            if echo "$files" | grep -q "^${DIR[$p]}/"; then out="$out\"$p\","; fi
+          done
+          echo "plugins=[${out%,}]" >> "$GITHUB_OUTPUT"
+          echo "plugins=[${out%,}]"
+
+  arsonist-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"arsonist"')
+    name: Arsonist Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if arsonist did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"arsonist"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S arsonist -B arsonist/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build arsonist/build --parallel --target Arsonist_VST3 Arsonist_Standalone ArsonistTests CabinTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a arsonist/build/ArsonistTests
+
+      - name: Cabin golden tests
+        if: steps.gate.outputs.run == 'true'
+        run: arsonist/build/CabinTests arsonist/Tests/golden
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S arsonist -B arsonist/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build arsonist/build-asan --parallel 2 --target ArsonistTests
+          xvfb-run -a arsonist/build-asan/ArsonistTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate arsonist/build/Arsonist_artefacts/Release/VST3/arsonist.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C arsonist/build/Arsonist_artefacts/Release -czf arsonist-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arsonist-linux
+          if-no-files-found: error
+          path: arsonist-linux.tar.gz
+
+  arsonist-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"arsonist"')
+    name: Arsonist macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if arsonist did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"arsonist"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S arsonist -B arsonist/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build arsonist/build --config Release --parallel --target Arsonist_AU Arsonist_VST3 ArsonistTests CabinTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none arsonist/build/Arsonist_artefacts/Release/AU/arsonist.component
+          codesign --verify --deep --strict --verbose=2 arsonist/build/Arsonist_artefacts/Release/AU/arsonist.component
+          codesign --force --sign - --timestamp=none arsonist/build/Arsonist_artefacts/Release/VST3/arsonist.vst3
+          codesign --verify --deep --strict --verbose=2 arsonist/build/Arsonist_artefacts/Release/VST3/arsonist.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find arsonist/build -type f -name ArsonistTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Cabin golden tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find arsonist/build -type f -name CabinTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN" arsonist/Tests/golden
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo -archs arsonist/build/Arsonist_artefacts/Release/AU/arsonist.component/Contents/MacOS/arsonist | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs arsonist/build/Arsonist_artefacts/Release/VST3/arsonist.vst3/Contents/MacOS/arsonist | grep -q "x86_64 arm64"
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R arsonist/build/Arsonist_artefacts/Release/AU/arsonist.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Arsn Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: cd arsonist/build/Arsonist_artefacts/Release && ditto -c -k --keepParent AU/arsonist.component "$GITHUB_WORKSPACE/Arsonist-AU-macos.zip" && ditto -c -k --keepParent VST3/arsonist.vst3 "$GITHUB_WORKSPACE/Arsonist-VST3-macos.zip"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arsonist-macos-universal
+          if-no-files-found: error
+          path: |
+            Arsonist-AU-macos.zip
+            Arsonist-VST3-macos.zip
+
+  crumb-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"crumb"')
+    name: Crumb Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if crumb did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"crumb"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S crumb -B crumb/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build crumb/build --parallel --target Crumb_VST3 Crumb_Standalone CrumbTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a crumb/build/CrumbTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S crumb -B crumb/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build crumb/build-asan --parallel 2 --target CrumbTests
+          xvfb-run -a crumb/build-asan/CrumbTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate crumb/build/Crumb_artefacts/Release/VST3/crumb.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C crumb/build/Crumb_artefacts/Release -czf crumb-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: crumb-linux
+          if-no-files-found: error
+          path: crumb-linux.tar.gz
+
+  crumb-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"crumb"')
+    name: Crumb macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if crumb did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"crumb"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S crumb -B crumb/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build crumb/build --config Release --parallel --target Crumb_AU Crumb_VST3 CrumbTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none crumb/build/Crumb_artefacts/Release/AU/crumb.component
+          codesign --verify --deep --strict --verbose=2 crumb/build/Crumb_artefacts/Release/AU/crumb.component
+          codesign --force --sign - --timestamp=none crumb/build/Crumb_artefacts/Release/VST3/crumb.vst3
+          codesign --verify --deep --strict --verbose=2 crumb/build/Crumb_artefacts/Release/VST3/crumb.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find crumb/build -type f -name CrumbTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo -archs crumb/build/Crumb_artefacts/Release/AU/crumb.component/Contents/MacOS/crumb | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs crumb/build/Crumb_artefacts/Release/VST3/crumb.vst3/Contents/MacOS/crumb | grep -q "x86_64 arm64"
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R crumb/build/Crumb_artefacts/Release/AU/crumb.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Crmb Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: cd crumb/build/Crumb_artefacts/Release && ditto -c -k --keepParent AU/crumb.component "$GITHUB_WORKSPACE/Crumb-AU-macos.zip" && ditto -c -k --keepParent VST3/crumb.vst3 "$GITHUB_WORKSPACE/Crumb-VST3-macos.zip"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: crumb-macos-universal
+          if-no-files-found: error
+          path: |
+            Crumb-AU-macos.zip
+            Crumb-VST3-macos.zip
+
+  gulp-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"gulp"')
+    name: Gulp Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if gulp did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"gulp"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S gulp -B gulp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build gulp/build --parallel --target Gulp_VST3 Gulp_Standalone GulpTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a gulp/build/GulpTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S gulp -B gulp/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build gulp/build-asan --parallel 2 --target GulpTests
+          xvfb-run -a gulp/build-asan/GulpTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate gulp/build/Gulp_artefacts/Release/VST3/gulp.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C gulp/build/Gulp_artefacts/Release -czf gulp-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gulp-linux
+          if-no-files-found: error
+          path: gulp-linux.tar.gz
+
+  gulp-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"gulp"')
+    name: Gulp macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if gulp did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"gulp"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S gulp -B gulp/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build gulp/build --config Release --parallel --target Gulp_AU Gulp_VST3 GulpTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none gulp/build/Gulp_artefacts/Release/AU/gulp.component
+          codesign --verify --deep --strict --verbose=2 gulp/build/Gulp_artefacts/Release/AU/gulp.component
+          codesign --force --sign - --timestamp=none gulp/build/Gulp_artefacts/Release/VST3/gulp.vst3
+          codesign --verify --deep --strict --verbose=2 gulp/build/Gulp_artefacts/Release/VST3/gulp.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find gulp/build -type f -name GulpTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo gulp/build/Gulp_artefacts/Release/AU/gulp.component/Contents/MacOS/gulp -verify_arch arm64 x86_64
+          lipo gulp/build/Gulp_artefacts/Release/VST3/gulp.vst3/Contents/MacOS/gulp -verify_arch arm64 x86_64
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R gulp/build/Gulp_artefacts/Release/AU/gulp.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aumf Gulp Dwks
+
+      - name: pluginval (strictness 10, AU + VST3)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          PV=pluginval.app/Contents/MacOS/pluginval
+          $PV --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/Components/gulp.component
+          $PV --strictness-level 10 --validate-in-process --validate gulp/build/Gulp_artefacts/Release/VST3/gulp.vst3
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: cd gulp/build/Gulp_artefacts/Release && ditto -c -k --keepParent AU/gulp.component "$GITHUB_WORKSPACE/Gulp-AU-macos.zip" && ditto -c -k --keepParent VST3/gulp.vst3 "$GITHUB_WORKSPACE/Gulp-VST3-macos.zip"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gulp-macos-universal
+          if-no-files-found: error
+          path: |
+            Gulp-AU-macos.zip
+            Gulp-VST3-macos.zip
+
+  liven-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"liven"')
+    name: Liven Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if liven did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"liven"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S liven -B liven/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build liven/build --parallel --target Liven_VST3 Liven_Standalone LivenTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a liven/build/LivenTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S liven -B liven/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build liven/build-asan --parallel 2 --target LivenTests
+          xvfb-run -a liven/build-asan/LivenTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate liven/build/Liven_artefacts/Release/VST3/Liven.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C liven/build/Liven_artefacts/Release -czf liven-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liven-linux
+          if-no-files-found: error
+          path: liven-linux.tar.gz
+
+  liven-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"liven"')
+    name: Liven macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if liven did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"liven"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S liven -B liven/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build liven/build --config Release --parallel --target Liven_AU Liven_VST3 LivenTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none liven/build/Liven_artefacts/Release/AU/Liven.component
+          codesign --verify --deep --strict --verbose=2 liven/build/Liven_artefacts/Release/AU/Liven.component
+          codesign --force --sign - --timestamp=none liven/build/Liven_artefacts/Release/VST3/Liven.vst3
+          codesign --verify --deep --strict --verbose=2 liven/build/Liven_artefacts/Release/VST3/Liven.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find liven/build -type f -name LivenTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo liven/build/Liven_artefacts/Release/AU/Liven.component/Contents/MacOS/Liven -verify_arch arm64 x86_64
+          lipo liven/build/Liven_artefacts/Release/VST3/Liven.vst3/Contents/MacOS/Liven -verify_arch arm64 x86_64
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R liven/build/Liven_artefacts/Release/AU/Liven.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Vbrt Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir package
+          cp -R liven/build/Liven_artefacts/Release/AU/Liven.component liven/build/Liven_artefacts/Release/VST3/Liven.vst3 package/
+          ditto -c -k package "$GITHUB_WORKSPACE/Liven-macos-AU-VST3.zip"
+          unzip -l "$GITHUB_WORKSPACE/Liven-macos-AU-VST3.zip" | grep -E "Liven\.(component|vst3)/Contents/MacOS/Liven$"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: liven-macos-universal
+          if-no-files-found: error
+          path: Liven-macos-AU-VST3.zip
+
+  pitch-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"pitch"')
+    name: Pitch Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if pitch did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"pitch"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S pitch -B pitch/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build pitch/build --parallel --target Pitch_VST3 Pitch_Standalone PitchTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a pitch/build/PitchTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S pitch -B pitch/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build pitch/build-asan --parallel 2 --target PitchTests
+          xvfb-run -a pitch/build-asan/PitchTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate pitch/build/Pitch_artefacts/Release/VST3/pitch.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C pitch/build/Pitch_artefacts/Release -czf pitch-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitch-linux
+          if-no-files-found: error
+          path: pitch-linux.tar.gz
+
+  pitch-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"pitch"')
+    name: Pitch macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if pitch did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"pitch"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S pitch -B pitch/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build pitch/build --config Release --parallel --target Pitch_AU Pitch_VST3 PitchTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none pitch/build/Pitch_artefacts/Release/AU/pitch.component
+          codesign --verify --deep --strict --verbose=2 pitch/build/Pitch_artefacts/Release/AU/pitch.component
+          codesign --force --sign - --timestamp=none pitch/build/Pitch_artefacts/Release/VST3/pitch.vst3
+          codesign --verify --deep --strict --verbose=2 pitch/build/Pitch_artefacts/Release/VST3/pitch.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find pitch/build -type f -name PitchTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo -archs pitch/build/Pitch_artefacts/Release/AU/pitch.component/Contents/MacOS/pitch | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs pitch/build/Pitch_artefacts/Release/VST3/pitch.vst3/Contents/MacOS/pitch | grep -q "x86_64 arm64"
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R pitch/build/Pitch_artefacts/Release/AU/pitch.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Ptch Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: cd pitch/build/Pitch_artefacts/Release && ditto -c -k --keepParent AU/pitch.component "$GITHUB_WORKSPACE/Pitch-AU-macos.zip" && ditto -c -k --keepParent VST3/pitch.vst3 "$GITHUB_WORKSPACE/Pitch-VST3-macos.zip"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitch-macos
+          if-no-files-found: error
+          path: |
+            Pitch-AU-macos.zip
+            Pitch-VST3-macos.zip
+
+  rust-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"rust"')
+    name: Rust Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if rust did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"rust"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S rust -B rust/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build rust/build --parallel --target Rust_VST3 Rust_Standalone RustTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a rust/build/RustTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S rust -B rust/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build rust/build-asan --parallel 2 --target RustTests
+          xvfb-run -a rust/build-asan/RustTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate rust/build/Rust_artefacts/Release/VST3/rust.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C rust/build/Rust_artefacts/Release -czf rust-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-linux
+          if-no-files-found: error
+          path: rust-linux.tar.gz
+
+  rust-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"rust"')
+    name: Rust macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if rust did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"rust"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S rust -B rust/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build rust/build --config Release --parallel --target Rust_AU Rust_VST3 RustTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none rust/build/Rust_artefacts/Release/AU/rust.component
+          codesign --verify --deep --strict --verbose=2 rust/build/Rust_artefacts/Release/AU/rust.component
+          codesign --force --sign - --timestamp=none rust/build/Rust_artefacts/Release/VST3/rust.vst3
+          codesign --verify --deep --strict --verbose=2 rust/build/Rust_artefacts/Release/VST3/rust.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find rust/build -type f -name RustTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo -archs rust/build/Rust_artefacts/Release/AU/rust.component/Contents/MacOS/rust | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs rust/build/Rust_artefacts/Release/VST3/rust.vst3/Contents/MacOS/rust | grep -q "x86_64 arm64"
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R rust/build/Rust_artefacts/Release/AU/rust.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Rust Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: cd rust/build/Rust_artefacts/Release && ditto -c -k --keepParent AU/rust.component "$GITHUB_WORKSPACE/Rust-AU-macos.zip" && ditto -c -k --keepParent VST3/rust.vst3 "$GITHUB_WORKSPACE/Rust-VST3-macos.zip"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-macos
+          if-no-files-found: error
+          path: |
+            Rust-AU-macos.zip
+            Rust-VST3-macos.zip
+
+  starling-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"starling"')
+    name: Starling Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if starling did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"starling"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure (warnings are errors)
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S starling -B starling/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build starling/build --parallel --target Starling_VST3 Starling_Standalone StarlingTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a starling/build/StarlingTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S starling -B starling/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build starling/build-asan --parallel 2 --target StarlingTests
+          xvfb-run -a starling/build-asan/StarlingTests
+
+      - name: pluginval 1.0.4 (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate starling/build/Starling_artefacts/Release/VST3/starling.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: tar -C starling/build/Starling_artefacts/Release -czf starling-linux.tar.gz VST3 Standalone
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: starling-linux
+          if-no-files-found: error
+          path: starling-linux.tar.gz
+
+  starling-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"starling"')
+    name: Starling macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if starling did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"starling"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S starling -B starling/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build starling/build --config Release --parallel --target Starling_AU Starling_VST3 StarlingTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none starling/build/Starling_artefacts/Release/AU/starling.component
+          codesign --verify --deep --strict --verbose=2 starling/build/Starling_artefacts/Release/AU/starling.component
+          codesign --force --sign - --timestamp=none starling/build/Starling_artefacts/Release/VST3/starling.vst3
+          codesign --verify --deep --strict --verbose=2 starling/build/Starling_artefacts/Release/VST3/starling.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find starling/build -type f -name StarlingTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+          arch -x86_64 "$BIN" --core
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo starling/build/Starling_artefacts/Release/AU/starling.component/Contents/MacOS/starling -verify_arch arm64 x86_64
+          lipo starling/build/Starling_artefacts/Release/VST3/starling.vst3/Contents/MacOS/starling -verify_arch arm64 x86_64
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R starling/build/Starling_artefacts/Release/AU/starling.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aumf Silt Dwks   # the codes keep the old name (silt) on purpose: hosts and sessions find the plug-in by them
+
+      - name: pluginval 1.0.4 (strictness 10, AU + VST3)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          PV=pluginval.app/Contents/MacOS/pluginval
+          $PV --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/Components/starling.component
+          $PV --strictness-level 10 --validate-in-process --validate starling/build/Starling_artefacts/Release/VST3/starling.vst3
+
+      - name: Package (one zip holding starling.component and starling.vst3; zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir package
+          cp -R starling/build/Starling_artefacts/Release/AU/starling.component starling/build/Starling_artefacts/Release/VST3/starling.vst3 package/
+          ditto -c -k package "$GITHUB_WORKSPACE/Starling-macos-AU-VST3.zip"
+          unzip -l "$GITHUB_WORKSPACE/Starling-macos-AU-VST3.zip" | grep -E "starling\.(component|vst3)/Contents/MacOS/starling$"
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: starling-macos-universal
+          if-no-files-found: error
+          path: Starling-macos-AU-VST3.zip
+
+  snap-linux:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"snap"')
+    name: Snap Linux VST3 + tests + pluginval
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if snap did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"snap"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config xvfb unzip \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libgtk-3-dev
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S legacy/snap -B legacy/snap/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build legacy/snap/build --parallel --target Snap_VST3 Snap_Standalone SnapTests
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: xvfb-run -a legacy/snap/build/SnapTests
+
+      - name: Unit tests under ASan + UBSan
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S legacy/snap -B legacy/snap/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build legacy/snap/build-asan --parallel 2 --target SnapTests
+          xvfb-run -a legacy/snap/build-asan/SnapTests
+
+      - name: pluginval (strictness 10)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          curl -sL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process \
+            --validate legacy/snap/build/Snap_artefacts/Release/VST3/snap.vst3
+
+      - name: Package (tar keeps the executable bit)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          cp legacy/snap/Assets/Fonts/OFL.txt legacy/snap/build/Snap_artefacts/Release/FONT-LICENSE.txt
+          tar -C legacy/snap/build/Snap_artefacts/Release -czf snap-linux.tar.gz VST3 Standalone FONT-LICENSE.txt
+
+      - name: Upload VST3 + Standalone
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: snap-linux
+          if-no-files-found: error
+          path: snap-linux.tar.gz
+
+  snap-macos:
+    needs: changes
+    if: contains(needs.changes.outputs.plugins, '"snap"')
+    name: Snap macOS universal AU + VST3 + auval
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if snap did not change
+        id: gate
+        run: echo "run=${{ contains(needs.changes.outputs.plugins, '"snap"') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure
+        if: steps.gate.outputs.run == 'true'
+        run: cmake -S legacy/snap -B legacy/snap/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, VST3, tests
+        if: steps.gate.outputs.run == 'true'
+        run: cmake --build legacy/snap/build --config Release --parallel --target Snap_AU Snap_VST3 SnapTests
+
+      - name: Ad-hoc sign and verify AU and VST3
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          codesign --force --sign - --timestamp=none legacy/snap/build/Snap_artefacts/Release/AU/snap.component
+          codesign --verify --deep --strict --verbose=2 legacy/snap/build/Snap_artefacts/Release/AU/snap.component
+          codesign --force --sign - --timestamp=none legacy/snap/build/Snap_artefacts/Release/VST3/snap.vst3
+          codesign --verify --deep --strict --verbose=2 legacy/snap/build/Snap_artefacts/Release/VST3/snap.vst3
+
+      - name: Unit tests
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          BIN="$(find legacy/snap/build -type f -name SnapTests -perm +111 | head -n 1)"
+          test -n "$BIN"
+          "$BIN"
+
+      - name: Universal binary check
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          lipo -archs legacy/snap/build/Snap_artefacts/Release/AU/snap.component/Contents/MacOS/snap | tee /dev/stderr | grep -q "x86_64 arm64"
+          lipo -archs legacy/snap/build/Snap_artefacts/Release/VST3/snap.vst3/Contents/MacOS/snap | grep -q "x86_64 arm64"
+
+      - name: auval
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R legacy/snap/build/Snap_artefacts/Release/AU/snap.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i Dwks || true
+          auval -v aufx Snap Dwks
+
+      - name: Package (zip keeps bundle permissions)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          cd legacy/snap/build/Snap_artefacts/Release
+          ditto -c -k --keepParent AU/snap.component "$GITHUB_WORKSPACE/Snap-AU-macos.zip"
+          ditto -c -k --keepParent VST3/snap.vst3 "$GITHUB_WORKSPACE/Snap-VST3-macos.zip"
+          cp "$GITHUB_WORKSPACE/legacy/snap/Assets/Fonts/OFL.txt" FONT-LICENSE.txt
+          for z in Snap-AU-macos.zip Snap-VST3-macos.zip; do zip -q "$GITHUB_WORKSPACE/$z" FONT-LICENSE.txt; done
+
+      - name: Upload AU + VST3
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: snap-macos-universal
+          if-no-files-found: error
+          path: |
+            Snap-AU-macos.zip
+            Snap-VST3-macos.zip

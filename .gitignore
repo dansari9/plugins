@@ -1,0 +1,13 @@
+build/
+build-*/
+cmake-build-*/
+.cache/
+.juce-cache/
+.DS_Store
+*.user
+*.autosave
+.idea/
+.vscode/
+compile_commands.json
+
+**/build*/
