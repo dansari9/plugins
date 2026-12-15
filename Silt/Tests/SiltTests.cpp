@@ -1463,6 +1463,7 @@ static void ignoreXErrors()
 }
 #endif
 #include "SiltOffline.h"
+#include "SiltEditorV6Tests.h"
 int main(int argc,char** argv)
 {
 #if JUCE_LINUX
@@ -1481,7 +1482,7 @@ int main(int argc,char** argv)
     if(argc>=2 && (juce::String(argv[1])=="--bench" || juce::String(argv[1])=="--profile")){bench(juce::String(argv[1])=="--profile");return failures?1:0;}
     if(argc>=3 && juce::String(argv[1])=="--renders"){renderFiles(juce::File(argv[2]));return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--benchmark"){testPerformance();return failures?1:0;}
-    if(argc>=2 && juce::String(argv[1])=="--editor"){testEditor();return failures?1:0;}
+    if(argc>=2 && juce::String(argv[1])=="--editor"){testEditor();testEditorV6();return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--goldens"){testGoldens(true);return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--loudness"){testLoudness(true);return failures?1:0;}
     // Make sure the allocation probe itself works, then clear its calibration allocation.
@@ -1490,7 +1491,7 @@ int main(int argc,char** argv)
     testContract();testParameterText();testState();testPresets();testDryAndLifecycle();testTimingAndMidi();testRatios();testOnsetsAndSource();testFreezeAndWindows();
     testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testEdges();testDenseBlocks();
     if(argc>=2 && juce::String(argv[1])=="--core")return failures?1:0;
-    testEditor();testGoldens();testPerformance();testLoudness();
+    testEditor();testEditorV6();testGoldens();testPerformance();testLoudness();
     CHECK(audioAllocations==0);
     std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Silt tests FAILED\n":"All Silt tests passed\n");
     return failures?1:0;
