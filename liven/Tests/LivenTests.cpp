@@ -272,7 +272,12 @@ void testLaneAndMix()
         double residual = 0, energy = 0;
         for (const auto& x : in)
         {
-            const auto output = alone.process(x.left, x.right);
+            // 0.4.4: the lane arrives 1.25 times as strong, with the background detune and chorus beside it.
+            double own = 0, background = 0;
+            const auto output = alone.process(x.left, x.right, [&](const liven::Sample& sample) {
+                own = sample.terms[i];
+                background = sample.detune + sample.chorus;
+            });
             double term = 0;
             const auto capture = [&](const liven::Sample& sample) { term = sample.terms[i]; };
             switch (i)
@@ -284,9 +289,10 @@ void testLaneAndMix()
                 case 4: reference.process<1u << 4>(x.left, x.right, capture); break;
                 default: break;
             }
-            const double dl = static_cast<double>(output.left) - x.left - term;
-            const double dr = static_cast<double>(output.right) - x.right + term;
-            residual += dl * dl + dr * dr;
+            const double wet = Engine::intensity * term + background;
+            const double dl = static_cast<double>(output.left) - x.left - wet;
+            const double dr = static_cast<double>(output.right) - x.right + wet;
+            residual += dl * dl + dr * dr + (own - term) * (own - term);
             energy += static_cast<double>(x.left) * x.left + static_cast<double>(x.right) * x.right;
         }
         lanes &= residual <= energy * 1e-13;
@@ -880,6 +886,135 @@ void testFeed()
                    && std::any_of(mixPlot.begin(), mixPlot.end(), [](const liven::Lanes::Cell& c) { return c.backInk != 0 && c.backInk != liven::baselineInk; });
     check(active != 0 && (active & (1u << liven::phase)) == 0 && (active & (1u << liven::mix)) != 0 && grey,
           "zero phase is blank; at zero mix the other lanes still move and the mix lane shows the signal all grey");
+}
+
+// 0.4.4: the lanes' sum is 1.25 times as strong, and a detune pair and a chorus ride on the master with no controls.
+void testBackground()
+{
+    // The host sees what it saw before: six depths and bypass, nothing for detune or chorus.
+    LivenProcessor processor;
+    const auto& parameters = processor.getParameters();
+    bool layout = parameters.size() == int(liven::ids.size()) && liven::ids.size() == 7 && liven::numControls == 6;
+    for (int i = 0; layout && i < parameters.size(); ++i)
+    {
+        const auto* parameter = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameters[i]);
+        layout = parameter != nullptr && parameter->paramID == liven::ids[static_cast<std::size_t>(i)];
+    }
+    layout &= processor.apvts.getParameter("detune") == nullptr && processor.apvts.getParameter("chorus") == nullptr
+           && processor.getLatencySamples() == 0;
+    check(layout, "the host parameters are still pitch, pan, delay, phase, side, mix and bypass, with zero latency");
+
+    const auto in = noise(48000 * 3);
+    struct Run { double lanes = 0, total = 0, detune = 0, chorus = 0, mono = 0, dry = 0; bool formed = true, null = true, idle = true; };
+    const auto run = [&](const Controls& controls, bool bypass, double rate = 48000) {
+        Run r;
+        Engine engine;
+        engine.prepare(rate, controls, bypass);
+        for (const auto& x : in)
+        {
+            const auto y = engine.process(x.left, x.right, [&](const liven::Sample& s) {
+                const double lanes = s.terms[0] + s.terms[1] + s.terms[2] + s.terms[3] + s.terms[4];
+                const double q = s.terms[liven::mix];
+                r.lanes += lanes * lanes;
+                r.total += q * q;
+                r.detune += s.detune * s.detune;
+                r.chorus += s.chorus * s.chorus;
+                r.idle &= s.detune == 0.0 && s.chorus == 0.0;
+                // The whole wet signal is one number, added to the left and taken from the right.
+                r.formed &= q == s.mixGain * (Engine::intensity * lanes + (s.detune + s.chorus))
+                         && (q == 0.0 ? same(s.out, x) : same(s.out, { static_cast<float>(x.left + q), static_cast<float>(x.right - q) }));
+            });
+            r.null &= same(y, x);
+            const double dry = static_cast<double>(x.left) + x.right;
+            const double change = static_cast<double>(y.left) + y.right - dry;
+            r.mono += change * change;
+            r.dry += dry * dry;
+        }
+        return r;
+    };
+    const auto rms = [&](double sum) { return std::sqrt(sum / static_cast<double>(in.size())); };
+
+    // The master dial's six values, as the engine takes them.
+    const auto master = [](double percent) {
+        Controls c = liven::face::bloom(percent);
+        for (auto& value : c) value /= 100.0;
+        return c;
+    };
+    const auto zero = run(master(0), false);
+    const auto closed = run({ 0, 0, 0, 0, 0, 1 }, false);
+    const auto unmixed = run({ 1, 1, 1, 1, 1, 0 }, false);
+    const auto bypassed = run(master(100), true);
+    check(master(0) == Controls {} && zero.null && zero.idle && closed.null && closed.idle && unmixed.null && unmixed.idle
+          && bypassed.null && bypassed.idle,
+          "master 0 %, every lane at 0, mix 0 % and bypass leave the input bit-exact, with detune and chorus at exactly zero");
+
+    bool active = true, mono = true, formed = true;
+    double last = 0;
+    for (double percent : { 25.0, 50.0, 100.0 })
+    {
+        const auto r = run(master(percent), false);
+        const double detune = rms(r.detune), chorus = rms(r.chorus), together = detune + chorus;
+        std::cout << "Master " << percent << " %: lanes " << rms(r.lanes) << ", detune " << detune << ", chorus " << chorus
+                  << ", side " << rms(r.total) << " RMS on full-scale noise\n";
+        active &= detune > 1e-4 && chorus > 1e-4 && together > last && together < Engine::intensity * rms(r.lanes);
+        mono &= r.mono <= r.dry * 1e-13;
+        formed &= r.formed;
+        last = together;
+    }
+    check(active, "detune and chorus both sound at master 25, 50 and 100 %, grow with it and stay under the lanes");
+    check(mono && formed, "left takes +q and right takes -q, so the mono sum stays the dry input (below -130 dB as floats)");
+
+    // The same voices at every sample rate, and every read inside the line.
+    const auto reference = run(full, false);
+    bool rates = true;
+    for (double rate : { 44100.0, 96000.0 })
+    {
+        Engine a, b;
+        a.prepare(48000, full);
+        b.prepare(rate, full);
+        const auto measure = [](Engine& engine, double fs) {
+            std::array<double, 2> sums {};
+            const int count = static_cast<int>(fs * 3);
+            for (int i = 0; i < count; ++i)
+            {
+                const auto x = static_cast<float>(.5 * std::sin(2.0 * liven::pi * 731.0 * i / fs) + .3 * std::sin(2.0 * liven::pi * 2917.0 * i / fs));
+                engine.process(x, x, [&](const liven::Sample& s) { sums[0] += s.detune * s.detune; sums[1] += s.chorus * s.chorus; });
+            }
+            return std::array<double, 2> { std::sqrt(sums[0] / count), std::sqrt(sums[1] / count) };
+        };
+        const auto at48 = measure(a, 48000), atRate = measure(b, rate);
+        rates &= std::abs(atRate[0] / at48[0] - 1) < .05 && std::abs(atRate[1] / at48[1] - 1) < .05;
+    }
+    bool fits = reference.formed && Engine::intensity == 1.25;
+    for (double rate : sampleRates)
+    {
+        int size = 4;
+        while (size < 0.064 * rate) size *= 2;
+        const double deepest = std::max(1.0 + Engine::detuneWindow * rate,
+                                        1.0 + rate * (Engine::chorusCentre[1] + Engine::chorusDepth[1]));
+        fits &= deepest + 3 < size && 1.0 + rate * (Engine::chorusCentre[0] - Engine::chorusDepth[0]) >= 1.0;
+    }
+    check(rates && fits, "detune and chorus levels within 5% across 44.1, 48 and 96 kHz; every read fits the 64 ms line");
+
+    // Two detune grains hand over every 4.76 s per voice. A click would show as a jump in the second difference.
+    Engine engine;
+    engine.prepare(48000, full);
+    double before = 0, slope = 0, steady = 0, worst = 0, peak = 0;
+    const double w = 2.0 * liven::pi * 257.0 / 48000;
+    for (int i = 0; i < 48000 * 21; ++i)
+    {
+        const auto x = static_cast<float>(.5 * std::sin(w * i));
+        engine.process(x, x, [&](const liven::Sample& s) {
+            const double delta = s.detune - before, bend = std::abs(delta - slope);
+            if (i >= 4800) worst = std::max(worst, bend);
+            if (i >= 4800 && i < 48000) steady = std::max(steady, bend);
+            peak = std::max(peak, std::abs(s.detune));
+            before = s.detune;
+            slope = delta;
+        });
+    }
+    std::cout << "Detune on a 257 Hz sine: peak " << peak << ", largest second difference " << worst << " (first second " << steady << ")\n";
+    check(peak > 1e-3 && worst <= 1.5 * peak * w * w, "detune grains cross over 21 s (four handovers per voice) without a click");
 }
 
 bool colored(juce::Colour c);
@@ -1639,6 +1774,7 @@ int main(int argc, char** argv)
     testSmoothnessAndSilence();
     testState();
     testFeed();
+    testBackground();
     testDepths();
     testMixColours();
     testReeds();

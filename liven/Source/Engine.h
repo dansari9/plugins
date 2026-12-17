@@ -244,6 +244,7 @@ struct Sample
     double pitch1, pitch2, panGain, delay1, delay2, phase1, phase2;
     unsigned enabled;
     double mixGain;
+    double detune, chorus; // the two background voices as they enter the side signal, before mix (0.4.4)
 };
 
 struct IgnoreSample { void operator()(const Sample&) const {} };
@@ -259,7 +260,7 @@ public:
         gainLength = std::max(1, static_cast<int>(std::round(0.030 * fs)));
         depthLength = std::max(1, static_cast<int>(std::round(0.250 * fs)));
         int size = 4;
-        while (size < 0.016 * fs)
+        while (size < 0.064 * fs) // the detune voices read up to 22 ms back; 0.4.3 held 16 ms
             size *= 2;
         line.resize(static_cast<std::size_t>(size));
         lineMask = static_cast<unsigned>(size - 1);
@@ -270,6 +271,18 @@ public:
         phaseScale = pi * 800.0 / fs;
         for (std::size_t i = 0; i < sideTaps.size(); ++i)
             sideTaps[i] = static_cast<unsigned>(std::round(fs * sideSeconds[i]));
+        detuneSpan = detuneWindow * fs;
+        detuneStep = detuneCents * (0.69314718055994530942 / 1200.0) / detuneSpan;
+        detuneTurn = turn(pi * detuneStep);
+        for (std::size_t i = 0; i < chorusTurn.size(); ++i)
+        {
+            chorusTurn[i] = turn(2.0 * pi * chorusHz[i] / fs);
+            chorusBase[i] = 1.0 + fs * chorusCentre[i];
+            chorusSwing[i] = fs * chorusDepth[i];
+        }
+        const double warm = tanSmall(pi * chorusWarmHz / fs), low = tanSmall(pi * backgroundLowHz / fs);
+        chorusWarm = warm / (1.0 + warm);
+        backgroundLow = low / (1.0 + low);
         reset(controls, bypass);
     }
 
@@ -280,6 +293,11 @@ public:
         hpIc1 = hpIc2 = 0;
         phaseState = {};
         phaseActive = false;
+        detunePhase = 0;
+        detuneWave = { 0.0, 1.0 };
+        chorusWave = { Wave { 0.0, 1.0 }, Wave { 0.0, 1.0 } };
+        chorusState = backgroundState = 0;
+        backgroundActive = false;
         modulators.reset(fs);
         gain.reset(gains(controls, bypass));
         depth.reset(depths(controls));
@@ -362,8 +380,59 @@ public:
                 s = g[side] * (0.8 + 0.2 * n[10]) * diffuse;
             }
 
+        // 0.4.4, no controls of their own: a ±4 cent detune pair and a two-tap chorus, both driven by how far the five
+        // lanes are open (0 with every lane at 0, 1 with every lane at 100 %) and, as every lane, by mix.
+        double drive = 0;
+        if constexpr ((lanes & (1u << pitch)) != 0) drive += g[pitch];
+        if constexpr ((lanes & (1u << pan)) != 0) drive += g[pan];
+        if constexpr ((lanes & (1u << delay)) != 0) drive += g[delay];
+        if constexpr ((lanes & (1u << phase)) != 0) drive += g[phase];
+        if constexpr ((lanes & (1u << side)) != 0) drive += g[side];
+        drive *= driveScale;
+
+        double detune = 0, chorus = 0;
+        if (drive > 0 && g[mix] > 0)
+        {
+            backgroundActive = true;
+            // Two Hann grains half a window apart per voice: sin² and cos² of the same angle, so each pair sums to one
+            // and a grain is silent where its delay jumps. The up voice's delay falls, the down voice's rises, a
+            // quarter window on.
+            const double sine = detuneWave[0], cosine = detuneWave[1], cross = sine * cosine;
+            const double at = detunePhase;
+            const double half = at < 0.5 ? at + 0.5 : at - 0.5;
+            const double quarter = at < 0.75 ? at + 0.25 : at - 0.75;
+            const double third = at < 0.25 ? at + 0.75 : at - 0.25;
+            const double up = sine * sine * tap(1.0 + detuneSpan * (1.0 - at))
+                            + cosine * cosine * tap(1.0 + detuneSpan * (1.0 - half));
+            const double down = (0.5 + cross) * tap(1.0 + detuneSpan * quarter)
+                              + (0.5 - cross) * tap(1.0 + detuneSpan * third);
+            const double pair = detuneLevel * (up - down);
+
+            const double swept = tap(chorusBase[0] + chorusSwing[0] * chorusWave[0][0])
+                               - tap(chorusBase[1] + chorusSwing[1] * chorusWave[1][1]);
+            const double v = (swept - chorusState) * chorusWarm;
+            const double warmed = chorusState + v;
+            chorusState = snapZero(warmed + v);
+            const double taps = chorusLevel * warmed;
+
+            // Both stay out of the bass: one pole at 250 Hz under their sum, shared in proportion.
+            const double sum = pair + taps;
+            const double w = (sum - backgroundState) * backgroundLow;
+            const double lows = backgroundState + w;
+            backgroundState = snapZero(lows + w);
+            const double share = drive * 0.5;
+            detune = drive * pair - share * lows;
+            chorus = drive * taps - share * lows;
+        }
+        else if (backgroundActive)
+        {
+            chorusState = backgroundState = 0;
+            backgroundActive = false;
+        }
+        advance();
+
         cursor = (cursor + 1u) & lineMask;
-        const double q = g[mix] * (p + a + dl + h + s);
+        const double q = g[mix] * (intensity * (p + a + dl + h + s) + (detune + chorus));
         Stereo out { left, right };
         if (std::abs(q) > 0.0)
         {
@@ -375,13 +444,25 @@ public:
             if (g[lane] > 0)
                 enabled |= (1u << lane);
         observe({ input, x, out, { p, a, dl, h, s, q }, pitch1, pitch2, panGain, delay1, delay2, phase1, phase2,
-                  enabled & (lanes | (1u << mix)), g[mix] });
+                  enabled & (lanes | (1u << mix)), g[mix], detune, chorus });
         return out;
     }
 
     // At 100 %: each pitch voice wanders 11.25 c with 1.25 c of flutter, around a 2.8 ms centre that keeps the deepest
     // read 0.27 ms in the past (0.2.0: 1.25 times 0.1.0's 9 + 1 c, which sat around 2.3 ms).
     static constexpr double wanderCents = 11.25, flutterCents = 1.25, pitchCentre = 0.0028;
+
+    // 0.4.4: the five lanes' sum is 1.25 times as strong at every setting (the site's figure since 0.2.0).
+    static constexpr double intensity = 1.25;
+    // 0.4.4, internal only. Detune: one voice 4 cents up and one 4 cents down, each two grains crossfading over a
+    // 22 ms delay window (a grain lasts 22 ms / 0.00231 = 9.5 s), up minus down at 10 % of the centre.
+    static constexpr double detuneCents = 4.0, detuneWindow = 0.022, detuneLevel = 0.10;
+    // Chorus: taps at 8.5 ± 1.7 ms (0.37 Hz sine) and 11.5 ± 2.1 ms (0.53 Hz cosine), first minus second through one
+    // 5.5 kHz low-pass pole, at 9 % of the centre.
+    static constexpr std::array<double, 2> chorusCentre { 0.0085, 0.0115 }, chorusDepth { 0.0017, 0.0021 }, chorusHz { 0.37, 0.53 };
+    static constexpr double chorusWarmHz = 5500.0, chorusLevel = 0.09, backgroundLowHz = 250.0;
+    // One over the five lane gains at 100 %: 0.20 + 0.21257 + 0.22 + 0.30 + 0.35.
+    static constexpr double driveScale = 1.0 / 1.28257;
 
     static Controls gains(const Controls& c, bool bypass)
     {
@@ -396,6 +477,34 @@ public:
     }
 
 private:
+    using Wave = std::array<double, 2>; // sine, cosine
+
+    // Sine and cosine of one sample's step. The angles are under 1e-4 radians, so three terms are exact in a double.
+    static Wave turn(double x)
+    {
+        const double xx = x * x;
+        return { x - x * xx * (1.0 / 6 - xx / 120.0), 1.0 - xx * (0.5 - xx / 24.0) };
+    }
+
+    static Wave rotate(Wave wave, Wave by)
+    {
+        return { wave[0] * by[1] + wave[1] * by[0], wave[1] * by[1] - wave[0] * by[0] };
+    }
+
+    // The background oscillators run whether or not they are heard, so their place depends only on the time since reset.
+    void advance()
+    {
+        chorusWave[0] = rotate(chorusWave[0], chorusTurn[0]);
+        chorusWave[1] = rotate(chorusWave[1], chorusTurn[1]);
+        detuneWave = rotate(detuneWave, detuneTurn);
+        detunePhase += detuneStep;
+        if (detunePhase >= 1.0)
+        {
+            // Half a turn done: the squares repeat, so restart the pair from the phase and it cannot drift.
+            detunePhase -= 1.0;
+            detuneWave = turn(pi * detunePhase);
+        }
+    }
 
     double tap(double distance) const
     {
@@ -436,6 +545,12 @@ private:
     double phaseScale = 0;
     std::array<Pair, 4> phaseState {};
     bool phaseActive = false;
+    double detuneSpan = 0, detuneStep = 0, detunePhase = 0;
+    Wave detuneTurn {}, detuneWave { 0.0, 1.0 };
+    std::array<Wave, 2> chorusTurn {}, chorusWave { Wave { 0.0, 1.0 }, Wave { 0.0, 1.0 } };
+    std::array<double, 2> chorusBase {}, chorusSwing {};
+    double chorusWarm = 0, backgroundLow = 0, chorusState = 0, backgroundState = 0;
+    bool backgroundActive = false;
 
     static constexpr double damping = 1.41421356237309504880;
     double fs = 48000;
