@@ -1,5 +1,5 @@
-// JUCE paint wrapper for the o8 Dusk Meadow Estate pure-ASCII visualizer (Wagon.h).
-// At 1120x512 (1x) and 2240x1024 (2x) uses the baked o8.js Geist Mono atlas (Wagon.Data.h) for 0-pixel-diff parity;
+// JUCE paint wrapper for the rear three-quarter wagon pure-ASCII visualizer (Wagon.h).
+// At 1120x512 (1x) and 2240x1024 (2x) uses the baked site Geist Mono atlas (Wagon.Data.h) for 0-pixel-diff parity;
 // at any other scale dynamically rasterizes Geist Mono SemiBold into the 4-level masks once per size.
 #pragma once
 #include "Wagon.h"

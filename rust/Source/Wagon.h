@@ -1,5 +1,4 @@
-// Direct line-by-line C++17 port of Option 8 ("Dusk Meadow Estate — Pure ASCII-Only Edition",
-// /workspace/rust-viz/www/js/options/o8.js) and deriveEffects (/workspace/rust-viz/www/js/crumb-data.js).
+// C++17 port of Rust's rear three-quarter wagon and deriveEffects (rust-viz.js and rust-panel.js).
 // Pure Geist Mono ASCII glyphs on plain #0d0d0d background: zero halftone dot underlays, zero cell fills.
 // Plain C++, zero JUCE dependency: exact constants, seeds, palette, glyph ramps, timing, and param->decay mappings.
 #pragma once
@@ -30,7 +29,6 @@ inline constexpr double OMEGA = (PI * 2.0) / 8.0; // Exact 8.0 s seamless loop b
 
 enum Material : std::uint8_t
 {
-    MAT_SKY = 0,
     MAT_PAINT = 1,
     MAT_CHROME = 2,
     MAT_TIRE = 3,
@@ -64,7 +62,6 @@ enum Panel : std::uint8_t
 
 // Indices into CHARS = " ·.:-'~=+*ox#%$@/|\\();,\"^_" (26 glyphs)
 inline constexpr std::uint8_t CH_SPACE  = 0;
-inline constexpr std::uint8_t CH_MIDDOT = 1;
 inline constexpr std::uint8_t CH_DOT    = 2;
 inline constexpr std::uint8_t CH_COLON  = 3;
 inline constexpr std::uint8_t CH_DASH   = 4;
@@ -81,20 +78,17 @@ inline constexpr std::uint8_t CH_AT     = 15;
 inline constexpr std::uint8_t CH_SLASH  = 16;
 inline constexpr std::uint8_t CH_PIPE   = 17;
 inline constexpr std::uint8_t CH_BSLASH = 18;
-inline constexpr std::uint8_t CH_LPAR   = 19;
-inline constexpr std::uint8_t CH_RPAR   = 20;
 inline constexpr std::uint8_t CH_SEMI   = 21;
+inline constexpr std::uint8_t CH_COMMA  = 22;
+inline constexpr std::uint8_t CH_DQUOTE = 23;
 
-// Material-specific ASCII density ramps from o8.js
-inline constexpr std::uint8_t SKY_RAMP[9]     = { 1, 2, 3, 4, 6, 7, 8, 9, 10 };                 // '·.:-~=+*o'
-inline constexpr std::uint8_t SUN_RAMP[7]     = { 8, 9, 10, 12, 13, 14, 15 };                   // '+*o#%$@'
-inline constexpr std::uint8_t GROUND_RAMP[10] = { 1, 2, 3, 4, 6, 7, 8, 11, 9, 13 };             // '·.:-~=+x*%'
+inline constexpr std::uint8_t CRACK_GLYPH[] = { CH_SPACE, CH_DASH, CH_SLASH, CH_PIPE, CH_BSLASH };
+inline constexpr std::uint8_t PEEL_GLYPH[] = { CH_COLON, CH_SEMI, CH_COMMA, CH_DOT, CH_QUOTE, CH_DQUOTE };
 inline constexpr std::uint8_t BODY_RAMP[12]   = { 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };   // ':-~=+*ox#%$@'
 inline constexpr std::uint8_t CHROME_RAMP[9]  = { 3, 4, 7, 8, 9, 12, 13, 14, 15 };              // ':-=+*#%$@'
-inline constexpr std::uint8_t GLASS_RAMP[8]   = { 1, 2, 3, 4, 6, 7, 8, 9 };                     // '·.:-~=+*'
+inline constexpr std::uint8_t GLASS_RAMP[7]   = { 2, 3, 4, 6, 7, 8, 9 };                        // '.:-~=+*'
 inline constexpr std::uint8_t RUST_RAMP[9]    = { 3, 21, 8, 7, 11, 9, 12, 13, 15 };             // ':;+=x*#%@'
 inline constexpr std::uint8_t MOSS_RAMP[10]   = { 2, 3, 22, 21, 8, 9, 11, 12, 13, 15 };         // '.:,;+*x#%@'
-inline constexpr std::uint8_t MIST_RAMP[3]    = { 1, 2, 3 };                                    // '·.:'
 
 inline constexpr float BAYER4[16] = {
     0.5f / 16.0f,  8.5f / 16.0f,  2.5f / 16.0f, 10.5f / 16.0f,
@@ -154,7 +148,7 @@ inline double smoothstep(double a, double b, double x)
     return u * u * (3.0 - 2.0 * u);
 }
 inline int jsRound(double x) { return (int) std::floor(x + 0.5); }
-// Clamp truncated value to [13, 255] so no glyph stroke ever dips darker than #0d0d0d paper (o8.js setCell)
+// Clamp truncated value to [13, 255] so no glyph stroke ever dips darker than #0d0d0d paper (rust-viz.js setCell)
 inline std::uint8_t toInkByte(double v)
 {
     if (!(v > 13.0)) return 13;
@@ -189,12 +183,6 @@ inline double noise2(double x, double y)
     const double c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
     return (a + (b - a) * fx) * (1.0 - fy) + (c + (d - c) * fx) * fy;
 }
-inline double fbm2(double x, double y)
-{
-    return 0.54 * noise2(x, y)
-         + 0.30 * noise2(x * 2.13 + 7.4, y * 2.17 - 4.3)
-         + 0.16 * noise2(x * 4.31 - 3.7, y * 4.19 + 8.1);
-}
 inline double noise3(double x, double y, double z)
 {
     const std::int32_t ix = (std::int32_t) std::floor(x);
@@ -219,14 +207,6 @@ inline double fbm3(double x, double y, double z)
     return 0.55 * noise3(x, y, z)
          + 0.30 * noise3(x * 2.11 + 5.2, y * 2.13 - 2.9, z * 2.09 + 7.7)
          + 0.15 * noise3(x * 4.37 - 4.8, y * 4.29 + 3.1, z * 4.41 - 1.9);
-}
-
-inline double nearRidgeY(double sx)
-{
-    return 304.0
-         + 8.0 * std::sin(sx * 0.0105 - 2.1)
-         + 4.5 * std::cos(sx * 0.033 + 0.5)
-         + (noise2(sx * 0.075, 2.5) - 0.5) * 9.0;
 }
 
 inline double sdBox(double px, double py, double pz, double bx, double by, double bz)
@@ -356,7 +336,7 @@ inline double evalCarSdf(double x, double y, double z, std::uint8_t* outMat, int
     const double dHeadR = sdBox(x + 1.01, y - 1.205, az - 0.34, 0.034, 0.052, 0.10) - 0.012;
     const double dInterior = std::min({ dDash, dSteer, dSeatF, dHeadF, dSeatR, dHeadR });
 
-    const double dRackRail = sdBox(x + 0.88, y - 1.505, az - 0.56, 1.04, 0.014, 0.016) - 0.006;
+    const double dRackRail = sdBox(x + 0.88, y - 1.505, az - 0.56, 1.04, 0.017, 0.020) - 0.006;
     const double dRackP1 = sdBox(x - 0.10, y - 1.465, az - 0.56, 0.022, 0.042, 0.015) - 0.004;
     const double dRackP2 = sdBox(x + 0.88, y - 1.465, az - 0.56, 0.022, 0.042, 0.015) - 0.004;
     const double dRackP3 = sdBox(x + 1.86, y - 1.465, az - 0.56, 0.022, 0.042, 0.015) - 0.004;
@@ -378,7 +358,7 @@ inline double evalCarSdf(double x, double y, double z, std::uint8_t* outMat, int
 
     const double dGrille = sdBox(x - 2.31, y - 0.645, z, 0.042, 0.105, 0.71);
     const double dHeadlamp = std::min(
-        sdCylX(x - 2.33, y - 0.655, az - 0.61, 0.088, 0.052),
+        sdBox(x - 2.33, y - 0.65, az - 0.600, 0.053, 0.094, 0.132) - 0.006,
         sdBox(x - 2.25, y - 0.655, az - 0.84, 0.085, 0.068, 0.036) - 0.008);
     const double dTaillight = sdBox(x + 2.255, y - 0.665, az - 0.81, 0.055, 0.145, 0.072) - 0.012;
 
@@ -476,7 +456,7 @@ inline GlassHit intersectNearGlass(double ox, double oy, double oz, double dx, d
     }
 
     const double wDen = dx * 0.52 + dy * 0.47;
-    if (std::abs(wDen) > 1e-5)
+    if (ox > 0.90 && std::abs(wDen) > 1e-5)
     {
         const double tW = -((ox - 0.90) * 0.52 + (oy - 0.88) * 0.47) / wDen;
         if (tW > 0.1 && tW < bestT)
@@ -491,6 +471,17 @@ inline GlassHit intersectNearGlass(double ox, double oy, double oz, double dx, d
                 bestV = (hy - 0.90) / 0.47;
             }
         }
+    }
+
+    // Sloped tailgate glass. Its horizontal coordinate increases towards the right of the rear view.
+    const double rearDen = dx - 0.34 * dy;
+    if (ox < -2.22 && std::abs(rearDen) > 1e-5)
+    {
+        const double t = -(ox + 2.22 - 0.34 * (oy - 0.87)) / rearDen;
+        const double hy = oy + dy * t, hz = oz + dz * t;
+        const double hw = cabinHalfZ(hy) - 0.035;
+        if (t > 0.1 && t < bestT && hy > 0.89 && hy < 1.37 && std::abs(hz) < hw)
+            return { t, 5, (hw - hz) / (2.0 * hw), (hy - 0.89) / 0.48 };
     }
     return { bestT, bestBay, bestU, bestV };
 }
@@ -554,9 +545,47 @@ inline int wheelPriority(std::uint8_t wm)
     if (wm == MAT_TIRE) return 1;
     return 0;
 }
+
+// Pane-local impacts grow into radial cracks and finally missing pieces.
+// Returns 0 for intact glass, 1..4 for crack directions and 5 for a hole.
+inline int glassWear(int bay, double gu, double gv, double decay)
+{
+    struct Pane { double u, v, w, h, start, hole; int spokes; };
+    constexpr Pane panes[] = {
+        {},
+        { 0.42, 0.56, 128, 94, 0.20, 0.00, 6 }, // windshield
+        { 0.64, 0.42, 150, 80, 0.38, 0.24, 7 }, // front door
+        { 0.42, 0.58, 140, 80, 0.28, 1.25, 8 }, // rear door
+        { 0.30, 0.50, 190, 80, 0.50, 0.34, 7 }, // cargo
+        { 0.56, 0.48, 132, 96, 0.21, 0.30, 8 }, // tailgate
+    };
+    const auto& g = panes[bay];
+    if (decay <= g.start) return 0;
+    const double dx = (gu - g.u) * g.w, dy = (gv - g.v) * g.h;
+    const double rd = std::hypot(dx, dy), ang = std::atan2(dy, dx);
+    const double fall = smoothstep(0.30, 0.95, (decay - g.start) / (1.0 - g.start));
+    const double jag = 0.70 + 0.60 * noise2(std::cos(ang) * 1.9 + bay * 5.3, std::sin(ang) * 1.9 + 2.1);
+    if (rd < g.hole * fall * g.w * jag) return 5;
+
+    const auto lineGlyph = [](double theta) {
+        const double angle = std::fmod(std::fmod(theta, PI) + PI, PI);
+        if (angle < PI * 0.125 || angle > PI * 0.875) return 1;
+        if (angle < PI * 0.375) return 2;
+        return angle < PI * 0.625 ? 3 : 4;
+    };
+    const double grow = clamp((decay - g.start) / 0.30);
+    const double a = ang * g.spokes / (PI * 2.0) + hash2(bay, 5);
+    const int k = jsRound(a), spoke = ((k % g.spokes) + g.spokes) % g.spokes;
+    const double reach = (0.42 + 0.62 * hash2(bay * 7 + spoke, 3)) * grow * 0.78 * g.w;
+    const double arc = std::abs(a - k) * (PI * 2.0 / g.spokes) * rd;
+    if (rd < reach && arc < 3.3 + 2.6 * std::abs(std::cos(ang))) return lineGlyph(ang);
+    if (grow > 0.5 && hash2(bay * 11 + spoke, 9) > 0.45 && std::abs(rd - reach * 0.46) < 3.4 + 2.2 * std::abs(std::sin(ang)))
+        return lineGlyph(ang + PI * 0.5);
+    return 0;
+}
 } // namespace detail
 
-// Exact port of deriveEffects() from /workspace/rust-viz/www/js/crumb-data.js
+// Exact port of deriveEffects() from rust-panel.js
 inline Fx deriveEffects(const RawParams& p)
 {
     using detail::clamp;
@@ -624,39 +653,52 @@ inline Fx deriveEffects(const RawParams& p)
     return fx;
 }
 
+inline constexpr double cellW = (double) designWidth / COLS, cellH = (double) designHeight / ROWS;
+inline constexpr double tapX[] = { 0, -cellW * 0.28, cellW * 0.28, 0, 0 };
+inline constexpr double tapY[] = { 0, 0, 0, -cellH * 0.28, cellH * 0.28 };
+
+struct Wheel
+{
+    double cx, cy, gy, radius, treadOffset;
+    int row = 0;
+};
+
 struct Anchors
 {
-    double headlamp[2] {};
-    double taillight[2] {};
-    double hoodMid[2] {};
-    double antennaBase[2] {};
-    double antennaTop[2] {};
-    double frontWheel[2] {};
-    double rearWheel[2] {};
-    double groundY = 0.0;
+    double hoodMid[2] {}, antennaBase[2] {}, antennaTop[2] {};
+    Wheel wheels[4] {};
+    double floorLeft[2] {}, floorRight[2] {};
+    double frontMin = designWidth, frontMax = 0, rearMin = designWidth, rearMax = 0;
+    float bumperBottom[BW] {};
 };
 
 struct Scene
 {
     std::vector<std::uint8_t> mat, panel, isEdge, glassBay, wMat;
-    std::vector<float> px, py, pz, nx, ny, nz, ao, rustN, mossN, bleachN, seam;
+    std::vector<float> px, py, pz, nx, ny, nz, ao, rustN, mossN, bleachN, holeN, seam;
     std::vector<float> glassU, glassV;
     std::vector<float> wPx, wPy, wPz, wNx, wNy, wNz;
     Anchors anchors;
 
+    double view[3] {};
+
+    int wheelId(size_t i) const { return (wPz[i] > 0 ? 2 : 0) + (wPx[i] > 0 ? 1 : 0); }
+
     Scene()
         : mat(BCELLS, 0), panel(BCELLS, 0), isEdge(BCELLS, 0), glassBay(BCELLS, 0), wMat(BCELLS, 0),
           px(BCELLS, 0.0f), py(BCELLS, 0.0f), pz(BCELLS, 0.0f), nx(BCELLS, 0.0f), ny(BCELLS, 0.0f), nz(BCELLS, 0.0f),
-          ao(BCELLS, 0.0f), rustN(BCELLS, 0.0f), mossN(BCELLS, 0.0f), bleachN(BCELLS, 0.0f), seam(BCELLS, 0.0f),
+          ao(BCELLS, 0.0f), rustN(BCELLS, 0.0f), mossN(BCELLS, 0.0f), bleachN(BCELLS, 0.0f), holeN(BCELLS, 0.0f), seam(BCELLS, 0.0f),
           glassU(BCELLS, 0.0f), glassV(BCELLS, 0.0f),
           wPx(BCELLS, 0.0f), wPy(BCELLS, 0.0f), wPz(BCELLS, 0.0f), wNx(BCELLS, 0.0f), wNy(BCELLS, 0.0f), wNz(BCELLS, 0.0f)
     {
         using namespace detail;
-        const double cam[3] = { 1.55, 1.06, -7.75 };
-        const double target[3] = { -0.22, 0.86, 0.0 };
+        const double cam[3] = { -8.229, 2.25, -11.326 };
+        const double target[3] = { 0.0, 0.76, 0.0 };
+        const double zoom = 2.564, cx = -0.0141, cy = -0.0278;
         double fx = target[0] - cam[0], fy = target[1] - cam[1], fz = target[2] - cam[2];
         const double fl = std::hypot(fx, fy, fz);
         fx /= fl; fy /= fl; fz /= fl;
+        view[0] = -fx; view[1] = -fy; view[2] = -fz;
 
         double rx = fz, ry = 0.0, rz = -fx;
         const double rl = std::hypot(rx, rz);
@@ -670,10 +712,10 @@ struct Scene
 
         for (int r = 0, i = 0; r < BH; ++r)
         {
-            const double ndcY = 1.0 - ((r + 0.5) / BH) * 2.0;
+            const double ndcY = (1.0 - ((r + 0.5) / BH) * 2.0) / zoom + cy;
             for (int c = 0; c < BW; ++c, ++i)
             {
-                const double ndcX = ((c + 0.5) / BW) * 2.0 - 1.0;
+                const double ndcX = (((c + 0.5) / BW) * 2.0 - 1.0) / zoom + cx;
                 double dx = fx + rx * ndcX * aspect * fovScale + ux * ndcY * fovScale;
                 double dy = fy + ry * ndcX * aspect * fovScale + uy * ndcY * fovScale;
                 double dz = fz + rz * ndcX * aspect * fovScale + uz * ndcY * fovScale;
@@ -716,6 +758,7 @@ struct Scene
                         rustN[(size_t) i] = (float) fbm3(hx * 2.5 + 1.3, hy * 3.1 - 0.7, hz * 2.5 + 3.4);
                         mossN[(size_t) i] = (float) fbm3(hx * 3.8 - 2.4, hy * 4.4 + 5.1, hz * 3.4 - 1.2);
                         bleachN[(size_t) i] = (float) fbm3(hx * 1.85 + 6.1, hy * 2.3 + 2.3, hz * 2.1 - 4.5);
+                        holeN[(size_t) i] = (float) noise3(hx * 3.4 + 9.2, hy * 4.6 - 3.1, hz * 2.0 + 1.7);
 
                         const double s1 = (hx - 0.84) / 0.017;
                         const double s2 = (hx + 0.04) / 0.016;
@@ -737,6 +780,12 @@ struct Scene
 
                 if (gHit.bay > 0 && (!hitBody || gHit.t < t - 0.015))
                 {
+                    // Only the seats and dash should be visible behind the near glass.
+                    if (mat[(size_t) i] != MAT_INTERIOR)
+                    {
+                        mat[(size_t) i] = 0;
+                        panel[(size_t) i] = PAN_NONE;
+                    }
                     glassBay[(size_t) i] = gHit.bay;
                     glassU[(size_t) i] = (float) gHit.u;
                     glassV[(size_t) i] = (float) gHit.v;
@@ -787,122 +836,56 @@ struct Scene
             const double zc = vx * fx + vy * fy + vz * fz;
             const double xc = vx * rx + vy * ry + vz * rz;
             const double yc = vx * ux + vy * uy + vz * uz;
-            const double ndcX = xc / (zc * aspect * fovScale);
-            const double ndcY = yc / (zc * fovScale);
+            const double ndcX = (xc / (zc * aspect * fovScale) - cx) * zoom;
+            const double ndcY = (yc / (zc * fovScale) - cy) * zoom;
             out[0] = (ndcX * 0.5 + 0.5) * 1120.0;
             out[1] = (0.5 - ndcY * 0.5) * 512.0;
         };
-        project(2.34, 0.655, -0.78, anchors.headlamp);
-        project(-2.27, 0.665, -0.82, anchors.taillight);
         project(1.65, 0.87, -0.45, anchors.hoodMid);
         project(1.12, 0.88, -0.82, anchors.antennaBase);
         project(1.04, 1.56, -0.82, anchors.antennaTop);
-        project(1.38, 0.355, -0.82, anchors.frontWheel);
-        project(-1.24, 0.355, -0.82, anchors.rearWheel);
-        double ground[2] {};
-        project(0.0, 0.0, -0.82, ground);
-        anchors.groundY = ground[1];
-    }
-};
 
-struct BackBlade
-{
-    double x, yBase, h, lean, w, phase;
-    bool plume;
-    int idxInClump;
-};
-struct FgBlade
-{
-    double x, yBase, baseH, lean, droop, w, phase, lossExtra;
-    int freqMul, band, idxInClump;
-    bool plume, isLitBlade;
-};
-struct Mote
-{
-    double x0, y0, amp, phase, size;
-    bool warm;
-};
-
-struct Meadow
-{
-    std::vector<BackBlade> backBlades;
-    std::vector<FgBlade> fgBlades;
-    std::vector<Mote> motes;
-
-    Meadow()
-    {
-        using namespace detail;
-        for (int cl = 0; cl < 30; ++cl)
+        // Project the axle centres, tread offsets and floor at both ends once per scene.
+        for (int w = 0; w < 4; ++w)
         {
-            const double cx = 16.0 + ((cl + 0.3 + (hash2(cl, 11) - 0.5) * 0.7) / 30.0) * 1088.0;
-            const double cy = 338.0 + hash2(cl, 23) * 38.0;
-            const int count = 4 + (int) std::floor(hash2(cl, 31) * 4.0);
-            for (int j = 0; j < count; ++j)
+            const double x = (w & 1) ? 1.38 : -1.24, z = w < 2 ? -0.86 : 0.61;
+            double hub[2], ground[2], tread[2];
+            project(x, 0.355, z, hub);
+            project(x, -0.02, z, ground);
+            project(x, 0.355, std::copysign(0.735, z), tread);
+            anchors.wheels[w] = { hub[0], hub[1], ground[1], ground[1] - hub[1], tread[0] - hub[0] };
+        }
+        double corner[2];
+        project(-2.43, 0.42, -0.91, anchors.floorLeft);
+        project(-2.43, -0.02, 0.91, corner);
+        anchors.floorLeft[1] = corner[1];
+        project(2.50, 0.42, -0.91, anchors.floorRight);
+        project(2.50, -0.02, 0.91, corner);
+        anchors.floorRight[1] = corner[1];
+        for (int c = 0; c < BW; ++c)
+            for (int r = BH - 1; r >= 0; --r)
             {
-                const int id = cl * 10 + j;
-                const double spread = ((double) j / (count - 1 != 0 ? (double) (count - 1) : 1.0) - 0.5) * 2.0;
-                const double h = (26.0 + hash2(id, 43) * 48.0) * (1.0 - std::abs(spread) * 0.25);
-                const double lean = spread * (16.0 + hash2(id, 59) * 22.0) + (hash2(id, 61) - 0.45) * 14.0;
-                const double w = 1.4 + hash2(id, 71) * 1.4;
-                const bool plume = (j == (count >> 1)) && hash2(cl, 83) > 0.42;
-                const double phase = hash2(cl, 97) * PI * 2.0 + spread * 0.35;
-                backBlades.push_back({ cx + spread * 5.0, cy + (hash2(id, 89) - 0.5) * 8.0, h, lean, w, phase, plume, j });
+                const auto i = (size_t) (r * BW + c);
+                if (panel[i] != PAN_BUMPER) continue;
+                const bool front = px[i] > 0;
+                auto& lo = front ? anchors.frontMin : anchors.rearMin;
+                auto& hi = front ? anchors.frontMax : anchors.rearMax;
+                lo = std::min(lo, (double) c / BW * designWidth);
+                hi = std::max(hi, (double) (c + 1) / BW * designWidth);
+                if (anchors.bumperBottom[c] <= 0)
+                    anchors.bumperBottom[c] = (float) ((double) (r + 1) / BH * designHeight);
             }
-        }
 
-        const int clumpCount = 52;
-        for (int cl = 0; cl < clumpCount; ++cl)
-        {
-            const int band = cl % 3;
-            const double cx = 14.0 + ((cl + 0.35 + (hash2(cl, 113) - 0.5) * 0.85) / clumpCount) * 1092.0;
-            const double cy = band == 0 ? (402.0 + hash2(cl, 127) * 22.0)
-                            : band == 1 ? (438.0 + hash2(cl, 139) * 30.0)
-                                        : (476.0 + hash2(cl, 151) * 34.0);
-
-            const double df = (cx - 784.0) / 62.0;
-            const double dr = (cx - 392.0) / 62.0;
-            const double nearFrontHub = std::exp(-(df * df));
-            const double nearRearHub = std::exp(-(dr * dr));
-            const double hubWindow = std::max(nearFrontHub, nearRearHub) * (band == 0 ? 0.56 : 0.30);
-
-            const int bladesInClump = 4 + (int) std::floor(hash2(cl, 167) * 5.0);
-            const double clumpPhase = hash2(cl, 173) * PI * 2.0;
-            const int freqMul = hash2(cl, 181) > 0.55 ? 2 : 1;
-
-            for (int j = 0; j < bladesInClump; ++j)
-            {
-                const int id = cl * 13 + j;
-                const double spread = ((double) j / (bladesInClump - 1 != 0 ? (double) (bladesInClump - 1) : 1.0) - 0.5) * 2.0;
-                const double baseH = (32.0 + hash2(id, 193) * 56.0)
-                                   * (1.0 - hubWindow)
-                                   * (1.0 - std::abs(spread) * 0.24)
-                                   * (band == 2 ? 1.10 : band == 1 ? 0.94 : 0.84);
-                const double lean = spread * (22.0 + hash2(id, 199) * 28.0) + 8.0 + (hash2(id, 211) - 0.5) * 14.0;
-                const double droop = std::abs(lean) * (0.14 + hash2(id, 223) * 0.16);
-                const double w = (band == 2 ? 2.1 : 1.55) + hash2(id, 227) * 1.45;
-                const bool plume = (j == (bladesInClump >> 1)) && hash2(cl, 229) > 0.45 && baseH > 36.0;
-                const double lossExtra = hash2(id, 251);
-                const bool isLitBlade = hash2(id, 263) > 0.42;
-                fgBlades.push_back({
-                    cx + spread * 6.0, cy + (hash2(id, 271) - 0.5) * 8.0,
-                    baseH, lean, droop, w,
-                    clumpPhase + spread * 0.28, lossExtra,
-                    freqMul, band, j, plume, isLitBlade,
-                });
-            }
-        }
-
-        for (int k = 0; k < 68; ++k)
-        {
-            motes.push_back({
-                hash2(k, 307) * 1120.0,
-                76.0 + hash2(k, 317) * 390.0,
-                6.0 + hash2(k, 359) * 14.0,
-                hash2(k, 373) * PI * 2.0,
-                1.0 + hash2(k, 389) * 1.25,
-                hash2(k, 401) > 0.35,
-            });
-        }
+        // Pin each contact patch to the last ASCII row touched by the uncompressed tire.
+        for (int r = 3; r < ROWS; ++r)
+            for (int c = 0; c < COLS; ++c)
+                for (int tp = 0; tp < 5; ++tp)
+                {
+                    const int bx = (int) std::floor(((c + 0.5) * cellW + tapX[tp]) / designWidth * BW);
+                    const int by = (int) std::floor(((r + 0.5) * cellH + tapY[tp]) / designHeight * BH);
+                    const auto i = (size_t) (by * BW + bx);
+                    if (wMat[i]) anchors.wheels[wheelId(i)].row = r;
+                }
     }
 };
 
@@ -910,11 +893,6 @@ inline const Scene& sharedScene()
 {
     static const Scene s;
     return s;
-}
-inline const Meadow& sharedMeadow()
-{
-    static const Meadow m;
-    return m;
 }
 
 struct Grid
@@ -960,25 +938,20 @@ public:
     {
         using namespace detail;
         const Scene& scene = sharedScene();
-        const Meadow& meadow = sharedMeadow();
 
         const double drive = fx.drive, bits = fx.bits, rate = fx.rate, jitter = fx.jitter, dither = fx.dither;
-        const double alias = fx.alias, aliasSoft = fx.aliasSoft, image = fx.image;
+        const double alias = fx.alias, image = fx.image;
         const double loss = fx.loss, speed = fx.speed, smear = fx.smear, drop = fx.drop;
         const double lowCut = fx.lowCut, highCut = fx.highCut, reso = fx.reso;
         const double exposure = fx.exposure;
         const int stereo = fx.stereo, ear = fx.ear, fill = fx.fill, keep = fx.keep, slope = fx.slope;
 
-        constexpr double cellW = 1120.0 / COLS;
-        constexpr double cellH = 512.0 / ROWS;
+        constexpr double fxScale = 1.35;
+        constexpr int cMin = 0, cMax = COLS - 1, rMin = 3, rMax = ROWS - 1;
 
         std::memset(grid.glyph, 0, sizeof(grid.glyph));
         std::memset(grid.ink, 13, sizeof(grid.ink));
         std::memset(gIsCar, 0, sizeof(gIsCar));
-        std::memset(gCarProtect, 0, sizeof(gCarProtect));
-
-        const double sunX = 144.0;
-        const double sunY = 246.0 + highCut * 34.0;
 
         double lx = -0.92, ly = 0.22 - highCut * 0.08, lz = -0.32;
         const double ll = std::hypot(lx, ly, lz);
@@ -988,111 +961,25 @@ public:
         const double fLl = std::hypot(fLx, fLy, fLz);
         fLx /= fLl; fLy /= fLl; fLz /= fLl;
 
-        const double vx0 = 0.19, vy0 = 0.03, vz0 = -0.98;
-
-        // PASS 1: Pure-ASCII Dusk Sky, Sun Disc & Meadow Floor
-        for (int r = 0; r < ROWS; ++r)
-        {
-            const double sy = (r + 0.5) * cellH;
-            if (r < 3) continue;
-            const int rowOff = r * COLS;
-            const int bRow = (r & 3) << 2;
-            const double hdrGate = r == 3 ? 0.45 : 1.0;
-
-            for (int c = 0; c < COLS; ++c)
-            {
-                const int idx = rowOff + c;
-                const double sx = (c + 0.5) * cellW;
-                const double ridgeY = nearRidgeY(sx);
-
-                double rC = 13.0, gC = 13.0, bC = 13.0, lum = 0.0, sunCore = 0.0;
-                const bool isSky = sy < ridgeY;
-                if (isSky)
-                    evalSky(sx, sy, sunX, sunY, fx, t, rC, gC, bC, lum, sunCore);
-                else
-                    evalGround(sx, sy, ridgeY, sunX, scene.anchors, fx, t, rC, gC, bC, lum);
-
-                rC = 13.0 + (rC - 13.0) * exposure * hdrGate;
-                gC = 13.0 + (gC - 13.0) * exposure * hdrGate;
-                bC = 13.0 + (bC - 13.0) * exposure * hdrGate;
-                lum = clamp(lum * exposure * hdrGate);
-
-                const double bayer = (double) BAYER4[bRow + (c & 3)];
-                const double ditherSpread = 0.12 + 0.28 * dither;
-                const double dotL = clamp(lum + (bayer - 0.5) * ditherSpread);
-                const double minThresh = isSky ? 0.055 : (0.068 + lowCut * 0.085);
-                if (sunCore <= 0.18 && dotL < minThresh) continue;
-
-                const double softScale = 1.0 - 0.06 * aliasSoft;
-                const double inkBoost = (isSky ? 1.24 + 0.30 * (1.0 - dotL) : 1.18 + 0.22 * (1.0 - dotL)) * softScale;
-                double ir = clamp(13.0 + (rC - 13.0) * inkBoost, 13.0, 255.0);
-                double ig = clamp(13.0 + (gC - 13.0) * inkBoost, 13.0, 255.0);
-                double ib = clamp(13.0 + (bC - 13.0) * inkBoost, 13.0, 255.0);
-
-                if (sunCore > 0.18)
-                {
-                    ir = mix(ir, 255.0 * exposure, sunCore * 0.72);
-                    ig = mix(ig, 240.0 * exposure, sunCore * 0.70);
-                    ib = mix(ib, 198.0 * exposure, sunCore * 0.62);
-                }
-
-                std::uint8_t glyph;
-                if (sunCore > 0.18)
-                    glyph = rampIdx(SUN_RAMP, clamp(0.18 + sunCore * 0.82));
-                else if (isSky)
-                {
-                    const double skyNorm = clamp((dotL - minThresh) / (1.0 - minThresh));
-                    glyph = rampIdx(SKY_RAMP, clamp(std::pow(skyNorm, 0.92) * 0.92));
-                }
-                else
-                {
-                    const double gndNorm = clamp((dotL - minThresh) / (1.0 - minThresh));
-                    const double gndPow = 1.18 + lowCut * 0.42;
-                    glyph = rampIdx(GROUND_RAMP, clamp(std::pow(gndNorm, gndPow) * (0.90 - lowCut * 0.18)));
-                }
-
-                setCell(idx, glyph, ir, ig, ib);
-            }
-        }
-
-        // PASS 1.5: Back-Layer Meadow Clumps
+        const double vx0 = scene.view[0], vy0 = scene.view[1], vz0 = scene.view[2];
         const double windPhase = t * OMEGA;
-        const double backDark[3] = { (double) jsRound(34.0 * exposure), (double) jsRound(44.0 * exposure), (double) jsRound(24.0 * exposure) };
-        const double backMid[3]  = { (double) jsRound((56.0 + 26.0 * loss) * exposure), (double) jsRound((68.0 + 34.0 * loss) * exposure), (double) jsRound(32.0 * exposure) };
-        const double backRim[3]  = { (double) jsRound((186.0 + 52.0 * reso) * exposure), (double) jsRound((136.0 + 40.0 * reso) * exposure), (double) jsRound(52.0 * exposure) };
 
-        for (const auto& bl : meadow.backBlades)
-        {
-            if ((bl.idxInClump & 1) == 1 && !bl.plume) continue;
-            const double sway = std::sin(windPhase + bl.phase + bl.x * 0.014) * (4.0 + 2.8 * speed);
-            const double h = bl.h * (1.0 + loss * 0.32);
-            const double x1 = bl.x + bl.lean + sway;
-            const double y1 = bl.yBase - h;
-            const double xc = bl.x + bl.lean * 0.42 + sway * 0.4;
-            const double yc = bl.yBase - h * 0.62;
-            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, backDark, backMid, backRim, true, bl.plume, false, dither);
-        }
-
-        // PASS 2: Anti-Image Misregistered ASCII Ghost Plate
+        // Anti-Image Misregistered ASCII Ghost Plate
         if (image > 0.08)
         {
-            const double ghostShiftX = -(6.0 + image * 22.0);
-            const double ghostShiftY = -2.0 - image * 4.0;
-            const int c0 = std::max(0, (int) std::floor(195.0 / cellW));
-            const int c1 = std::min(COLS - 1, (int) std::ceil(955.0 / cellW));
-            const int r0 = std::max(3, (int) std::floor(130.0 / cellH));
-            const int r1 = std::min(ROWS - 1, (int) std::ceil(425.0 / cellH));
+            const double ghostShiftX = -(6.0 + image * 13.0) * fxScale;
+            const double ghostShiftY = (-2.0 - image * 4.0) * fxScale;
 
             const double ghostExp = std::max(exposure, 0.72 * exposure + 0.24);
             const double gIr = clamp((double) jsRound((238.0 + 17.0 * drive) * ghostExp), 13.0, 255.0);
             const double gIg = clamp((double) jsRound(98.0 * ghostExp), 13.0, 255.0);
             const double gIb = clamp((double) jsRound(138.0 * ghostExp), 13.0, 255.0);
 
-            for (int r = r0; r <= r1; ++r)
+            for (int r = rMin; r <= rMax; ++r)
             {
                 const double sy = (r + 0.5) * cellH;
                 const int rowOff = r * COLS;
-                for (int c = c0; c <= c1; ++c)
+                for (int c = cMin; c <= cMax; ++c)
                 {
                     const double sx = (c + 0.5) * cellW;
                     const double srcX = sx - ghostShiftX;
@@ -1114,26 +1001,51 @@ public:
             }
         }
 
-        // PASS 3: 3D Estate Wagon Pure-ASCII Pass
+        // 3D Estate Wagon Pure-ASCII Pass
         const int blockX = rate > 0.14 ? std::max(1, jsRound(1.0 + std::pow(rate, 1.35) * 1.8)) : 1;
         const int blockY = rate > 0.82 ? 2 : 1;
         const int quantSteps = bits > 0.04 ? std::max(3, jsRound(18.0 - bits * 14.5)) : 0;
 
-        const double wheelSinkY = jitter * 3.8 + loss * 2.5;
-        const double bodySagBase = jitter * 10.0 + loss * 4.5;
-        const double bodyTiltSlope = jitter * 0.019;
-        const double shudderY = jitter > 0.05 ? std::sin(t * OMEGA * 6.0) * jitter * 1.1 : 0.0;
+        const double shudderY = jitter > 0.05 ? std::sin(t * OMEGA * 6.0) * jitter * 1.1 * fxScale : 0.0;
+        const double crushK = clamp(0.45 * bits + 0.9 * jitter + 0.8 * rate);
+        const double lossK = clamp(0.9 * loss + drop);
+        const double filtK = clamp(1.5 * std::max(lowCut, highCut));
+        const double decay = clamp(0.36 * crushK + 0.27 * lossK + 0.22 * drive + 0.17 * filtK);
+        const double load = clamp(decay + 0.18 * std::max({ crushK, lossK, drive, filtK }) * (1.0 - decay));
+        const double rearFlat = smoothstep(0.04, 0.58, load);
+        const double frontFlat = smoothstep(0.14, 0.81, load);
+
+        // Follow the projected ground between the near tires and around the bumper corners.
+        const auto& geo = scene.anchors;
+        const auto& rear = geo.wheels[0];
+        const auto& front = geo.wheels[1];
+        const double wheelbase = front.cx - rear.cx;
+        const auto groundAt = [&](double x) {
+            const double sideX = clamp(x, geo.floorLeft[0], geo.floorRight[0]);
+            const double y = mix(rear.gy, front.gy, (sideX - rear.cx) / wheelbase);
+            if (x < sideX) return mix(y, geo.floorLeft[1], clamp((sideX - x) / (sideX - geo.rearMin)));
+            if (x > sideX) return mix(y, geo.floorRight[1], clamp((x - sideX) / (geo.frontMax - sideX)));
+            return y;
+        };
+
+        // The rear settles first. Use the same mapping for the fenders, bumpers and accessories.
+        const double settle = smoothstep(0.02, 0.96, load);
+        const double noseDown = 0.7 * frontFlat + 0.3 * settle;
+        const double tailDown = 0.55 * rearFlat + 0.45 * settle;
+        const auto rearWeight = [&](double x) { return clamp((front.cx + 0.18 * wheelbase - x) / (1.48 * wheelbase)); };
+        const auto squashAt = [&](double x) { return mix(0.02 * noseDown, 0.26 * tailDown, rearWeight(x)); };
+        const auto bodyY = [&](double x, double y) {
+            const double dropAt = mix(31.0 * noseDown, 55.0 * tailDown, rearWeight(x)) + shudderY;
+            return y + dropAt + (groundAt(x) - 58.0 - y) * squashAt(x);
+        };
+        const auto sourceY = [&](double x, double y) { return (y - bodyY(x, 0.0)) / (1.0 - squashAt(x)); };
+
+        const double hang = smoothstep(0.26, 0.93, load);
+        const double droopF = hang * 59.0, droopR = hang * 33.0, lightDrop = hang * 17.0;
+        const double wearExp = std::max(exposure, 0.72 * exposure + 0.26);
         const std::int32_t dropTick = (std::int32_t) std::floor(t * (2.0 + speed * 2.0));
 
-        const int cMin = std::max(0, (int) std::floor(210.0 / cellW));
-        const int cMax = std::min(COLS - 1, (int) std::ceil(965.0 / cellW));
-        const int rMin = std::max(3, (int) std::floor(134.0 / cellH));
-        const int rMax = std::min(ROWS - 1, (int) std::ceil(436.0 / cellH));
-
-        const double tapX[5] = { 0.0, -cellW * 0.28, cellW * 0.28, 0.0, 0.0 };
-        const double tapY[5] = { 0.0, 0.0, 0.0, -cellH * 0.28, cellH * 0.28 };
-
-        // 3A. Car Body + Interior + Wheel Wells + Glass
+        // Car Body + Interior + Wheel Wells + Glass
         for (int r = rMin; r <= rMax; ++r)
         {
             const int rowOff = r * COLS;
@@ -1153,18 +1065,18 @@ public:
                     const int qr = (r / blockY) * blockY + (blockY >> 1);
                     const double qSx = (qc + 0.5) * cellW;
                     const double qSy = (qr + 0.5) * cellH;
-                    const double rawTilt = (580.0 - rawSx) * bodyTiltSlope;
                     const int rbx = (int) std::floor((rawSx / 1120.0) * BW);
-                    const int rby = (int) std::floor(((rawSy - (bodySagBase + rawTilt + shudderY)) / 512.0) * BH);
+                    const int rby = (int) std::floor((sourceY(rawSx, rawSy) / 512.0) * BH);
                     const int rbi = (rbx >= 0 && rbx < BW && rby >= 0 && rby < BH) ? (rby * BW + rbx) : -1;
                     const std::uint8_t rawPan = rbi >= 0 ? scene.panel[(size_t) rbi] : 0;
-                    const bool protectThin = rawPan == PAN_PILLAR || rawPan == PAN_ROOF || rawPan == PAN_LIGHT;
-                    if (!protectThin) { sx = qSx; sy = qSy; }
+                    const bool protectThin = rawPan == PAN_PILLAR || rawPan == PAN_ROOF || rawPan == PAN_LIGHT
+                        || (rbi >= 0 && (scene.glassBay[(size_t) rbi] || std::abs(scene.px[(size_t) rbi]) > 2.18));
+                    if (!protectThin && rbi >= 0 && scene.mat[(size_t) rbi]) { sx = qSx; sy = qSy; }
                 }
 
-                const double tiltOff = (580.0 - sx) * bodyTiltSlope;
+                if (rawSy > groundAt(rawSx) + 2.0) continue;
                 double sampleX = sx;
-                double sampleY = sy - (bodySagBase + tiltOff + shudderY);
+                double sampleY = sourceY(sx, sy);
 
                 if (rate > 0.14)
                 {
@@ -1173,6 +1085,35 @@ public:
                     const double qy = std::floor(sampleY / chunkStep) * chunkStep;
                     sampleX = mix(sampleX, qx, clamp(rate * 0.95));
                     sampleY = mix(sampleY, qy, clamp(rate * 0.95));
+                }
+
+                // Read a hanging bumper or loose near light from its original position.
+                double droopPx = 0.0;
+                bool droopHit = false, lightHit = false;
+                if (droopF > 1.0 && sx > geo.frontMin)
+                    droopPx = droopF * clamp((sx - geo.frontMin) / (geo.frontMax - geo.frontMin));
+                else if (droopR > 1.0 && sx < geo.rearMax)
+                    droopPx = droopR * clamp((geo.rearMax - sx) / (geo.rearMax - geo.rearMin));
+                const int sampleCol = (int) std::floor(sampleX / 1120.0 * BW);
+                if (droopPx > 1.0 && sampleCol >= 0 && sampleCol < BW)
+                {
+                    const double clearance = sourceY(sx, groundAt(sx)) - geo.bumperBottom[sampleCol];
+                    droopPx = clamp(droopPx, 0, std::max(0.0, clearance - 3.0));
+                    const int qy = (int) std::floor((sampleY - droopPx) / 512.0 * BH);
+                    if (qy >= 0 && qy < BH && scene.panel[(size_t) (qy * BW + sampleCol)] == PAN_BUMPER)
+                    {
+                        sampleY -= droopPx;
+                        droopHit = true;
+                    }
+                }
+                if (lightDrop > 1.0 && !droopHit)
+                {
+                    const int i = (int) std::floor((sampleY - lightDrop) * BH / 512.0) * BW + sampleCol;
+                    if (i >= 0 && i < BCELLS && scene.panel[(size_t) i] == PAN_LIGHT && scene.pz[(size_t) i] < 0)
+                    {
+                        sampleY -= lightDrop;
+                        lightHit = true;
+                    }
                 }
 
                 int bestBi = -1;
@@ -1197,8 +1138,8 @@ public:
                 if (jitter > 0.08 && scene.panel[(size_t) bi] > 0 && scene.mat[(size_t) bi] != MAT_WELL && scene.panel[(size_t) bi] != PAN_PILLAR)
                 {
                     const std::int32_t pid = scene.panel[(size_t) bi];
-                    const double pSlipY = (hash2(pid, 19) - 0.45) * jitter * 3.2;
-                    const double pSlipX = (hash2(pid, 37) - 0.5) * jitter * 2.2;
+                    const double pSlipY = (hash2(pid, 19) - 0.45) * jitter * 3.2 * fxScale;
+                    const double pSlipX = (hash2(pid, 37) - 0.5) * jitter * 2.2 * fxScale;
                     const int bx2 = clampi((int) std::floor(((sampleX - pSlipX) / 1120.0) * BW), 0, BW - 1);
                     const int by2 = clampi((int) std::floor(((sampleY - pSlipY) / 512.0) * BH), 0, BH - 1);
                     const int jbi = by2 * BW + bx2;
@@ -1210,12 +1151,13 @@ public:
                 if (m == 0 && gBay == 0) continue;
 
                 const std::uint8_t pan = scene.panel[(size_t) bi];
+                if (!droopHit && droopPx > cellH * 0.5 && pan == PAN_BUMPER) continue;
+                if (!lightHit && lightDrop > cellH * 0.5 && pan == PAN_LIGHT && scene.pz[(size_t) bi] < 0) continue;
                 gIsCar[idx] = 1;
 
                 if (m == MAT_WELL)
                 {
                     setCell(idx, CH_SPACE, 13, 13, 13);
-                    gCarProtect[idx] = 2;
                     continue;
                 }
 
@@ -1228,7 +1170,7 @@ public:
 
                 if (rate > 0.35 && anyEdge && !isStructFrame)
                 {
-                    const double biteHash = hash2((std::int32_t) std::floor(rawSx / 14.0), (std::int32_t) std::floor(rawSy / 14.0));
+                    const double biteHash = hash2((std::int32_t) std::floor(rawSx / (14.0 * fxScale)), (std::int32_t) std::floor(rawSy / (14.0 * fxScale)));
                     if (biteHash < rate * 0.18) continue;
                 }
 
@@ -1237,8 +1179,8 @@ public:
                 bool isVoidHole = false;
                 if (drop > 0.06)
                 {
-                    const std::int32_t blkX = (std::int32_t) std::floor(rawSx / 28.0);
-                    const std::int32_t blkY = (std::int32_t) std::floor(rawSy / 20.0);
+                    const std::int32_t blkX = (std::int32_t) std::floor(rawSx / (28.0 * fxScale));
+                    const std::int32_t blkY = (std::int32_t) std::floor(rawSy / (20.0 * fxScale));
                     const double staticChunk = hash2(blkX * 7 + 3, blkY * 11 + 5);
                     const double blinkWave = hash2(blkX * 13 + dropTick, blkY * 17 + 9);
                     const bool isStaticDrop = staticChunk < drop * 0.24;
@@ -1255,7 +1197,7 @@ public:
                             isVoidHole = true;
                         else
                         {
-                            const int repBi = by0 * BW + clampi(bx0 - 14, 0, BW - 1);
+                            const int repBi = by0 * BW + clampi(bx0 - jsRound(14.0 * fxScale), 0, BW - 1);
                             if (scene.mat[(size_t) repBi] > 0 && scene.mat[(size_t) repBi] != MAT_WELL)
                             {
                                 bi = repBi;
@@ -1275,17 +1217,58 @@ public:
                     continue;
                 }
 
-                const std::uint8_t solidM = scene.mat[(size_t) bi];
-                const bool showGlass = gBay > 0 && !glassBroken;
+                // Rust-through leaves a bright ragged lip while preserving the arch and sill.
+                if (decay > 0.22 && scene.mat[(size_t) bi] == MAT_PAINT && !anyEdge && pan >= PAN_FENDER_F && pan <= PAN_QUARTER_R)
+                {
+                    const double qx = scene.px[(size_t) bi], qy = scene.py[(size_t) bi];
+                    const double archD = std::min(std::hypot(qx - 1.38, qy - 0.365), std::hypot(qx + 1.24, qy - 0.365));
+                    if (qy > 0.315 && qy < 0.75 && archD > 0.50)
+                    {
+                        const double field = scene.holeN[(size_t) bi] + 0.16 * smoothstep(0.74, 0.36, qy)
+                            + 0.10 * smoothstep(0.85, 0.52, archD);
+                        const double depth = field - mix(1.02, 0.70, smoothstep(0.30, 1.0, decay));
+                        if (depth > 0)
+                        {
+                            if (depth < 0.035)
+                            {
+                                const double lit = 0.72 + 0.28 * hash2(c, r);
+                                setCell(idx, ((c + r) & 1) ? CH_SEMI : CH_COLON, 226 * lit * wearExp, 104 * lit * wearExp, 44 * lit * wearExp);
+                            }
+                            else
+                                setCell(idx, CH_SPACE, 13, 13, 13);
+                            continue;
+                        }
+                    }
+                }
 
-                if (solidM == 0 && showGlass)
+                if (gBay > 0 && !glassBroken && decay > 0.2)
+                {
+                    const int gw = glassWear(gBay, scene.glassU[(size_t) bi], scene.glassV[(size_t) bi], decay);
+                    if (gw == 5)
+                    {
+                        glassBroken = true;
+                        if (scene.mat[(size_t) bi] == 0) continue;
+                    }
+                    else if (gw > 0)
+                    {
+                        setCell(idx, CRACK_GLYPH[gw], 255 * wearExp, 238 * wearExp, 202 * wearExp);
+                        continue;
+                    }
+                }
+
+                const bool trimGone = decay > 0.3 && scene.mat[(size_t) bi] == MAT_CHROME && pan != PAN_BUMPER
+                    && std::abs(scene.py[(size_t) bi] - 0.565) < 0.03
+                    && hash2((int) std::floor(scene.px[(size_t) bi] * 5.0), 77) < (decay - 0.3) * 0.95;
+                const std::uint8_t solidM = trimGone ? (std::uint8_t) MAT_PAINT : scene.mat[(size_t) bi];
+
+                if (gBay > 0 && !glassBroken)
                 {
                     const double gu = scene.glassU[(size_t) bi], gv = scene.glassV[(size_t) bi];
-                    const double diag = std::sin(gu * 6.5 - gv * 4.2 + 0.6);
+                    const bool endGlass = gBay == 1 || gBay == 5;
+                    const double diag = std::sin(gu * 6.5 - gv * 4.2 + (endGlass ? 2.8 : 0.6));
                     const double glint = smoothstep(0.46, 0.92, diag) * (1.0 - highCut * 0.65);
                     const double grime = clamp(highCut * 0.65 + loss * 0.28);
-                    double skyR = 13.0, skyG = 13.0, skyB = 13.0, skyLum = 0.0, skySun = 0.0;
-                    evalSky(rawSx, rawSy, sunX, sunY, fx, t, skyR, skyG, skyB, skyLum, skySun);
+                    constexpr double skyR = 62, skyG = 74, skyB = 86;
 
                     double grR = mix(skyR * 0.88 + 26.0, 168.0, grime * 0.56) + glint * 116.0;
                     double grG = mix(skyG * 0.84 + 34.0, 152.0, grime * 0.56) + glint * 106.0;
@@ -1297,21 +1280,22 @@ public:
                     const double sillMoss = smoothstep(0.22, 0.0, gv) * loss;
                     if (sillMoss > 0.06)
                     {
-                        grR = mix(grR, 122.0, sillMoss * 0.72);
-                        grG = mix(grG, 164.0, sillMoss * 0.72);
-                        grB = mix(grB, 64.0, sillMoss * 0.72);
+                        grR = mix(grR, 124.0, sillMoss * 0.72);
+                        grG = mix(grG, 116.0, sillMoss * 0.72);
+                        grB = mix(grB, 102.0, sillMoss * 0.72);
                     }
 
                     if (keep == 1 && grime < 0.22 && !crackLine && sillMoss < 0.15) continue;
 
-                    const double glassExp = std::max(exposure, 0.74 * exposure + 0.26);
+                    const double glassExp = std::max(exposure, 0.74 * exposure + 0.26)
+                        * (endGlass ? 1.28 : 1.0) * (solidM == MAT_INTERIOR ? 0.78 : 1.0);
                     grR = clamp(grR * glassExp, 13.0, 255.0);
                     grG = clamp(grG * glassExp, 13.0, 255.0);
                     grB = clamp(grB * glassExp, 13.0, 255.0);
                     const double dotL = clamp((0.299 * grR + 0.587 * grG + 0.114 * grB) / 235.0);
                     const std::uint8_t glyph = crackLine
                         ? (((c + r) & 1) ? CH_SLASH : CH_BSLASH)
-                        : rampIdx(GLASS_RAMP, clamp(dotL * (0.64 + grime * 0.22)));
+                        : rampIdx(GLASS_RAMP, clamp(dotL * (0.76 + grime * 0.17)));
                     setCell(idx, glyph, grR, grG, grB);
                     continue;
                 }
@@ -1356,9 +1340,19 @@ public:
                     : 0.0;
                 const double rField = (double) scene.rustN[(size_t) bi] + seamVal * 0.42 + rainStreak * 0.34 - smoothstep(1.18, 1.44, hy) * 0.24;
                 const double rustThresh = 0.82 - bits * 0.54 - loss * 0.10;
-                const double rustAmt = (bits > 0.04 || rainStreak > 0.12)
+                double rustAmt = (bits > 0.04 || rainStreak > 0.12)
                     ? smoothstep(rustThresh, rustThresh + 0.13, rField) * clamp(bits * 1.08 + rainStreak * 0.72)
                     : 0.0;
+                if (decay > 0.08)
+                {
+                    const double dThresh = 0.80 - decay * 0.36;
+                    rustAmt = std::max(rustAmt, smoothstep(dThresh, dThresh + 0.13, rField) * clamp(decay * 1.15));
+                }
+                if (trimGone) rustAmt = std::max(rustAmt, 0.88);
+                const double peel = decay > 0.18 && solidM == MAT_PAINT && !anyEdge && !isStructFrame
+                    ? hash3((int) std::floor(hx * 31), (int) std::floor(hy * 31), (int) std::floor(hz * 5) + 3)
+                    : 1.0;
+                const bool isPeel = peel < (decay - 0.18) * 0.20;
 
                 const double dampZone = ear == 1
                     ? 0.56
@@ -1384,56 +1378,55 @@ public:
                 if (solidM == MAT_HEADLIGHT)
                 {
                     const double sputter = (drop > 0.18 && std::sin(t * OMEGA * 5.0 + 0.7) > (1.0 - drop * 0.72)) ? 0.22 : 1.0;
-                    const double hBright = clamp((1.0 - highCut * 0.36) * sputter * (0.90 + 0.10 * std::sin(t * OMEGA * 2.0)));
+                    const double hBright = clamp((1.0 - highCut * 0.32) * sputter * (0.96 + 0.04 * std::sin(t * OMEGA * 2.0)));
                     ir = 255.0 * hBright; ig = 242.0 * hBright; ib = 178.0 * hBright;
                     glyph = hBright > 0.42 ? CH_AT : CH_DOLLAR;
-                    gCarProtect[idx] = 2;
+                    if (std::abs(hz) > 0.78) { ig *= 0.64; ib *= 0.30; glyph = CH_HASH; }
                 }
                 else if (solidM == MAT_TAILLIGHT)
                 {
                     const double tBright = clamp((0.96 - highCut * 0.26 + drive * 0.22) * (0.92 + 0.08 * std::sin(t * OMEGA * 2.0 + 1.2)));
                     ir = 255.0 * tBright; ig = 82.0 * tBright; ib = 68.0 * tBright;
                     glyph = tBright > 0.45 ? CH_HASH : CH_PCT;
-                    gCarProtect[idx] = 2;
                 }
                 else if (solidM == MAT_INTERIOR)
                 {
                     const double intLum = clamp(0.24 + 0.46 * shade);
                     ir = 68.0 + 76.0 * intLum; ig = 62.0 + 64.0 * intLum; ib = 56.0 + 56.0 * intLum;
-                    if (showGlass)
-                    {
-                        const double grime = clamp(highCut * 0.62 + loss * 0.28);
-                        const double diag = std::sin((double) scene.glassU[(size_t) bi] * 6.5 - (double) scene.glassV[(size_t) bi] * 4.2 + 0.6);
-                        const double glint = smoothstep(0.50, 0.92, diag) * (1.0 - highCut * 0.6);
-                        ir = mix(ir, 158.0, grime * 0.55) + glint * 96.0;
-                        ig = mix(ig, 146.0, grime * 0.55) + glint * 88.0;
-                        ib = mix(ib, 118.0, grime * 0.55) + glint * 70.0;
-                    }
-                    glyph = rampIdx(BODY_RAMP, clamp(0.18 + intLum * 0.46));
+                    glyph = CH_DOT;
+                    ir *= 0.7; ig *= 0.7; ib *= 0.7;
                 }
                 else if (solidM == MAT_CHROME || solidM == MAT_ROOFRACK)
                 {
-                    const double cLum = clamp(0.46 + 0.56 * shade + spec * 0.85);
+                    const double cLum = clamp(0.46 + 0.56 * shade + spec * 0.85
+                        + (pan == PAN_BUMPER && nny > 0.3 ? 0.36 : 0.0));
                     const double pit = clamp(rustAmt * 0.8 + bits * 0.32);
                     ir = mix(248.0 * cLum + 26.0, 232.0 * cLum + 26.0, pit);
                     ig = mix(234.0 * cLum + 22.0, 118.0 * cLum + 16.0, pit);
                     ib = mix(206.0 * cLum + 20.0, 58.0 * cLum + 12.0, pit);
                     if (mossAmt > 0.14 && solidM == MAT_ROOFRACK)
                     {
-                        ir = mix(ir, 124.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
-                        ig = mix(ig, 170.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
-                        ib = mix(ib, 70.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
+                        ir = mix(ir, 128.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
+                        ig = mix(ig, 152.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
+                        ib = mix(ib, 138.0 * (0.55 + 0.6 * shade), mossAmt * 0.68);
                     }
                     glyph = solidM == MAT_ROOFRACK
                         ? (cLum > 0.52 ? CH_EQ : CH_DASH)
                         : rampIdx(CHROME_RAMP, clamp(0.36 + cLum * 0.64));
-                    if (pan == PAN_BUMPER || solidM == MAT_ROOFRACK) gCarProtect[idx] = 1;
                 }
-                else if (solidM == MAT_GRILLE || solidM == MAT_TRIM)
+                else if (solidM == MAT_GRILLE)
+                {
+                    const bool rib = std::abs(hz) < 0.037;
+                    const bool fin = rib || std::abs(hy - 0.645) > 0.055;
+                    const double lum = (fin ? 1.0 : 0.65) * (1.0 - 0.22 * decay);
+                    ir = 246 * lum; ig = (232 - 70 * decay) * lum; ib = (202 - 88 * decay) * lum;
+                    glyph = rib ? CH_HASH : (fin ? CH_EQ : CH_DASH);
+                }
+                else if (solidM == MAT_TRIM)
                 {
                     const double gLum = clamp(0.28 + 0.52 * shade);
                     ir = 92.0 * gLum + 32.0; ig = 88.0 * gLum + 30.0; ib = 82.0 * gLum + 26.0;
-                    glyph = solidM == MAT_GRILLE ? (((r & 1) == 0) ? CH_EQ : CH_DASH) : rampIdx(BODY_RAMP, clamp(0.24 + gLum * 0.56));
+                    glyph = rampIdx(BODY_RAMP, clamp(0.24 + gLum * 0.56));
                 }
                 else
                 {
@@ -1466,9 +1459,9 @@ public:
                     if (mossAmt > 0.01)
                     {
                         const double lichen = smoothstep(0.58, 0.88, (double) scene.mossN[(size_t) bi]);
-                        const double mr = mix(118.0, 194.0, lichen) * (0.64 + 0.52 * shade) + 26.0;
-                        const double mg = mix(184.0, 228.0, lichen) * (0.64 + 0.52 * shade) + 34.0;
-                        const double mb = mix(66.0, 98.0, lichen) * (0.64 + 0.52 * shade) + 18.0;
+                        const double mr = mix(138.0, 150.0, lichen) * (0.64 + 0.52 * shade) + 26.0;
+                        const double mg = mix(92.0, 178.0, lichen) * (0.64 + 0.52 * shade) + 24.0;
+                        const double mb = mix(58.0, 160.0, lichen) * (0.64 + 0.52 * shade) + 18.0;
                         pr = mix(pr, mr, mossAmt * 0.90);
                         pg = mix(pg, mg, mossAmt * 0.90);
                         pb = mix(pb, mb, mossAmt * 0.90);
@@ -1488,7 +1481,24 @@ public:
                         pb = std::max(pb, 100.0);
                     }
                     ir = pr; ig = pg; ib = pb;
-                    if (pan == PAN_PILLAR || pan == PAN_ROOF || nearArch) gCarProtect[idx] = 1;
+                }
+
+                // Separate the end planes from the flank at character scale.
+                const bool hatch = hx < -2.20 && nnx < -0.8 && hy < 0.90;
+                const bool nose = hx > 2.29 && nnx > 0.8 && hy < 0.82;
+                if (solidM == MAT_PAINT && (hatch || nose || nny < -0.7))
+                {
+                    const double k = nny < -0.7 ? 0.28 : (hatch ? 0.42 : 0.54);
+                    ir *= k; ig *= k; ib *= k;
+                }
+                if (pan == PAN_HOOD && nny > 0.8)
+                {
+                    const double gleam = (1.0 - decay * 0.8) * (0.48 + 0.32 * smoothstep(0.6, 0.2, std::abs(hz)));
+                    ir = mix(ir, 254, gleam); ig = mix(ig, 214, gleam); ib = mix(ib, 155, gleam);
+                }
+                if (isPeel)
+                {
+                    ir = mix(ir, 168, 0.55); ig = mix(ig, 84, 0.55); ib = mix(ib, 46, 0.55);
                 }
 
                 const double bayer = (double) BAYER4[bRow + (c & 3)];
@@ -1592,6 +1602,8 @@ public:
                         glyph = ((c + r) & 1) ? CH_HASH : CH_PCT;
                     else if (isPit && !anyEdge && !isStructFrame && rimHit < 0.3)
                         glyph = ((c + r) & 1) ? CH_COLON : CH_SEMI;
+                    else if (isPeel && rimHit < 0.3)
+                        glyph = PEEL_GLYPH[(size_t) std::floor(peel * 7919) % std::size(PEEL_GLYPH)];
                     else if (rainStreak > 0.46 && rustAmt > 0.28 && hy < 0.84 && !isStructFrame)
                         glyph = ((c + r) & 1) ? CH_PIPE : CH_SEMI;
                     else if (rustAmt > 0.38)
@@ -1604,151 +1616,199 @@ public:
                         glyph = rampIdx(BODY_RAMP, gVal);
                 }
 
+                // Recessed plate, latch and belt strip on the exposed tailgate.
+                if (hatch && solidM == MAT_PAINT)
+                {
+                    const double z = std::abs(hz);
+                    const bool plate = z < 0.225 && std::abs(hy - 0.624) < 0.09;
+                    const bool latch = z < 0.11 && std::abs(hy - 0.77) < 0.030;
+                    if (plate || latch || std::abs(hy - 0.842) < 0.023)
+                    {
+                        const bool rim = !plate || z > 0.17 || std::abs(hy - 0.624) > 0.05;
+                        glyph = latch ? CH_HASH : (rim ? CH_EQ : CH_COLON);
+                        const double lit = (rim ? 1.0 : 0.68) * wearExp;
+                        ir = 246 * lit; ig = (226 - 88 * decay) * lit; ib = (186 - 102 * decay) * lit;
+                    }
+                }
                 setCell(idx, glyph, ir, ig, ib);
             }
         }
 
-        // 3B. 3D Wheels
-        for (int r = rMin; r <= rMax; ++r)
+        // Draw the far wheels first. The hub sinks towards a fixed contact row as each tire goes flat.
+        for (int w = 3; w >= 0; --w)
         {
-            const int rowOff = r * COLS;
-            const double sy = (r + 0.5) * cellH;
-
-            for (int c = cMin; c <= cMax; ++c)
+            const auto& wh = geo.wheels[w];
+            const bool far = w >= 2;
+            const double flat = (w & 1) ? frontFlat : rearFlat;
+            const double rowY = (wh.row + 0.5) * cellH;
+            const double hubY = mix(wh.cy, rowY - 0.55 * wh.radius, flat);
+            const int c0 = std::max(0, (int) std::floor((wh.cx - 1.6 * wh.radius) / cellW));
+            const int c1 = std::min(cMax, (int) std::ceil((wh.cx + 1.6 * wh.radius) / cellW));
+            for (int r = std::max(rMin, wh.row - (int) std::ceil(2.2 * wh.radius / cellH)); r <= wh.row; ++r)
             {
-                const int idx = rowOff + c;
-                const double sx = (c + 0.5) * cellW;
-                const double srcY = sy - wheelSinkY;
-
-                int bestBi = -1;
-                int bestPri = 0;
-                for (int tp = 0; tp < 5; ++tp)
+                const double sy = (r + 0.5) * cellH;
+                const double srcY = wh.cy + (sy - hubY) / (1.0 - 0.21 * flat);
+                for (int c = c0; c <= c1; ++c)
                 {
-                    const int bx = (int) std::floor(((sx + tapX[tp]) / 1120.0) * BW);
-                    const int by = (int) std::floor(((srcY + tapY[tp]) / 512.0) * BH);
-                    if (bx < 0 || bx >= BW || by < 0 || by >= BH) continue;
-                    const int tbi = by * BW + bx;
-                    const int pri = wheelPriority(scene.wMat[(size_t) tbi]);
-                    if (pri > bestPri) { bestPri = pri; bestBi = tbi; }
-                }
-                if (bestBi < 0) continue;
+                    const int idx = r * COLS + c;
+                    const double sx = (c + 0.5) * cellW;
+                    int bestBi = -1, bestPri = 0;
+                    for (int tp = 0; tp < 5; ++tp)
+                    {
+                        const int bx = (int) std::floor(((sx + tapX[tp]) / 1120.0) * BW);
+                        const int by = (int) std::floor(((srcY + tapY[tp]) / 512.0) * BH);
+                        if (bx < 0 || bx >= BW || by < 0 || by >= BH) continue;
+                        const int tbi = by * BW + bx;
+                        if (scene.wheelId((size_t) tbi) != w) continue;
+                        const int pri = wheelPriority(scene.wMat[(size_t) tbi]);
+                        if (pri > bestPri) { bestPri = pri; bestBi = tbi; }
+                    }
+                    // Slack sidewalls spread sideways. Preserve the shape of the rim.
+                    bool bulged = false;
+                    if (bestPri < 2 && flat > 0.02)
+                    {
+                        const double k = flat * smoothstep(rowY - 0.80 * wh.radius, rowY - 0.08 * wh.radius, sy);
+                        if (k > 0.01)
+                        {
+                            const double treadX = wh.cx + wh.treadOffset * k + (sx - wh.cx) / (1.0 + 0.43 * k);
+                            const int bx = (int) std::floor(treadX / 1120.0 * BW);
+                            const int by = (int) std::floor(srcY / 512.0 * BH);
+                            const auto i = (size_t) (by * BW + bx);
+                            if (bx >= 0 && bx < BW && by >= 0 && by < BH && scene.wMat[i] && scene.wheelId(i) == w)
+                            {
+                                bestBi = by * BW + bx;
+                                bulged = true;
+                            }
+                        }
+                    }
+                    if (bestBi < 0) continue;
 
-                const std::uint8_t wm = scene.wMat[(size_t) bestBi];
-                const double tiltOff = (580.0 - sx) * bodyTiltSlope;
-                const double bodySrcY = sy - (bodySagBase + tiltOff + shudderY);
-                const int bxC = (int) std::floor((sx / 1120.0) * BW);
-                const int bby = (int) std::floor((bodySrcY / 512.0) * BH);
-                if (bxC >= 0 && bxC < BW && bby >= 0 && bby < BH)
-                {
-                    const size_t bbi = (size_t) (bby * BW + bxC);
-                    if (scene.mat[bbi] > 0 && scene.mat[bbi] != MAT_WELL && scene.pz[bbi] < -0.66f) continue;
-                }
+                    const bool onGround = !far && flat > 0.28 && r == wh.row;
+                    const auto wm = bulged || onGround ? (std::uint8_t) MAT_TIRE : scene.wMat[(size_t) bestBi];
+                    const int bxC = (int) std::floor(sx / 1120.0 * BW);
+                    const int bby = (int) std::floor(sourceY(sx, sy) / 512.0 * BH);
+                    if (bxC >= 0 && bxC < BW && bby >= 0 && bby < BH)
+                    {
+                        const size_t bbi = (size_t) (bby * BW + bxC);
+                        if (scene.mat[bbi] > 0 && scene.mat[bbi] != MAT_WELL && scene.pz[bbi] < (far ? 0.61 : -0.66)) continue;
+                    }
 
-                const double hx = scene.wPx[(size_t) bestBi], hy = scene.wPy[(size_t) bestBi], hz = scene.wPz[(size_t) bestBi];
-                const double nnx = scene.wNx[(size_t) bestBi], nny = scene.wNy[(size_t) bestBi], nnz = scene.wNz[(size_t) bestBi];
-                const double ndl = std::max(0.0, nnx * lx + nny * ly + nnz * lz);
-                const double fillL = std::max(0.0, nnx * fLx + nny * fLy + nnz * fLz);
-                const double shade = clamp(0.22 + 0.72 * ndl + 0.24 * fillL);
+                    const double hx = scene.wPx[(size_t) bestBi], hy = scene.wPy[(size_t) bestBi], hz = scene.wPz[(size_t) bestBi];
+                    const double nnx = scene.wNx[(size_t) bestBi], nny = scene.wNy[(size_t) bestBi], nnz = scene.wNz[(size_t) bestBi];
+                    const double ndl = std::max(0.0, nnx * lx + nny * ly + nnz * lz);
+                    const double fillL = std::max(0.0, nnx * fLx + nny * fLy + nnz * fLz);
+                    const double shade = clamp(0.22 + 0.72 * ndl + 0.24 * fillL);
 
-                const double mossClimb = clamp((0.26 + loss * 0.28 - hy) * 4.2) * loss;
-                const double dirtMoss = (wm == MAT_HUBCAP ? 0.18 : wm == MAT_RIM ? 0.44 : 0.92)
-                    * smoothstep(0.36, 0.74, fbm3(hx * 4.5, hy * 5.0, hz * 4.0) + mossClimb * 0.68) * loss;
+                    const double mossClimb = clamp((0.26 + loss * 0.28 - hy) * 4.2) * loss;
+                    const double dirtMoss = (wm == MAT_HUBCAP ? 0.18 : wm == MAT_RIM ? 0.44 : 0.92)
+                        * smoothstep(0.36, 0.74, fbm3(hx * 4.5, hy * 5.0, hz * 4.0) + mossClimb * 0.68) * loss;
 
-                double ir = 0.0, ig = 0.0, ib = 0.0;
-                std::uint8_t glyph = CH_SPACE;
-                if (wm == MAT_TIRE)
-                {
-                    const double wCx = hx > 0.0 ? 1.38 : -1.24;
-                    const double tread = 0.84 + 0.16 * std::sin(std::atan2(hy - 0.355, hx - wCx) * 20.0);
-                    const double lum = clamp((0.28 + 0.48 * shade) * tread);
-                    ir = 72.0 + 94.0 * lum; ig = 68.0 + 88.0 * lum; ib = 64.0 + 82.0 * lum;
-                    glyph = rampIdx(BODY_RAMP, clamp(0.42 + lum * 0.44));
-                    gCarProtect[idx] = hy > 0.16 ? 2 : 1;
-                }
-                else if (wm == MAT_RIM)
-                {
-                    const double wCx = hx > 0.0 ? 1.38 : -1.24;
-                    const double ang = std::atan2(hy - 0.355, hx - wCx);
-                    const double rad = std::hypot(hx - wCx, hy - 0.355);
-                    const double slots = (std::cos(ang * 5.0) > 0.32 && rad > 0.13 && rad < 0.20) ? 0.28 : 1.0;
-                    const double lum = clamp((0.48 + 0.56 * shade) * slots);
-                    const double rOx = bits * 0.64;
-                    ir = mix(210.0 * lum + 28.0, 234.0 * lum + 28.0, rOx);
-                    ig = mix(204.0 * lum + 28.0, 114.0 * lum + 18.0, rOx);
-                    ib = mix(190.0 * lum + 26.0, 56.0 * lum + 12.0, rOx);
-                    glyph = slots < 0.5 ? CH_COLON : rampIdx(CHROME_RAMP, clamp(0.42 + lum * 0.58));
-                    gCarProtect[idx] = 2;
-                }
-                else
-                {
-                    const double spec = std::pow(clamp(nnx * (lx + vx0) * 0.5 + nny * (ly + vy0) * 0.5 + nnz * (lz + vz0) * 0.5), 10.0);
-                    const double lum = clamp(0.58 + 0.46 * shade + spec * 0.68);
-                    const double rPit = bits * 0.48;
-                    ir = mix(255.0 * lum + 16.0, 236.0 * lum + 20.0, rPit);
-                    ig = mix(236.0 * lum + 14.0, 134.0 * lum + 16.0, rPit);
-                    ib = mix(204.0 * lum + 12.0, 68.0 * lum + 12.0, rPit);
-                    glyph = lum > 0.74 ? CH_AT : (lum > 0.52 ? CH_DOLLAR : CH_PCT);
-                    gCarProtect[idx] = 2;
-                }
+                    double ir = 0.0, ig = 0.0, ib = 0.0;
+                    std::uint8_t glyph = CH_SPACE;
+                    if (wm == MAT_TIRE)
+                    {
+                        const double wCx = hx > 0.0 ? 1.38 : -1.24;
+                        const double tread = 0.84 + 0.16 * std::sin(std::atan2(hy - 0.355, hx - wCx) * 20.0);
+                        const double lum = clamp((0.28 + 0.48 * shade) * tread) * (nnz < -0.65 ? 1.0 : 0.50);
+                        ir = 72.0 + 94.0 * lum; ig = 68.0 + 88.0 * lum; ib = 64.0 + 82.0 * lum;
+                        glyph = rampIdx(BODY_RAMP, clamp(0.42 + lum * 0.44));
+                        if (onGround)
+                        {
+                            glyph = CH_EQ; ir = 230; ig = 197; ib = 153;
+                        }
+                        else if (!far && r == wh.row - 1 && flat > 0.45)
+                        {
+                            glyph = CH_HASH; ir = 174; ig = 155; ib = 132;
+                        }
+                    }
+                    else if (wm == MAT_RIM)
+                    {
+                        const double wCx = hx > 0.0 ? 1.38 : -1.24;
+                        const double ang = std::atan2(hy - 0.355, hx - wCx);
+                        const double rad = std::hypot(hx - wCx, hy - 0.355);
+                        const double slots = (std::cos(ang * 5.0) > 0.32 && rad > 0.13 && rad < 0.20) ? 0.28 : 1.0;
+                        const double lum = clamp((0.48 + 0.56 * shade) * slots);
+                        const double rOx = bits * 0.64;
+                        ir = mix(210.0 * lum + 28.0, 234.0 * lum + 28.0, rOx);
+                        ig = mix(204.0 * lum + 28.0, 114.0 * lum + 18.0, rOx);
+                        ib = mix(190.0 * lum + 26.0, 56.0 * lum + 12.0, rOx);
+                        glyph = slots < 0.5 ? CH_COLON : rampIdx(CHROME_RAMP, clamp(0.42 + lum * 0.58));
+                    }
+                    else
+                    {
+                        const double spec = std::pow(clamp(nnx * (lx + vx0) * 0.5 + nny * (ly + vy0) * 0.5 + nnz * (lz + vz0) * 0.5), 10.0);
+                        const double lum = clamp(0.58 + 0.46 * shade + spec * 0.68);
+                        const double rPit = bits * 0.48;
+                        ir = mix(255.0 * lum + 16.0, 236.0 * lum + 20.0, rPit);
+                        ig = mix(236.0 * lum + 14.0, 134.0 * lum + 16.0, rPit);
+                        ib = mix(204.0 * lum + 12.0, 68.0 * lum + 12.0, rPit);
+                        glyph = lum > 0.74 ? CH_AT : (lum > 0.52 ? CH_DOLLAR : CH_PCT);
+                        if (decay > 0.62 && w == 0)
+                        {
+                            ir = 104; ig = 78; ib = 58;
+                            glyph = ((c + r) & 1) ? CH_O : CH_COLON;
+                        }
+                    }
 
-                if (dirtMoss > 0.08)
-                {
-                    ir = mix(ir, 116.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
-                    ig = mix(ig, 160.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
-                    ib = mix(ib, 62.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
-                }
-                if (lowCut > 0.05)
-                {
-                    const double mAmt = clamp((0.36 + lowCut * 0.36 - hy) * 2.4) * lowCut;
-                    ir = mix(ir, 208.0, mAmt * 0.52); ig = mix(ig, 200.0, mAmt * 0.52); ib = mix(ib, 182.0, mAmt * 0.52);
-                }
-                if (keep == 1 && dirtMoss < 0.25 && bits < 0.3) continue;
+                    if (dirtMoss > 0.08)
+                    {
+                        ir = mix(ir, 132.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
+                        ig = mix(ig, 106.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
+                        ib = mix(ib, 80.0 * (0.55 + 0.6 * shade), dirtMoss * 0.72);
+                    }
+                    if (lowCut > 0.05)
+                    {
+                        const double mAmt = clamp((0.36 + lowCut * 0.36 - hy) * 2.4) * lowCut;
+                        ir = mix(ir, 208.0, mAmt * 0.52); ig = mix(ig, 200.0, mAmt * 0.52); ib = mix(ib, 182.0, mAmt * 0.52);
+                    }
+                    if (keep == 1 && dirtMoss < 0.25 && bits < 0.3) continue;
 
-                if (stereo == 2)
-                {
-                    const double lumM = 0.299 * ir + 0.587 * ig + 0.114 * ib;
-                    ir = lumM * 1.03; ig = lumM * 0.99; ib = lumM * 0.91;
+                    if (stereo == 2)
+                    {
+                        const double lumM = 0.299 * ir + 0.587 * ig + 0.114 * ib;
+                        ir = lumM * 1.03; ig = lumM * 0.99; ib = lumM * 0.91;
+                    }
+
+                    const double wExp = std::max(exposure, 0.74 * exposure + 0.26) * (far ? 0.42 - 0.18 * flat : 1.0);
+                    ir = clamp(ir * wExp, 13.0, 255.0);
+                    ig = clamp(ig * wExp, 13.0, 255.0);
+                    ib = clamp(ib * wExp, 13.0, 255.0);
+
+                    gIsCar[idx] = 1;
+                    setCell(idx, glyph, ir, ig, ib);
                 }
-
-                const double wExp = std::max(exposure, 0.74 * exposure + 0.26);
-                ir = clamp(ir * wExp, 13.0, 255.0);
-                ig = clamp(ig * wExp, 13.0, 255.0);
-                ib = clamp(ib * wExp, 13.0, 255.0);
-
-                gIsCar[idx] = 1;
-                setCell(idx, glyph, ir, ig, ib);
             }
         }
 
-        // PASS 4: Whip Antenna
+        // Whip Antenna
         {
             const double ax0 = scene.anchors.antennaBase[0];
-            const double ay0 = scene.anchors.antennaBase[1] + bodySagBase + (580.0 - ax0) * bodyTiltSlope + shudderY;
-            const double bend = jitter * 34.0 + std::sin(windPhase + 1.1) * (2.2 + jitter * 4.0);
+            const double ay0 = bodyY(ax0, scene.anchors.antennaBase[1]);
+            const double bend = (jitter * 34.0 + settle * 16.0 + std::sin(windPhase + 1.1) * (2.2 + jitter * 4.0)) * fxScale;
             const double ax1 = scene.anchors.antennaTop[0] - bend;
-            const double ay1 = scene.anchors.antennaTop[1] + bodySagBase + jitter * 16.0 + (580.0 - ax0) * bodyTiltSlope;
+            const double ay1 = bodyY(ax0, scene.anchors.antennaTop[1]) + jitter * 16.0 * fxScale;
             const double aExp = std::max(exposure, 0.74 * exposure + 0.26);
             const double aCol[3]  = { (double) jsRound(238.0 * aExp), (double) jsRound(222.0 * aExp), (double) jsRound(196.0 * aExp) };
             const double aDark[3] = { (double) jsRound(172.0 * aExp), (double) jsRound(158.0 * aExp), (double) jsRound(136.0 * aExp) };
             drawAsciiAntenna(ax0, ay0, (ax0 + ax1) * 0.5 + bend * 0.25, (ay0 + ay1) * 0.5, ax1, ay1, aDark, aCol);
         }
 
-        // PASS 5: Rising Engine-Bay Heat Plumes
+        // Rising Engine-Bay Heat Plumes
         if (drive > 0.08)
         {
             const double hX = scene.anchors.hoodMid[0];
-            const double hY = scene.anchors.hoodMid[1] + bodySagBase;
+            const double hY = bodyY(hX, scene.anchors.hoodMid[1]);
             const double pExp = std::max(exposure, 0.76 * exposure + 0.22);
             for (int s = 0; s < 3; ++s)
             {
-                const double baseOff = (s - 1) * 32.0;
+                const double baseOff = (s - 1) * 32.0 * fxScale;
                 const int knots = 10;
                 for (int k = 0; k < knots; ++k)
                 {
                     double u = std::fmod(((double) k / knots) + (t / 8.0) * 2.0 + s * 0.33, 1.0);
                     if (u < 0.0) u += 1.0;
-                    const double wx = hX + baseOff + std::sin(u * PI * 3.0 + s * 2.1) * (6.0 + u * 10.0) + u * 18.0;
-                    const double wy = hY - 6.0 - u * (34.0 + drive * 48.0);
+                    const double wx = hX + baseOff + (std::sin(u * PI * 3.0 + s * 2.1) * (6.0 + u * 10.0) + u * 18.0) * fxScale;
+                    const double wy = hY - (6.0 + u * (34.0 + drive * 48.0)) * fxScale;
                     if (wy < 54.0) continue;
                     const int c = (int) std::floor(wx / cellW);
                     const int r = (int) std::floor(wy / cellH);
@@ -1760,124 +1820,46 @@ public:
                     const double ir = clamp((double) jsRound((244.0 * fade + 52.0) * pExp), 13.0, 255.0);
                     const double ig = clamp((double) jsRound((118.0 * fade + 32.0) * pExp), 13.0, 255.0);
                     const double ib = clamp((double) jsRound((92.0 * fade + 26.0) * pExp), 13.0, 255.0);
-                    const std::uint8_t glyph = fade > 0.45 ? CH_TILDE : (fade > 0.28 ? CH_COLON : CH_MIDDOT);
+                    const std::uint8_t glyph = fade > 0.45 ? CH_TILDE : (fade > 0.28 ? CH_COLON : CH_DOT);
                     setCell(idx, glyph, ir, ig, ib);
                 }
             }
         }
 
-        // PASS 6: Foreground Organic Tall Grass Clumps & Seed Plumes
-        const double fgDark[3] = { (double) jsRound(40.0 * exposure), (double) jsRound(52.0 * exposure), (double) jsRound(28.0 * exposure) };
-        const double fgMid[3] = {
-            clamp((double) jsRound((58.0 + 26.0 * loss + 14.0 * lowCut) * exposure), 13.0, 255.0),
-            clamp((double) jsRound((76.0 + 38.0 * loss + 14.0 * lowCut) * exposure), 13.0, 255.0),
-            clamp((double) jsRound((34.0 + 16.0 * loss + 12.0 * lowCut) * exposure), 13.0, 255.0),
-        };
-        const double fgRim[3] = {
-            clamp((double) jsRound((204.0 + 50.0 * reso) * exposure), 13.0, 255.0),
-            clamp((double) jsRound((156.0 + 48.0 * reso) * exposure), 13.0, 255.0),
-            clamp((double) jsRound((58.0 + 22.0 * reso) * exposure), 13.0, 255.0),
-        };
-
-        for (const auto& bl : meadow.fgBlades)
+        // Flakes on the floor and falling from the lowest bodywork in each column.
+        if (decay > 0.12)
         {
-            if (!bl.plume && (bl.idxInClump % 2) == 1) continue;
-            if (bl.lossExtra > 0.58 + loss * 0.34) continue;
-
-            const double swayAmp = (4.5 + 4.2 * speed) * (bl.band == 2 ? 1.15 : 0.85);
-            const double sway = std::sin(t * OMEGA * bl.freqMul + bl.phase + bl.x * 0.012) * swayAmp;
-            const double h = bl.baseH * (1.0 + loss * 0.36);
-            const double x1 = bl.x + bl.lean + sway;
-            const double y1 = bl.yBase - h + bl.droop;
-            const double xc = bl.x + bl.lean * 0.36 + sway * 0.42;
-            const double yc = bl.yBase - h * 0.68;
-
-            double hlRim[3];
-            const double* rimCol = fgRim;
-            bool isLit = bl.isLitBlade;
-            if (bl.x > scene.anchors.headlamp[0] - 12.0 && highCut < 0.85)
+            const int span0 = std::max(0, (int) std::floor(geo.rearMin / cellW));
+            const int span1 = std::min(cMax, (int) std::floor(geo.frontMax / cellW));
+            const auto rowAt = [&](int c) { return clampi(jsRound(groundAt((c + 0.5) * cellW) / cellH - 0.72), rMin, rMax); };
+            const double flakeAmt = clamp((decay - 0.12) * 1.25) * clamp(0.35 + std::max(crushK, lossK));
+            for (int c = span0; c <= span1; ++c)
             {
-                const double hlBoost = 1.0 - highCut * 0.55;
-                isLit = true;
-                hlRim[0] = clamp((double) jsRound((252.0 * hlBoost + 32.0) * exposure), 13.0, 255.0);
-                hlRim[1] = clamp((double) jsRound((210.0 * hlBoost + 26.0) * exposure), 13.0, 255.0);
-                hlRim[2] = clamp((double) jsRound((96.0 * hlBoost + 16.0) * exposure), 13.0, 255.0);
-                rimCol = hlRim;
+                const double h = hash2(c * 5 + 1, 91);
+                if (h > flakeAmt * 0.30) continue;
+                const int idx = rowAt(c) * COLS + c;
+                if (gIsCar[idx] || grid.glyph[idx]) continue;
+                const double lit = (0.55 + 0.45 * hash2(c, 17)) * wearExp;
+                setCell(idx, h < flakeAmt * 0.10 ? CH_COMMA : CH_DOT, 204 * lit, 98 * lit, 46 * lit);
             }
-            drawAsciiBlade(bl.x, bl.yBase, xc, yc, x1, y1, fgDark, fgMid, rimCol, isLit, bl.plume, true, dither);
-        }
 
-        // PASS 7: Drifting Backlit Dusk Dust & Spores
-        const int moteCount = std::min((int) meadow.motes.size(), jsRound(14.0 + dither * 44.0 + loss * 10.0));
-        for (int k = 0; k < moteCount; ++k)
-        {
-            const auto& mt = meadow.motes[(size_t) k];
-            double mx = std::fmod(mt.x0 + (t / 8.0) * 140.0 * (mt.warm ? 1.0 : 2.0), 1120.0);
-            mx = std::fmod(mx + 1120.0, 1120.0);
-            const double my = mt.y0 + std::sin(t * OMEGA + mt.phase) * mt.amp;
-            if (my < 52.0 || my > 496.0) continue;
-            const int c = (int) std::floor(mx / cellW);
-            const int r = (int) std::floor(my / cellH);
-            if (c < 0 || c >= COLS || r < 3 || r >= ROWS) continue;
-            const int idx = r * COLS + c;
-            if (gIsCar[idx]) continue;
-            const double twinkle = 0.58 + 0.42 * std::sin(t * OMEGA * 2.0 + mt.phase);
-            const double ir = mt.warm ? clamp((double) jsRound(252.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(230.0 * twinkle * exposure), 13.0, 255.0);
-            const double ig = mt.warm ? clamp((double) jsRound(206.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(222.0 * twinkle * exposure), 13.0, 255.0);
-            const double ib = mt.warm ? clamp((double) jsRound(104.0 * twinkle * exposure), 13.0, 255.0) : clamp((double) jsRound(198.0 * twinkle * exposure), 13.0, 255.0);
-            const std::uint8_t glyph = (mt.size > 1.7 && twinkle > 0.78) ? CH_STAR : (k % 2 == 0 ? CH_MIDDOT : CH_DOT);
-            setCell(idx, glyph, ir, ig, ib);
-        }
-
-        // PASS 8: Pure-ASCII Ground-Mist Veil Over Grass Roots
-        if (lowCut > 0.08)
-        {
-            const double slopeSharp = clamp(0.75 + slope * 0.25, 0.75, 1.6);
-            const double yTop = std::max(354.0, std::floor(434.0 - lowCut * 74.0));
-            const int r0 = std::max(3, (int) std::floor(yTop / cellH));
-            const int r1 = std::min(ROWS - 2, (int) std::floor(492.0 / cellH));
-
-            for (int r = r0; r <= r1; ++r)
+            for (int k = 0; k < 34; ++k)
             {
-                const double sy = (r + 0.5) * cellH;
-                const double vBand = smoothstep(yTop, yTop + 56.0 / slopeSharp, sy) * (1.0 - smoothstep(454.0, 494.0, sy));
-                if (vBand < 0.05) continue;
-                const int rowOff = r * COLS;
-                const int bRow = (r & 3) << 2;
-
-                for (int c = 0; c < COLS; ++c)
-                {
-                    const int idx = rowOff + c;
-                    if (gCarProtect[idx] >= 2) continue;
-                    const double sx = (c + 0.5) * cellW;
-                    const double mN = fbm2(sx * 0.0085 - std::sin(t * OMEGA) * 0.25, sy * 0.030 + 2.2);
-                    const double mDens = clamp((mN - 0.38) * 1.32) * vBand * lowCut;
-                    if (mDens < 0.16) continue;
-
-                    const int o3 = idx * 3;
-                    const double blend = clamp(mDens * (gIsCar[idx] ? 0.30 : 0.52));
-                    const double mR = 208.0 * exposure;
-                    const double mG = 200.0 * exposure;
-                    const double mB = 184.0 * exposure;
-
-                    std::uint8_t glyph = grid.glyph[idx];
-                    if (glyph == CH_SPACE)
-                    {
-                        if ((double) BAYER4[bRow + (c & 3)] < mDens * 0.48)
-                        {
-                            glyph = rampIdx(MIST_RAMP, clamp(mDens * 0.72));
-                            const double fogScale = clamp(0.38 + mDens * 0.48);
-                            setCell(idx, glyph, 13.0 + (mR - 13.0) * fogScale, 13.0 + (mG - 13.0) * fogScale, 13.0 + (mB - 13.0) * fogScale);
-                        }
-                    }
-                    else
-                    {
-                        const double ir = mix((double) grid.ink[o3], mR, blend * 0.85);
-                        const double ig = mix((double) grid.ink[o3 + 1], mG, blend * 0.85);
-                        const double ib = mix((double) grid.ink[o3 + 2], mB, blend * 0.85);
-                        setCell(idx, glyph, ir, ig, ib);
-                    }
-                }
+                if (hash2(k, 23) > flakeAmt) continue;
+                const int c = span0 + (int) std::floor(hash2(k, 5) * (span1 - span0 + 1));
+                const int gr = rowAt(c);
+                int top = gr;
+                while (top > rMin && !gIsCar[top * COLS + c]) --top;
+                const int fall = gr - top;
+                if (fall < 2 || fall > 9) continue;
+                const double ph = (t / 8.0) * (3 + (k % 3)) + hash2(k, 41);
+                const double u = ph - std::floor(ph);
+                if (u > 0.82) continue;
+                const int r = top + 1 + (int) std::floor((u / 0.82) * (u / 0.82) * (fall - 1));
+                const int idx = r * COLS + c;
+                if (gIsCar[idx]) continue;
+                const double lit = (0.70 + 0.30 * hash2(k, 7)) * wearExp;
+                setCell(idx, u < 0.3 ? CH_QUOTE : (u < 0.62 ? CH_COMMA : CH_DOT), 238 * lit, 122 * lit, 54 * lit);
             }
         }
 
@@ -1888,237 +1870,6 @@ public:
     }
 
 private:
-    static void evalSky(double sx, double sy, double sunX, double sunY, const Fx& fx, double t,
-                        double& outR, double& outG, double& outB, double& outLum, double& outSun)
-    {
-        using namespace detail;
-        if (sy < 40.0) { outR = 13.0; outG = 13.0; outB = 13.0; outLum = 0.0; outSun = 0.0; return; }
-
-        const double highCut = fx.highCut, drive = fx.drive, reso = fx.reso, lowCut = fx.lowCut;
-        const int stereo = fx.stereo, slope = fx.slope;
-
-        const double horizonY = 308.0;
-        const double headerFade = smoothstep(42.0, 106.0, sy);
-        const double skyT = clamp((sy - 44.0) / (horizonY - 44.0));
-
-        const double dSun = std::hypot(sx - sunX, sy - sunY);
-        const double sunR = 39.0 - highCut * 5.0;
-        const double sunCore = 1.0 - smoothstep(sunR - 4.0, sunR + 3.0, dSun);
-        const double shDen = dSun / (122.0 - highCut * 22.0);
-        const double sunHalo = std::exp(-(shDen * shDen)) * (0.86 + 0.14 * drive + 0.22 * reso);
-        const double swX = (sx - sunX) / 560.0;
-        const double swY = (sy - (sunY + 18.0)) / 145.0;
-        const double sunWide = std::exp(-(swX * swX) - (swY * swY));
-
-        const double ridgeFar = 282.0
-            + 11.0 * std::sin(sx * 0.0082 + 0.7)
-            + 5.0 * std::sin(sx * 0.023 - 1.1)
-            + 3.0 * std::cos(sx * 0.061 + 2.3);
-        const double ridgeNear = nearRidgeY(sx);
-
-        const double dimSky = 1.0 - highCut * 0.56;
-        const double zenithFade = std::pow(skyT, 1.50) * headerFade;
-        double r = 13.0 + (124.0 * zenithFade + 138.0 * sunWide * headerFade) * dimSky;
-        double g = 13.0 + (52.0 * std::pow(skyT, 1.88) + 92.0 * sunWide * headerFade) * dimSky;
-        double b = 13.0 + (48.0 * std::pow(skyT, 1.32) * (1.0 - 0.42 * skyT) + 36.0 * sunWide * headerFade) * dimSky;
-
-        const double cloudDrift = std::sin(t * OMEGA) * 6.0;
-        if (sy > 72.0 && sy < 285.0)
-        {
-            const double cn = fbm2((sx + cloudDrift) * 0.0095, sy * 0.048);
-            const double cloudBand = smoothstep(0.54, 0.76, cn) * smoothstep(72.0, 148.0, sy) * (1.0 - smoothstep(235.0, 285.0, sy));
-            const double litCloud = clamp(0.38 + sunWide * 0.92);
-            r += cloudBand * (92.0 * litCloud) * dimSky;
-            g += cloudBand * (50.0 * litCloud) * dimSky;
-            b += cloudBand * (32.0 * litCloud) * dimSky;
-        }
-
-        r += (255.0 - r) * clamp(sunHalo * 0.68 + sunCore * 0.96);
-        g += (208.0 - g) * clamp(sunHalo * 0.54 + sunCore * 0.94);
-        b += (96.0 - b) * clamp(sunHalo * 0.32 + sunCore * 0.82);
-        if (sunCore > 0.25)
-        {
-            r = mix(r, 248.0, sunCore * 0.72);
-            g = mix(g, 232.0, sunCore * 0.66);
-            b = mix(b, 188.0, sunCore * 0.56);
-        }
-
-        bool isHill = false;
-        if (sy > ridgeFar)
-        {
-            isHill = true;
-            const bool inNear = sy > ridgeNear;
-            const double backRim = std::exp(-std::abs(sy - ridgeFar) * 0.28) * (sunHalo + 0.12);
-            const double nearRim = std::exp(-std::abs(sy - ridgeNear) * 0.26) * (0.42 + 0.58 * sunWide + reso * 0.5);
-            if (inNear)
-            {
-                r = 22.0 + 50.0 * nearRim;
-                g = 24.0 + 34.0 * nearRim;
-                b = 18.0 + 15.0 * nearRim;
-            }
-            else
-            {
-                r = mix(30.0, 82.0, sunWide * 0.65) + 84.0 * backRim;
-                g = mix(25.0, 48.0, sunWide * 0.65) + 50.0 * backRim;
-                b = mix(26.0, 32.0, sunWide * 0.65) + 18.0 * backRim;
-            }
-        }
-
-        if (sx > sunX - 20.0 && sy > sunY - 50.0 && sy < 370.0)
-        {
-            const double ang = std::atan2(sy - sunY, sx - sunX);
-            const double shaft = std::pow(0.5 + 0.5 * std::sin(ang * 14.0 + std::sin(t * OMEGA) * 0.12), 4.0);
-            const double atten = std::exp(-dSun / 460.0) * headerFade * (0.14 + 0.18 * reso) * dimSky;
-            r += 245.0 * shaft * atten;
-            g += 172.0 * shaft * atten;
-            b += 68.0 * shaft * atten;
-        }
-
-        if (sx > 880.0 && sy > 248.0 && sy < 375.0 && highCut < 0.92)
-        {
-            const double dxH = sx - 892.0;
-            const double dyH = sy - 294.0;
-            if (dxH > 0.0)
-            {
-                const double halfCone = 14.0 + dxH * 0.25;
-                const double across = std::abs(dyH - dxH * 0.16) / halfCone;
-                if (across < 1.3)
-                {
-                    const double sputter = (fx.drop > 0.18 && std::sin(t * OMEGA * 5.0 + 0.7) > (1.0 - fx.drop * 0.72)) ? 0.18 : 1.0;
-                    const double atten = std::exp(-dxH / std::max(45.0, 220.0 * (1.0 - highCut * 0.55))) * smoothstep(0.0, 18.0, dxH);
-                    const double airBeam = atten * std::exp(-(across * across) * 2.2) * (1.0 - highCut * 0.65) * sputter * 0.42;
-                    r += 250.0 * airBeam;
-                    g += 198.0 * airBeam;
-                    b += 84.0 * airBeam;
-                }
-            }
-        }
-
-        if (lowCut > 0.05 && sy > 278.0)
-        {
-            const double slopeK = 0.7 + slope * 0.25;
-            const double mAmt = smoothstep(282.0, 340.0, sy) * lowCut * 0.42 * clamp(slopeK, 0.7, 1.5);
-            r = mix(r, 178.0, mAmt);
-            g = mix(g, 168.0, mAmt);
-            b = mix(b, 148.0, mAmt);
-        }
-
-        if (stereo == 2)
-        {
-            const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            r = lum * 1.02; g = lum * 0.99; b = lum * 0.92;
-        }
-        else if (stereo == 1)
-        {
-            const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            r = mix(r, lum * 1.12, 0.55); g = mix(g, lum * 0.96, 0.55); b = mix(b, lum * 0.78, 0.55);
-        }
-
-        outR = r; outG = g; outB = b;
-        outLum = clamp((0.299 * r + 0.587 * g + 0.114 * b - 13.0) / 225.0);
-        outSun = isHill ? 0.0 : sunCore;
-    }
-
-    static void evalGround(double sx, double sy, double ridgeY, double sunX, const Anchors& anchors, const Fx& fx, double t,
-                           double& outR, double& outG, double& outB, double& outLum)
-    {
-        using namespace detail;
-        const double highCut = fx.highCut, lowCut = fx.lowCut, loss = fx.loss;
-        const double drive = fx.drive, drop = fx.drop, reso = fx.reso;
-        const int slope = fx.slope, stereo = fx.stereo;
-
-        const double gT = clamp((sy - ridgeY) / std::max(40.0, 512.0 - ridgeY));
-        const double botFade = 1.0 - smoothstep(478.0, 510.0, sy);
-
-        const double perspZ = 1.0 / (0.12 + gT * 0.88);
-        const double wx = (sx - 560.0) * perspZ * 0.015;
-        const double wz = perspZ * 1.15;
-        const double tuft = fbm2(wx * 3.8 + std::sin(t * OMEGA) * 0.08, wz * 2.4);
-
-        const double sr = (sx - (sunX + 160.0)) / 520.0;
-        const double sunReach = std::exp(-(sr * sr)) * (1.0 - highCut * 0.45);
-        const double mossyGround = clamp(0.32 + loss * 0.55);
-        double r = mix(28.0, 84.0, sunReach * (0.45 + 0.55 * tuft)) * (1.0 - 0.28 * gT);
-        double g = mix(34.0, 72.0, sunReach * (0.4 + 0.6 * tuft)) * (1.0 - 0.20 * gT) + mossyGround * 22.0 * tuft;
-        double b = mix(20.0, 32.0, sunReach * tuft) * (1.0 - 0.38 * gT);
-
-        const double cg = (sy - ridgeY) / 14.0;
-        const double crestGlow = std::exp(-(cg * cg)) * (0.45 + 0.55 * sunReach) * (1.0 - highCut * 0.4);
-        r += 68.0 * crestGlow;
-        g += 46.0 * crestGlow;
-        b += 18.0 * crestGlow;
-
-        const double shCx = 625.0 + (sy - 385.0) * 1.35;
-        const double shRx = 335.0 + (sy - 385.0) * 0.6;
-        const double shDx = (sx - shCx) / shRx;
-        const double shDy = (sy - 404.0) / 36.0;
-        const double shadow = std::exp(-(shDx * shDx) - shDy * shDy) * smoothstep(340.0, 385.0, sy);
-        const double sKeep = 1.0 - shadow * 0.76;
-        r *= sKeep; g *= sKeep; b *= sKeep;
-
-        const double hx = anchors.headlamp[0];
-        const double hy = anchors.headlamp[1];
-        const double dx = sx - hx;
-        const double dy = sy - (hy + 12.0);
-        if (dx > -10.0)
-        {
-            const double coneHalf = 18.0 + dx * 0.36;
-            const double across = std::abs(dy - dx * 0.22) / coneHalf;
-            if (across < 1.35)
-            {
-                const double sputter = drop > 0.18
-                    ? (std::sin(t * OMEGA * 5.0 + 0.7) > (1.0 - drop * 0.72) ? 0.18 : 1.0)
-                    : 1.0;
-                const double beamLen = 295.0 * (1.0 - highCut * 0.55);
-                const double beamAtten = std::exp(-dx / std::max(45.0, beamLen)) * smoothstep(-8.0, 16.0, dx);
-                const double beamProfile = std::exp(-(across * across) * 2.0);
-                const double beamStrength = beamAtten * beamProfile * (1.0 - highCut * 0.58) * sputter * (0.95 + 0.25 * reso);
-                const double stripe = 0.80 + 0.20 * tuft;
-                r += 252.0 * beamStrength * stripe;
-                g += 196.0 * beamStrength * stripe;
-                b += 78.0 * beamStrength * stripe;
-            }
-        }
-
-        const double tx = anchors.taillight[0];
-        const double ty = anchors.taillight[1];
-        const double dTail = std::hypot((sx - (tx - 16.0)) * 0.7, sy - (ty + 48.0));
-        const double dtNorm = dTail / 56.0;
-        const double tailSpill = std::exp(-(dtNorm * dtNorm)) * (0.45 + 0.25 * drive) * (1.0 - highCut * 0.45);
-        r += 215.0 * tailSpill;
-        g += 54.0 * tailSpill;
-        b += 46.0 * tailSpill;
-
-        if (lowCut > 0.04)
-        {
-            const double slopeSharp = 0.65 + slope * 0.28;
-            const double mistWave = fbm2(sx * 0.011 - std::sin(t * OMEGA) * 0.25, sy * 0.032 + 4.1);
-            const double mistBand = smoothstep(322.0, 422.0 - lowCut * 48.0, sy) * (1.0 - smoothstep(465.0, 512.0, sy));
-            const double mistAmt = clamp(mistBand * lowCut * (0.52 + 0.55 * mistWave) * clamp(slopeSharp, 0.65, 1.35));
-            r = mix(r, 206.0, mistAmt * 0.68);
-            g = mix(g, 198.0, mistAmt * 0.68);
-            b = mix(b, 178.0, mistAmt * 0.68);
-        }
-
-        r = mix(13.0, r, botFade);
-        g = mix(13.0, g, botFade);
-        b = mix(13.0, b, botFade);
-
-        if (stereo == 2)
-        {
-            const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            r = lum * 1.02; g = lum * 0.99; b = lum * 0.92;
-        }
-        else if (stereo == 1)
-        {
-            const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            r = mix(r, lum * 1.12, 0.55); g = mix(g, lum * 0.96, 0.55); b = mix(b, lum * 0.78, 0.55);
-        }
-
-        outR = r; outG = g; outB = b;
-        outLum = clamp((0.299 * r + 0.587 * g + 0.114 * b - 13.0) / 210.0);
-    }
-
     void setCell(int idx, std::uint8_t glyph, double ir, double ig, double ib)
     {
         const int o3 = idx * 3;
@@ -2128,74 +1879,9 @@ private:
         grid.ink[o3 + 2] = detail::toInkByte(ib);
     }
 
-    void drawAsciiBlade(double x0, double y0, double xCtrl, double yCtrl, double x1, double y1,
-                        const double colDark[3], const double colMid[3], const double colRim[3],
-                        bool isLit, bool hasPlume, bool protectCar, double ditherAmt)
-    {
-        constexpr double cellW = 1120.0 / COLS;
-        constexpr double cellH = 512.0 / ROWS;
-        const double dist = std::hypot(x1 - x0, y1 - y0);
-        const int steps = std::max(6, (int) std::ceil(dist / 5.5));
-        int lastIdx = -1;
-
-        for (int s = 0; s <= steps; ++s)
-        {
-            const double u = (double) s / (double) steps;
-            const double inv = 1.0 - u;
-            const double bx = inv * inv * x0 + 2.0 * inv * u * xCtrl + u * u * x1;
-            const double by = inv * inv * y0 + 2.0 * inv * u * yCtrl + u * u * y1;
-            if (by < 48.0 || by > 498.0 || bx < 0.0 || bx >= 1120.0) continue;
-
-            const int c = (int) std::floor(bx / cellW);
-            const int r = (int) std::floor(by / cellH);
-            if (c < 0 || c >= COLS || r < 3 || r >= ROWS) continue;
-            const int idx = r * COLS + c;
-            if (idx == lastIdx) continue;
-            lastIdx = idx;
-
-            if (r == ROWS - 1 && ((c + r) & 1)) continue;
-            if (protectCar && gCarProtect[idx] >= 2) continue;
-            if (protectCar && gCarProtect[idx] == 1 && (u > 0.25 || ((c + r) & 1))) continue;
-            if (protectCar && gIsCar[idx] && by < 362.0 && ((c + r) & 1)) continue;
-
-            const double tx = 2.0 * inv * (xCtrl - x0) + 2.0 * u * (x1 - xCtrl);
-            const double ty = 2.0 * inv * (yCtrl - y0) + 2.0 * u * (y1 - yCtrl);
-            const double slopeX = tx / std::max(1e-3, -ty);
-
-            std::uint8_t glyph;
-            if (s == steps && hasPlume)
-                glyph = isLit ? CH_STAR : CH_SEMI;
-            else if (slopeX > 1.40)
-                glyph = u > 0.72 ? CH_QUOTE : CH_SLASH;
-            else if (slopeX > 0.30)
-                glyph = u > 0.80 ? CH_QUOTE : CH_SLASH;
-            else if (slopeX < -1.40)
-                glyph = u > 0.72 ? CH_QUOTE : CH_BSLASH;
-            else if (slopeX < -0.30)
-                glyph = u > 0.80 ? CH_QUOTE : CH_BSLASH;
-            else
-                glyph = u > 0.82 ? CH_QUOTE : (slopeX > 0.14 ? CH_RPAR : (slopeX < -0.14 ? CH_LPAR : CH_PIPE));
-
-            const double bayer = (double) BAYER4[((r & 3) << 2) + (c & 3)];
-            if (ditherAmt > 0.25 && u > 0.60 && bayer > 1.0 - ditherAmt * 0.24) continue;
-
-            const double* rgb;
-            if (isLit && u > 0.48 && (u > 0.70 || bayer < 0.62))
-                rgb = colRim;
-            else if (u > 0.34 && bayer < 0.58)
-                rgb = colMid;
-            else
-                rgb = colDark;
-
-            setCell(idx, glyph, rgb[0], rgb[1], rgb[2]);
-        }
-    }
-
     void drawAsciiAntenna(double x0, double y0, double xCtrl, double yCtrl, double x1, double y1,
                           const double colDark[3], const double colLit[3])
     {
-        constexpr double cellW = 1120.0 / COLS;
-        constexpr double cellH = 512.0 / ROWS;
         const int rStart = detail::clampi((int) std::floor(y0 / cellH), 3, ROWS - 1);
         const int rEnd = detail::clampi((int) std::floor(y1 / cellH), 3, ROWS - 1);
         const int steps = std::max(12, (rStart - rEnd) * 3);
@@ -2221,11 +1907,10 @@ private:
 
     Grid grid {};
     std::uint8_t gIsCar[CELLS] {};
-    std::uint8_t gCarProtect[CELLS] {};
 };
 
 // Compositor: Pure 4-level Geist Mono ASCII glyphs on #0d0d0d paper -> 0xffRRGGBB pixels.
-// At 1120x512 (1x) and 2240x1024 (2x) uses the baked o8.js glyph atlas (Wagon.Data.h); at other sizes the host
+// At 1120x512 (1x) and 2240x1024 (2x) uses the baked rust-viz.js glyph atlas (Wagon.Data.h); at other sizes the host
 // rasterizes Geist Mono SemiBold into glyphMask(k) and calls quantise(). Dirty-cell tracking skips unchanged cells.
 class Compositor
 {

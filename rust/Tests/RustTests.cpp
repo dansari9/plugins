@@ -1,8 +1,8 @@
-// RustTests: drives the real RustProcessor, o8 Wagon visualizer parity, and RustEditor without a host.
+// RustTests: drives the real RustProcessor, rear three-quarter wagon visualizer parity, and RustEditor without a host.
 // Exit code 1 on failure.
-//   RustTests                                  run full unit, DSP parity, o8 visualizer parity, and editor tests
+//   RustTests                                  run full unit, DSP parity, wagon visualizer parity, and editor tests
 //   RustTests --shots <dir> [scale]            render native-clean.png and native-eroded.png (default scale 2.0)
-//   RustTests --parity                         run o8 visualizer parity test only
+//   RustTests --parity                         run wagon visualizer parity test only
 #include "BinaryData.h"
 #include "Rust.h"
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wshadow", "-Wconversion", "-Wfloat-conversion", "-Wimplicit-int-conversion", "-Wshorten-64-to-32")
@@ -945,7 +945,7 @@ static void testDsp()
     std::cout << "ok   DSP null/transparency, legacy inertness, DJ filter sweep, 3 loss styles, poison, zero audio-thread allocs\n";
 }
 
-// ================================ 4. o8 Visualizer Parity vs Reference PNGs ================================
+// ================================ 4. Wagon Visualizer Parity vs Reference PNGs ================================
 static rust::wagon::RawParams makeCleanParams()
 {
     rust::wagon::RawParams p;
@@ -974,6 +974,20 @@ static rust::wagon::RawParams makeAltParams()
     return p;
 }
 
+static rust::wagon::RawParams macroRaw(rust::macros::MacroInput in)
+{
+    const auto m = rust::macros::deriveParams(in);
+    rust::wagon::RawParams p;
+    p.preamp = m.preamp; p.bits = (double) m.bits; p.dither = m.dither; p.rate = m.rate;
+    p.jitter = m.jitter; p.approxOn = (double) m.approxOn; p.approxDev = m.approxDev;
+    p.imagesOn = (double) m.imagesOn; p.imagesShift = m.imagesShift; p.fType = (double) m.fType;
+    p.cutoff = m.cutoff; p.reso = m.reso; p.mix = m.mix; p.output = m.output;
+    p.loss = m.loss; p.speed = m.speed; p.drop = m.drop; p.fill = (double) m.fill;
+    p.keep = (double) m.keep; p.ear = (double) m.ear; p.stereo = (double) m.stereo;
+    p.lowCut = m.lowCut; p.highCut = m.highCut; p.slope = (double) m.slope;
+    return p;
+}
+
 static void testWagonParity()
 {
     using namespace rust::wagon;
@@ -985,8 +999,11 @@ static void testWagonParity()
     Painter painter(semiBold);
 
     struct Case { const char* file; RawParams params; double t; int scale; };
+    // Chrome renders rust-viz.js at these times. The mid frame uses the approved sweep at u = 0.35.
+    const auto mid = macroRaw({ 0.2, 0, 94, 44, 0, 0, 100, 0 });
     const Case cases[] = {
         { "o8-clean-1x.png",  makeCleanParams(),  0.4, 1 },
+        { "o8-mid-1x.png",    mid,                2.8, 1 },
         { "o8-eroded-1x.png", makeErodedParams(), 6.2, 1 },
         { "o8-clean-2x.png",  makeCleanParams(),  0.4, 2 },
         { "o8-eroded-2x.png", makeErodedParams(), 6.2, 2 },
@@ -1033,7 +1050,7 @@ static void testWagonParity()
         // Allow tiny libm 1-ULP variance on non-glibc platforms (e.g. macOS arm64), while requiring near-0 parity.
         CHECK(pctExact < 0.25 && pctGt2 < 0.05);
 
-        // Pure-ASCII o8 invariant: zero halftone underlays or cell fills (>=45% exact #0d0d0d per cell at 2x)
+        // Pure-ASCII wagon invariant: zero halftone underlays or cell fills (>=45% exact #0d0d0d per cell at 2x)
         if (c.scale == 2)
         {
             const double cw = (double) w / (double) COLS;
@@ -1125,19 +1142,7 @@ static void testWagonParity()
         dryEroded.speed = 100;
         CHECK(countDiff(baseG, engine.frame(deriveEffects(dryEroded), 0.4)) == 0);
 
-        // Verify all 6 macro controls + 2 steppers visibly drive the o8 visualizer via rust::macros::deriveParams
-        const auto macroRaw = [](rust::macros::MacroInput in) {
-            const auto m = rust::macros::deriveParams(in);
-            RawParams p;
-            p.preamp = m.preamp; p.bits = (double) m.bits; p.dither = m.dither; p.rate = m.rate;
-            p.jitter = m.jitter; p.approxOn = (double) m.approxOn; p.approxDev = m.approxDev;
-            p.imagesOn = (double) m.imagesOn; p.imagesShift = m.imagesShift; p.fType = (double) m.fType;
-            p.cutoff = m.cutoff; p.reso = m.reso; p.mix = m.mix; p.output = m.output;
-            p.loss = m.loss; p.speed = m.speed; p.drop = m.drop; p.fill = (double) m.fill;
-            p.keep = (double) m.keep; p.ear = (double) m.ear; p.stereo = (double) m.stereo;
-            p.lowCut = m.lowCut; p.highCut = m.highCut; p.slope = (double) m.slope;
-            return p;
-        };
+        // Verify all 6 macro controls + 2 steppers visibly drive the wagon visualizer via rust::macros::deriveParams
         const auto changedFromCleanMacro = [&](auto mutate) {
             rust::macros::MacroInput in;
             mutate(in);
@@ -1154,7 +1159,7 @@ static void testWagonParity()
         const Grid repG = engine.frame(deriveEffects(macroRaw({ 0, 0, 0, 75, 0, 0, 100, 0 })), 0.4);
         const Grid smearG = engine.frame(deriveEffects(macroRaw({ 0, 0, 0, 75, 2, 0, 100, 0 })), 0.4);
         CHECK(countDiff(repG, smearG) > 50);
-        std::cout << "ok   all 6 macro knobs + 2 steppers & legacy signals drive o8 visualizer\n";
+        std::cout << "ok   all 6 macro knobs + 2 steppers & legacy signals drive wagon visualizer\n";
     }
 }
 
@@ -1332,7 +1337,7 @@ static void testEditor()
         Proc bp;
         bp.scope.clock = testClock;
         testMs = 1000.0;
-        bp.setCurrentProgram(28); // 56k stream (vivid sunset, teal wagon, orange rust, swaying grass, motes)
+        bp.setCurrentProgram(28); // 56k stream (active wagon animation)
         prepare(bp, 48000, 512, 2);
         std::unique_ptr<juce::AudioProcessorEditor> be(bp.createEditor());
         auto& bt = dynamic_cast<juce::Timer&>(*be);
@@ -1435,7 +1440,7 @@ static int renderBypassShots(const juce::String& outDirPath, float scale)
         Proc p;
         p.scope.clock = testClock;
         testMs = 1000.0;
-        p.setCurrentProgram(28); // 56k stream (vivid dusk scene + active dust/grass motion)
+        p.setCurrentProgram(28); // 56k stream (active wagon animation)
         prepare(p, 48000, 512, 2);
         std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
         auto& timer = dynamic_cast<juce::Timer&>(*e);

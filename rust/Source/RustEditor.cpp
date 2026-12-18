@@ -1,4 +1,4 @@
-// rust's editor: Option 8 ("Dusk Meadow Estate — Pure ASCII-Only", Wagon.h / Wagon.Paint.h) on top (1120 x 512,
+// rust's editor: Rear three-quarter wagon (Wagon.h / Wagon.Paint.h) on top (1120 x 512,
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
 // grouped dropdown, daveydidit), 1120 x 192 single-row Murmur big-knob control deck
 // (scale 0.68, 6 equal knobs drive/crush/loss/filter/mix/output + 2 centred steppers, no section headers or dividers,
@@ -440,7 +440,7 @@ struct Editor : AudioProcessorEditor, Timer
     PresetMenu menu;
     OwnedArray<Key> arrows;
 
-    // o8 wagon visualizer
+    // rear three-quarter wagon visualizer
     rust::wagon::Engine wagon;
     rust::wagon::Painter wagonPainter { monoFace(true) };
     std::unique_ptr<rust::wagon::Grid> drawnWagon = std::make_unique<rust::wagon::Grid>();
@@ -682,7 +682,7 @@ struct Editor : AudioProcessorEditor, Timer
 
         const double desat = bypassEase(bypassRaw);
 
-        // Update o8 pure-ASCII wagon grid and repaint changed rows only (skip recompute when frozen & unchanged)
+        // Update pure-ASCII wagon grid and repaint changed rows only (skip recompute when frozen & unchanged)
         const auto m = proc.derivedParams();
         const auto sameDerived = [](const rust::macros::Derived& a, const rust::macros::Derived& b) {
             return exactlyEqual(a.preamp, b.preamp) && a.bits == b.bits && exactlyEqual(a.dither, b.dither)
