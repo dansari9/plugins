@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
-// arsonist 0.4.0: the distortion engine. No JUCE, no allocation after construction, plain doubles; the site's
+// arsonist 0.4.1: the distortion engine. No JUCE, no allocation after construction, plain doubles; the site's
 // public/dsp/arsonist-core.js is this file line for line, and both are held to the same reference vectors
 // (Tests/vectors*.json). The algorithm is described in DSP.md.
 //
@@ -19,8 +19,8 @@
 //   5 mix       0..100 %     latency-aligned (32 samples) wet/dry blend
 //   6 type      0..6         clipper curve: soft, tube, hard, fuzz, fold, rectify, crush (30 ms level-matched crossfade)
 //   7 trash     0..100 %     (0.4.0) analog degradation (post-AGC, deterministic Mulberry32 PRNG): wow/flutter, dying-battery
-//                            voltage sag & velcro sputter, torn speaker cone rattle, media wear EQ, magnetic dropouts & loose-jack
-//                            scratch, signal-gated tape hiss & damped oxide crackle
+//                            voltage sag & velcro sputter, torn speaker cone rattle, media wear EQ, signal-gated tape hiss
+//                            & damped oxide crackle (0.4.1: magnetic dropouts and loose-jack scratch removed, hiss at 1/4)
 namespace arsonist
 {
 inline constexpr int oversampling = 8, taps = 32, latency = taps; // FIR taps per phase; the engine's delay in samples
@@ -46,6 +46,8 @@ inline constexpr double xfmrDrive = 1.75, xfmrBias = 0.42;
 inline constexpr double ceilThresh = 0.88, ceilKnee = 0.26;
 // deterministic PRNG seed for Trash
 inline constexpr uint32_t rngSeed = 0xA4501731u;
+// Trash hiss level against 0.4.0's (0.4.1: a quarter, -12 dB)
+inline constexpr double hissLevel = 0.25;
 
 inline uint32_t nextU32(uint32_t& s)
 {
@@ -222,8 +224,8 @@ public:
     struct
     {
         double env = 0, energy = 0, hit = 0, peak = 0, flare = 0, swell = 0;
-        double fbFreq = 0, dropout = 0, crackle = 0, sag = 0;
-        double dropPeak = 0, cracklePeak = 0;
+        double fbFreq = 0, dropout = 0, crackle = 0, sag = 0; // dropout: always 0 since 0.4.1 (kept for the vector format)
+        double dropPeak = 0, cracklePeak = 0;                 // dropPeak: likewise always 0
     } feed;
 
     explicit Engine(double sampleRate = 48000)
@@ -306,10 +308,6 @@ public:
         svfCoeffs(1450.0, 3.5, coneA1, coneA2, coneA3, coneK);
         kFlap = 1 - std::exp(-1 / (0.004 * fs));
         svfCoeffs(1300.0, 1.4, wearBellA1, wearBellA2, wearBellA3, wearBellK);
-        dropLpG = pole(800);
-        kDropAtt = 1 - std::exp(-1 / (0.004 * fs));
-        kDropRel = 1 - std::exp(-1 / (0.018 * fs));
-        jackDecay = std::exp(-tick / (0.035 * fs));
         kNgOpen = 1 - std::exp(-tick / (0.040 * fs));
         kNgClose = 1 - std::exp(-tick / (0.100 * fs));
         hissHpG = pole(320), hissLpG = pole(7500);
@@ -345,8 +343,7 @@ public:
         trAmt = 0, trOn = false;
         phWow = 0, phFlut = 0, phAzim = 0, wowDrift = 0, flutJit = 0;
         iDraw = 0, sagNow = 0;
-        dropHold[0] = 0, dropHold[1] = 0, dropTgt[0] = 0, dropTgt[1] = 0, dropEnv[0] = 0, dropEnv[1] = 0;
-        jackBurst = 0, noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
+        noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
         feed = {};
     }
 
@@ -846,11 +843,11 @@ public:
                 // 9c, 9d, 9e, 9f, 9g per channel
                 const double cAmt = smoothstep(0.25, 1.0, ta);
                 const double thCone = 0.24 - 0.16 * cAmt;
-                const double gHiss = ngSm * (0.0018 * ta + 0.022 * ta * ta) * std::max(0.12, std::sqrt(pInHold) / 0.25);
+                // 0.4.1: hiss at a quarter of 0.4.0's level (-12 dB); x0.25 is exact, so only the level changes
+                const double gHiss = hissLevel * (ngSm * (0.0018 * ta + 0.022 * ta * ta) * std::max(0.12, std::sqrt(pInHold) / 0.25));
                 const double pCr = (8.0 + 55.0 * ta * ta) / fs;
-                const double gCr = ngSm * (0.018 * std::pow(ta, 1.6) + 0.08 * jackBurst);
+                const double gCr = ngSm * (0.018 * std::pow(ta, 1.6));
                 const double trMake = db(1.6 * ta + 1.7 * ta * ta);
-                double blockDrop = 0;
                 for (int q = 0; q < nch; ++q)
                 {
                     auto& c = ch[q];
@@ -902,16 +899,8 @@ public:
                         v = (y - c.wearHp) * wearHpG, lp = v + c.wearHp;
                         c.wearHp = lp + v, y -= lp;
                     }
-                    // 9e. Magnetic tape dropouts with Wallace spacing-loss LPF
-                    dropEnv[q] += (dropTgt[q] > dropEnv[q] ? kDropAtt : kDropRel) * (dropTgt[q] - dropEnv[q]);
-                    if (exactly(dropTgt[q], 0.0) && dropEnv[q] < 1e-6)
-                        dropEnv[q] = 0;
-                    {
-                        const double v = (y - c.dropLp) * dropLpG, lp = v + c.dropLp;
-                        c.dropLp = lp + v;
-                        y = (y * (1.0 - dropEnv[q]) + 0.42 * dropEnv[q] * lp) * trMake;
-                    }
-                    blockDrop = std::max(blockDrop, dropEnv[q]);
+                    // 9e. Trash loudness makeup (0.4.1: the magnetic dropouts that shared this stage are removed)
+                    y *= trMake;
                     // 9f. Signal-gated tape hiss & warm damped oxide crackle
                     {
                         double hs = nWhite * srNorm;
@@ -933,7 +922,6 @@ public:
                     }
                     sig[q] = y;
                 }
-                feed.dropPeak = std::max(feed.dropPeak, blockDrop);
             }
 
             // Stage 10: Transparent soft safety ceiling, latency-aligned Mix, Output trim, protective guard
@@ -976,7 +964,7 @@ private:
         double sagU = 0, sagF = 0;
         bool sagInit = false;
         double flap = 0, coneLp = 0, cone1 = 0, cone2 = 0, wearLp = 0, wearB1 = 0, wearB2 = 0, wearHp = 0;
-        double dropLp = 0, hissHp = 0, hissLp = 0, cr1 = 0, cr2 = 0, trDc = 0;
+        double hissHp = 0, hissLp = 0, cr1 = 0, cr2 = 0, trDc = 0;
     };
 
     double pole(double hz) const
@@ -1159,7 +1147,7 @@ private:
             feed.swell = 0, feed.fbFreq = 0;
         }
 
-        // Trash control: PRNG drift/dropouts, noise presence gate, crackle hold
+        // Trash control: PRNG drift, noise presence gate, crackle hold
         const bool wasTr = trOn;
         trOn = tr > 0 || trAmt > 0;
         if (trOn)
@@ -1172,37 +1160,10 @@ private:
             noiseGate += (ngTgt > noiseGate ? kNgOpen : kNgClose) * (ngTgt - noiseGate);
             if (exactly(ngTgt, 0.0) && noiseGate < 1e-5)
                 noiseGate = 0;
-            const double dt = tick / fs;
-            for (int q = 0; q < 2; ++q)
-            {
-                dropHold[q] = std::max(0.0, dropHold[q] - dt);
-                if (dropHold[q] <= 0.0)
-                    dropTgt[q] = 0.0;
-            }
-            const double dAmt = smoothstep(0.20, 1.0, trAmt);
-            const double uTrig = next01(rng), uDepth = next01(rng), uDur = next01(rng), uSide = next01(rng);
-            const double rate = 0.25 + 4.25 * dAmt * dAmt;
-            if (dAmt > 0 && noiseGate > 0.05 && uTrig < rate * dt)
-            {
-                const double dip = (0.18 + 0.72 * dAmt) * (0.45 + 0.55 * uDepth);
-                const double dur = 0.015 + 0.095 * uDur;
-                if (uSide < 0.70)
-                {
-                    dropTgt[0] = std::max(dropTgt[0], dip), dropTgt[1] = std::max(dropTgt[1], dip);
-                    dropHold[0] = std::max(dropHold[0], dur), dropHold[1] = std::max(dropHold[1], dur);
-                }
-                else
-                {
-                    const int s = uSide < 0.85 ? 0 : 1;
-                    dropTgt[s] = std::max(dropTgt[s], dip), dropTgt[1 - s] = std::max(dropTgt[1 - s], 0.35 * dip);
-                    dropHold[s] = std::max(dropHold[s], dur), dropHold[1 - s] = std::max(dropHold[1 - s], dur);
-                }
-                if (trAmt > 0.55)
-                    jackBurst = std::max(jackBurst, 0.6 * dAmt);
-            }
-            jackBurst *= jackDecay;
-            if (jackBurst < 1e-4)
-                jackBurst = 0;
+            // 0.4.1: the magnetic dropouts (and their loose-jack bursts) are removed. Their four draws per tick stay, so the
+            // PRNG stream, and with it the wow drift, flutter, cone flap, hiss and crackle, is the same as 0.4.0's.
+            for (int k = 0; k < 4; ++k)
+                (void) next01(rng);
             crackleHold = std::max(crackleNow, crackleHold * crackleDecay);
             if (crackleHold < 1e-5)
                 crackleHold = 0;
@@ -1212,10 +1173,9 @@ private:
             {
                 c.flap = flush(c.flap), c.coneLp = flush(c.coneLp), c.cone1 = flush(c.cone1), c.cone2 = flush(c.cone2);
                 c.wearLp = flush(c.wearLp), c.wearB1 = flush(c.wearB1), c.wearB2 = flush(c.wearB2), c.wearHp = flush(c.wearHp);
-                c.dropLp = flush(c.dropLp), c.hissHp = flush(c.hissHp), c.hissLp = flush(c.hissLp);
+                c.hissHp = flush(c.hissHp), c.hissLp = flush(c.hissLp);
                 c.cr1 = flush(c.cr1), c.cr2 = flush(c.cr2), c.trDc = flush(c.trDc);
             }
-            feed.dropout = std::max(dropEnv[0], dropEnv[1]);
             feed.crackle = crackleHold;
             feed.cracklePeak = std::max(feed.cracklePeak, crackleHold);
             feed.sag = sagNow;
@@ -1224,14 +1184,13 @@ private:
         {
             if (wasTr)
             {
-                iDraw = 0, sagNow = 0, jackBurst = 0, noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
-                dropHold[0] = 0, dropHold[1] = 0, dropTgt[0] = 0, dropTgt[1] = 0, dropEnv[0] = 0, dropEnv[1] = 0;
+                iDraw = 0, sagNow = 0, noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
                 for (auto& c : ch)
                 {
                     c.wfRing.fill(0);
                     c.sagU = 0, c.sagF = 0, c.sagInit = false;
                     c.flap = 0, c.coneLp = 0, c.cone1 = 0, c.cone2 = 0, c.wearLp = 0, c.wearB1 = 0, c.wearB2 = 0, c.wearHp = 0;
-                    c.dropLp = 0, c.hissHp = 0, c.hissLp = 0, c.cr1 = 0, c.cr2 = 0, c.trDc = 0;
+                    c.hissHp = 0, c.hissLp = 0, c.cr1 = 0, c.cr2 = 0, c.trDc = 0;
                 }
             }
             feed.dropout = 0, feed.crackle = 0, feed.sag = 0;
@@ -1275,11 +1234,11 @@ private:
     double srNorm = 1, kWowDrift = 0, wowDriftGain = 0, kFlutJit = 0, flutJitGain = 0;
     double kDrawAtt = 0, kDrawRel = 0, coneLpG = 0, coneA1 = 0, coneA2 = 0, coneA3 = 0, coneK = 0, kFlap = 0;
     double wearLpG = 0, wearBellA1 = 0, wearBellA2 = 0, wearBellA3 = 0, wearBellK = 0, wearBellGain = 0, wearHpG = 0;
-    double dropLpG = 0, kDropAtt = 0, kDropRel = 0, jackDecay = 0, kNgOpen = 0, kNgClose = 0;
+    double kNgOpen = 0, kNgClose = 0;
     double hissHpG = 0, hissLpG = 0, crA1 = 0, crA2 = 0, crA3 = 0, crK = 0, crackleDecay = 0;
     double phWow = 0, phFlut = 0, phAzim = 0, wowDrift = 0, flutJit = 0;
-    double iDraw = 0, sagNow = 0, dropHold[2] {}, dropTgt[2] {}, dropEnv[2] {};
-    double jackBurst = 0, noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
+    double iDraw = 0, sagNow = 0;
+    double noiseGate = 0, ngSm = 0, crackleHold = 0, crackleNow = 0;
     // Type crossfade
     double fadeStep = 0, mkDecay = 0, mkG = 0, fade = 1, mk = 1, lm = 0, fsA = 0, fqA = 0, fsB = 0, fqB = 0;
     double srel[2] {}, sbias[2] {}, sdc[2] {}, sog[2] {}, sw[2] {}, sm[2] {};

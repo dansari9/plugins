@@ -42,7 +42,7 @@ struct Grid
 struct Fx
 {
     double feedback = 0, fuel = 0, mix = 1, swell = -1;
-    double trash = 0, fbFreq = -1, dropout = -1, crackle = -1, sag = -1;
+    double trash = 0, fbFreq = -1, dropout = -1, crackle = -1, sag = -1; // dropout: ignored since 0.4.1 (kept for the golden format)
 };
 
 namespace detail {
@@ -248,15 +248,9 @@ public:
         const bool idle = ! swellLive && ! swellNan;
         const double swell = swellLive ? clamp(fx->swell, 0, 1) : (swellNan ? 0.0 : 0.50 + 0.34 * sin(t * 2.3 - 1.1) + 0.16 * sin(t * 5.7 + 0.6));
         const double fbFreq = (fx != nullptr && fx->fbFreq == fx->fbFreq && fx->fbFreq >= 0) ? clamp(fx->fbFreq, 0, 1) : 0.5;
-        double sag = 0.0, drop = 0.0, crack = 0.0;
+        double sag = 0.0, crack = 0.0; // 0.4.1: no dropout flicker (the engine's magnetic dropouts are removed); fx.dropout is ignored
         if (fx != nullptr && fx->sag == fx->sag && fx->sag >= 0) sag = clamp(fx->sag, 0, 1);
         else if (tr > 0 && idle) sag = smooth(0.08, 1.0, tr) * (0.32 + 0.38 * (0.5 + 0.5 * sin(t * 2.1 + 0.9 * sin(t * 0.77))) + 0.18 * (0.5 + 0.5 * sin(t * 6.3 + 1.4)));
-        if (fx != nullptr && fx->dropout == fx->dropout && fx->dropout >= 0) drop = clamp(fx->dropout, 0, 1);
-        else if (tr > 0 && idle)
-        {
-            const double dAmt = smooth(0.15, 1.0, tr);
-            drop = smooth(0.76 - 0.34 * dAmt, 0.96, hash2((int) std::floor(t * (3.0 + 5.0 * dAmt)), 77)) * (0.45 + 0.55 * dAmt);
-        }
         if (fx != nullptr && fx->crackle == fx->crackle && fx->crackle >= 0) crack = clamp(fx->crackle, 0, 1);
         else if (tr > 0 && idle)
         {
@@ -608,8 +602,8 @@ public:
                 w.bg[o] += rint(atmosphere * 68), w.bg[o + 1] += rint(atmosphere * 24), w.bg[o + 2] += rint(atmosphere * 9);
             }
         }
-        // [fx] 0.4.0 trash: dying-battery voltage sag, physical weathering, magnetic dropout flicker & crackle sparks
-        if (tr > 0 || sag > 0 || drop > 0 || crack > 0)
+        // [fx] 0.4.0 trash: dying-battery voltage sag, physical weathering & crackle sparks (0.4.1: the dropout flicker, C, is gone)
+        if (tr > 0 || sag > 0 || crack > 0)
         {
             const auto clampInt = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
             // A. Dying-battery voltage sag & window filament sputter
@@ -690,51 +684,6 @@ public:
                     }
                 }
             }
-            // C. Magnetic tape dropout scanline flicker & horizontal tracking slip
-            if (drop > 0.03)
-            {
-                const int dropTick = (int) std::floor(t * 20.0);
-                const double thresh = 0.20 + 0.62 * drop;
-                for (int r = 3; r < rows; ++r)
-                {
-                    const double hBand = hash2(r / 3, dropTick);
-                    const double hRow = hash2(r, dropTick + 13);
-                    const double bandMask = (hBand < thresh ? 1.0 : 0.0) * (0.55 + 0.45 * hRow);
-                    if (bandMask <= 0) continue;
-                    const double fade = 1.0 - 0.86 * drop * bandMask;
-                    const int shift = (drop > 0.25 && hBand < thresh * 0.72) ? ((hRow < 0.5 ? -1 : 1) * (drop > 0.62 ? 2 : 1)) : 0;
-                    const int baseI = r * cols;
-                    if (shift != 0)
-                    {
-                        std::memcpy(w.rowG, G + baseI, (size_t) cols);
-                        std::memcpy(w.rowExp, w.exposed + baseI, (size_t) cols);
-                        std::memcpy(w.rowInk, w.ink + baseI * 3, (size_t) (cols * 3) * sizeof(double));
-                        std::memcpy(w.rowBg, w.bg + baseI * 3, (size_t) (cols * 3) * sizeof(double));
-                    }
-                    for (int c = 0; c < cols; ++c)
-                    {
-                        const int i = baseI + c, o = i * 3;
-                        if (shift != 0)
-                        {
-                            const int sc = clampInt(c - shift, 0, cols - 1);
-                            G[i] = w.rowG[sc], w.exposed[i] = w.rowExp[sc];
-                            w.ink[o] = w.rowInk[sc * 3], w.ink[o + 1] = w.rowInk[sc * 3 + 1], w.ink[o + 2] = w.rowInk[sc * 3 + 2];
-                            w.bg[o] = w.rowBg[sc * 3], w.bg[o + 1] = w.rowBg[sc * 3 + 1], w.bg[o + 2] = w.rowBg[sc * 3 + 2];
-                        }
-                        for (int ch = 0; ch < 3; ++ch)
-                        {
-                            w.ink[o + ch] = 13.0 + (w.ink[o + ch] - 13.0) * fade;
-                            w.bg[o + ch] = 13.0 + (w.bg[o + ch] - 13.0) * fade;
-                        }
-                        if (drop * bandMask > 0.52)
-                        {
-                            const double hE = hash2(c * 5 + r, dropTick + 31);
-                            if (hE < 0.55 * drop) G[i] = 0;
-                            else if (G[i] != 0 && hE < 0.85) G[i] = hE > 0.70 ? S.dot : S.period;
-                        }
-                    }
-                }
-            }
             // D. Live crackle sparks & torn-speaker timber edge shudder
             if (crack > 0.04)
             {
@@ -804,8 +753,6 @@ private:
         double ink[cells * 3], bg[cells * 3];
         double veil[cells]; // [fx] fuel: how much of the fire's scattered light the heavy smoke keeps back
         std::uint8_t exposed[cells], blurA[cells], blurB[cells];
-        std::uint8_t rowG[cols], rowExp[cols]; // [fx] trash: row scratch for dropout horizontal shift
-        double rowInk[cols * 3], rowBg[cols * 3];
         float lattice[64 * 40];
     };
 

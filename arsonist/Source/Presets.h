@@ -34,7 +34,7 @@ inline constexpr Preset presets[numPresets] {
     { "forge stack", { 68, 72, 0, 100, 55, 85, 4, 25 } }, // wavefold + full feedback + bright tone
     { "attic tape", { 28, 44, 0, 0, 45, 100, 1, 32 } }, // worn cassette warmth
     { "dying battery", { 72, 58, 0, 20, 60, 100, 3, 74 } }, // starved velcro fuzz sputter & sag
-    { "torn cone", { 65, 40, 0, 30, 80, 100, 2, 88 } }, // ripped speaker rattle & dropouts
+    { "torn cone", { 65, 40, 0, 30, 80, 100, 2, 88 } }, // ripped speaker rattle
     { "ash & wire", { 82, 52, 0, 80, 90, 95, 3, 100 } }, // full analog wreckage
 };
 // The types' list: every type once, by what it does (the site's typeGroups).

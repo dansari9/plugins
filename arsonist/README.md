@@ -1,6 +1,6 @@
 # arsonist
 
-Distortion, by daveydidit. Version 0.4.0. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
+Distortion, by daveydidit. Version 0.4.1. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
 Linux, AU and VST3 on macOS.
 
 Eight controls: **type** (seven curves: soft, tube, hard, fuzz, fold, rectify, crush, grouped smooth / sharp / strange),
@@ -8,7 +8,7 @@ Eight controls: **type** (seven curves: soft, tube, hard, fuzz, fold, rectify, c
 saturator bloom), **fat** (transformer flux hysteresis, 8x Class-A Triode ADAA, mono-safe sub/chest/air weight, parallel
 NY density & stereo width), **tone** (coupled pre-clipper voicing, damped speaker LPF, Baxandall tilt & cab/presence
 bells), **trash** (analog tape wow/flutter, dying-battery sag & velcro sputter, torn speaker cone rattle, wear EQ,
-magnetic dropouts, signal-gated hiss & crackle), **mix** (the input against the rest) and **output**. The level coming
+signal-gated hiss & crackle), **mix** (the input against the rest) and **output**. The level coming
 out follows the level going in whatever the settings, so turning them up changes the sound and not the volume. Twenty
 factory presets in five groups (warm, crunch, burn, thick, wreck).
 
@@ -18,7 +18,8 @@ version 3). 0.3.1 removed the header peak meter. 0.3.2 removed the header output
 **feedback**, **fat**, and **tone** for bolder analog character, adds **trash** (index 7, ParameterID version 4,
 `stateVersion` 4; v1–v3 sessions load with `trash = 0`), replaces the straight chimney beam with billowing turbulent
 chimney smoke/fire, adds live Trash analog decay visuals driven by engine `Feed` telemetry, and appends eight presets
-(groups `thick` and `wreck`).
+(groups `thick` and `wreck`). 0.4.1 removes trash's magnetic dropouts (with their loose-jack crackle bursts and the
+cabin's dropout flicker) and lowers its tape hiss to a quarter (-12 dB); everything else in trash is unchanged.
 
 The editor (`Source/ArsonistEditor.cpp`, 1120 x 886, resizable 50-200 %) is the cabin (`Source/Cabin.h`, drawn from the
 seven continuous parameters and live engine telemetry: feedback erupts billowing curling smoke and wild fire from the
