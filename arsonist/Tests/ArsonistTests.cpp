@@ -1744,7 +1744,9 @@ static void testEditor()
     moved("fuel", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 1.0, 1, -1 }, 0.3);
     moved("mix", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 0.0, -1 }, 1.0);
     moved("trash (idle)", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, -1, 0, 0.8 }, 0.5);
-    moved("trash dropout", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.85, 0.0, 0.0 }, 0.5);
+    check(difference(picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.85, 0.0, 0.0 }),
+                     picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.0, 0.0, 0.0 }), cabin) == 0,
+          "0.4.1: dropout telemetry no longer moves the cabin (trash has no magnetic dropouts)");
     moved("trash crackle", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.0, 0.9, 0.0 }, 0.3);
     moved("trash sag", { 0.5, 0.5, 0, 0.3, 0, 2.0, 0, 0, 1, 0, 0, 0.6, 0.5, 0.0, 0.0, 0.8 }, 0.5);
     check(difference(picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 0.0 }), picture({ 0.5, 0.5, 0, 0.3, 0, 2.0, 1.0, 0, 1, 1.0 }), cabin) > 0.05, "and the chimney plume answers to the engine's swell");

@@ -220,7 +220,8 @@ int main(int argc, char** argv)
         }
         failed += differ != 0;
         std::printf("%s fx neutral   %d grids at feedback 0, fuel 0, mix 1 against the plain cabin: %d differ\n", differ == 0 ? "ok  " : "FAIL", compared, differ);
-        // each knob, swell, and trash telemetry move the picture; mix 0 is the cabin at drive 0; header rows 0..1 stay clear
+        // each knob, swell, and trash telemetry move the picture (0.4.1: except dropout, which no longer draws anything);
+        // mix 0 is the cabin at drive 0; header rows 0..1 stay clear
         const auto shot = [&](double feedback, double fuel, double mix, double swell, double trash = 0, double drop = -1, double crack = -1, double sag = -1, double fbFreq = -1) {
             Fx fx;
             fx.feedback = feedback, fx.fuel = fuel, fx.mix = mix, fx.swell = swell;
@@ -244,7 +245,7 @@ int main(int argc, char** argv)
         const double own = 0.50 + 0.34 * std::sin(3.75 * 2.3 - 1.1) + 0.16 * std::sin(3.75 * 5.7 + 0.6);
         const Grid free = shot(0.7, 0.3, 1, -1);
         const bool stands = sameGrid(free, shot(0.7, 0.3, 1, own));
-        const bool ok = a > 120 && b > 300 && c > 300 && d > 50 && eTr > 500 && eDr > 200 && eCr > 20 && eSg > 1000 && plumeSpread > 60 && headerHit == 0 && dry && stands;
+        const bool ok = a > 120 && b > 300 && c > 300 && d > 50 && eTr > 500 && eDr == 0 && eCr > 20 && eSg > 1000 && plumeSpread > 60 && headerHit == 0 && dry && stands;
         failed += ! ok;
         std::printf("%s fx knobs     changed: fb %d (spread %d), fuel %d, mix %d, swell %d, trash %d, drop %d, crack %d, sag %d; headClear %d; dry %d; swell-standin %d\n",
                     ok ? "ok  " : "FAIL", a, plumeSpread, b, c, d, eTr, eDr, eCr, eSg, (int) (headerHit == 0), (int) dry, (int) stands);

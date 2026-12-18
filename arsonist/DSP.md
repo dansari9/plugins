@@ -27,7 +27,7 @@ One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, plain d
 | `fuel` | 4 | 2 | 0 .. 100 % | 0 | shown as **Fat**: pre-thump, transformer flux hysteresis, 8x Class-A Triode ADAA, mono-safe sub/chest/air weight, parallel NY crush & mono-safe width |
 | `mix` | 5 | 2 | 0 .. 100 % | 100 | latency-aligned (32 samples) wet/dry blend |
 | `type` | 6 | 3 | 0 .. 6 (choice) | 0 (`soft`) | curve shape: `soft`, `tube`, `hard`, `fuzz`, `fold`, `rectify`, `crush` |
-| `trash` | 7 | 4 | 0 .. 100 % | 0 | 0.4.0. Analog degradation post-AGC: tape wow/flutter, dying-battery sag & velcro sputter, cone rattle, wear EQ, dropouts, signal-gated hiss & crackle |
+| `trash` | 7 | 4 | 0 .. 100 % | 0 | 0.4.0. Analog degradation post-AGC: tape wow/flutter, dying-battery sag & velcro sputter, cone rattle, wear EQ, signal-gated hiss & crackle (0.4.1: dropouts removed, hiss at 1/4) |
 
 Continuous parameters snap to `0.1`; `type` is an integer choice `0..6`. `ParameterID` versions (`1, 1, 1, 2, 2, 2, 3, 4`)
 preserve AU parameter ordering across releases. State is version `4` (`<ARSONIST>`); v1, v2 and v3 sessions and A/B slots
@@ -183,13 +183,13 @@ sample, bit-identical in C++ `uint32_t` and JS `Math.imul`/`>>> 0`):
   triggers randomized cone-flap excitation through a `1450 Hz` (`Q = 3.5`) SVF bandpass resonator (`cAmt = smoothstep(0.25, 1, tr)`).
 - **9d. Media wear EQ.** Oxide LPF (`18.5 kHz -> 3.6 kHz`), broken-cab `1.3 kHz` (`Q = 1.4`) bell (`+2.6 tr^1.5` dB), and
   gentle `20 -> 40 Hz` sub HPF preserving kick weight.
-- **9e. Magnetic tape dropouts, loose-jack scratch & Trash makeup.** Poisson tick events (`(0.25 + 4.25 dAmt^2) * tick/fs`)
-  dip gain smoothly (`4 ms` attack, `18 ms` release) while crossfading into an `800 Hz` Wallace spacing-loss LPF (`0.42`
-  floor), followed by smooth Trash loudness makeup `trMake = db(1.6 tr + 1.7 tr^2)` keeping `drums__trash100` within
-  `-1.51 LUFS` of `trash = 0`. Rare loose-jack bursts at `tr > 0.5` transiently inject extra oxide crackle.
+- **9e. Trash makeup.** Smooth Trash loudness makeup `trMake = db(1.6 tr + 1.7 tr^2)` (tuned in 0.4.0 to keep
+  `drums__trash100` within `-1.51 LUFS` of `trash = 0` with dropouts in place). 0.4.1 removes the magnetic tape dropouts
+  and loose-jack bursts that shared this stage; their four PRNG draws per tick remain, so every other Trash random stream
+  is the same as 0.4.0's. Without the dips, trash 100 runs about `0.7 dB` louder (RMS, drum-and-bass test signal).
 - **9f. Signal-gated tape hiss & damped oxide crackle.** Noise gate `ngSm` follows input presence (`env > 0.0012`,
   `40 ms` open, `100 ms` close) so silence decays cleanly to exact zero. Hiss (`320–7500 Hz` band-limited,
-  `srNorm = sqrt(fs/48000)`) and Poisson crackle impulses damped through a `2.4 kHz` (`Q = 1.8`) SVF bandpass add authentic
+  `srNorm = sqrt(fs/48000)`, at `hissLevel = 0.25` of 0.4.0's level since 0.4.1, i.e. `-12 dB`) and Poisson crackle impulses damped through a `2.4 kHz` (`Q = 1.8`) SVF bandpass add authentic
   analog surface noise.
 - **9g. Post-Trash 14 Hz DC block.**
 
@@ -213,7 +213,7 @@ AudioWorklet):
 - `peak`: output peak since last readout.
 - `swell`: feedback bloom intensity (`clamp(sqrt(pFb) / 0.55, 0, 1)`, 0 when feedback is off).
 - `fbFreq` (0.4.0): normalized pitch-tracked feedback frequency `log2(fcFb / 140) / log2(720 / 140)`, `0..1`.
-- `dropout` (0.4.0): peak magnetic tape dropout depth in Trash (`0..1`).
+- `dropout` (0.4.0): always `0` since 0.4.1 (the dropouts are removed); kept so the vector and golden formats stay the same.
 - `crackle` (0.4.0): instantaneous cone-rattle / oxide-crackle activity (`0..1`).
 - `sag` (0.4.0): dying-battery rail sag depth (`0..1`).
 
