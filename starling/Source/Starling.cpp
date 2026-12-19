@@ -12,11 +12,12 @@ namespace
 const char* const ids[] { "mix", "output", "size", "sizeSync", "density", "position", "scatter", "pitch",
     "pitchMode", "trigger", "reverbOn", "reverb", "oversample", "freeze", "motion", "texture", "bloom", "chaos",
     "scan", "lock", "heads", "harmony", "shape", "tilt", "reverse", "detune", "scale", "drop", "repeat", "band",
-    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap", "backwards", "detuneSpread" };
+    "centre", "spectra", "space", "width", "feedback", "filter", "sprayDir", "onset", "pitchSnap", "backwards", "detuneSpread",
+    "voicing", "shimmer" };
 enum { Mix, Output, Size, SizeSync, Density, Position, Scatter, Pitch, PitchMode, Trigger, ReverbOn, ReverbAmount,
        Oversample, Freeze, Motion, Texture, Bloom, Chaos,
        Scan, Lock, Heads, Harmony, Shape, Tilt, Reverse, Detune, Scale, Drop, Repeat, Band, Centre, Spectra, Space,
-       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap, Backwards, DetuneSpread };
+       Width, Feedback, Filter, SprayDir, OnsetMode, PitchSnap, Backwards, DetuneSpread, Voicing, Shimmer };
 static_assert(std::size(ids) == starling::numParams);
 constexpr double pi = MathConstants<double>::pi;
 struct Travel
@@ -28,11 +29,19 @@ struct Travel
 };
 constexpr Travel sizeTravel { 0.5, 4000, 0.762, true };
 int pick(double travel, int count) { return jlimit(0, count - 1, roundToInt(travel * (count - 1))); }
-int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : i < starling::numParamsV3 ? 3 : i < starling::numParamsV4 ? 4 : 5; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's, 0.5.0's, 0.5.4's
+int hint(int i) { return i < starling::numParamsV1 ? 1 : i < starling::numParamsV2 ? 2 : i < starling::numParamsV3 ? 3 : i < starling::numParamsV4 ? 4 : i < starling::numParamsV5 ? 5 : 6; } // the ParameterID version: 0.1.0's, 0.2's, 0.4.2's, 0.5.0's, 0.5.4's, 0.6.0's
 bool whole(double st) { return std::abs(st - std::round(st)) < .005; } // a pitch on a semitone
 int syncIndex(double n) { return pick(std::pow(n, 1.6), starling::numNotes); }
 float overlapOf(float density) { return 1 + 15 * (density - 1) / 63; }
 double densityFromOverlap(double overlap) { return 1 + (overlap - 1) * 63 / 15; }
+// 0.6.0 Bloom: the same knobs in musical ranges (the site's starling-core.js has the same). Size: 1/16 .. 2 bars in notes
+// (1/4 in the middle), 40 ms .. 4 s in time (400 ms in the middle); position: 1/16, 1/8, 1/4, 1/2, 1 or 2 bars behind in
+// notes; density: x4 .. x16 overlap; scatter ("smear"): a cubic share of a beat in notes, of 500 ms in time.
+int bloomSizeNote(double n) { return 4 + roundToInt(jlimit(0.0, 1.0, n) * 12); }
+double bloomFreeMs(double n) { return 40 * std::pow(100.0, jlimit(0.0, 1.0, n)); }
+int bloomPositionNote(double position) { static constexpr int notes[] { 4, 7, 10, 13, 15, 16 }; return notes[roundToInt(jlimit(0.0, 1.0, position / 4000) * 5)]; }
+double bloomOverlap(double density) { return 4 + 12 * (density - 1) / 63; }
+double bloomSmear(double scatter) { return std::pow(jlimit(0.0, 1.0, scatter / 100), 3.0); }
 String msText(double ms) { return ms >= 1000 ? String(ms / 1000, 1) + " s" : String(ms, ms < 10 ? 2 : ms < 100 ? 1 : 0) + " ms"; }
 AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& self)
 {
@@ -51,31 +60,44 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
     auto toggle = [](int i, const char* name, bool def) { return std::make_unique<AudioParameterBool>(ParameterID { ids[i], hint(i) }, name, def); };
     const auto percent = [](float v) { return String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1) + "%"; };
     const auto bipolar = [](float v) { return (v > 0 ? "+" : "") + String(v, std::abs(v - std::round(v)) < .05f ? 0 : 1); };
-    const auto sizeText = [&self](float v) { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f ? String(starling::noteNames[syncIndex(sizeTravel.to(v))]) : msText(v); };
+    const auto bloom = [&self] { return self.apvts.getRawParameterValue("voicing")->load() > .5f; };
+    const auto sizeText = [&self, bloom](float v) {
+        const bool notes = self.apvts.getRawParameterValue("sizeSync")->load() < .5f;
+        if (bloom()) return notes ? String(starling::noteNames[bloomSizeNote(sizeTravel.to(v))]) : msText(bloomFreeMs(sizeTravel.to(v)));
+        return notes ? String(starling::noteNames[syncIndex(sizeTravel.to(v))]) : msText(v); };
     const auto sync = [&self] { return self.apvts.getRawParameterValue("sizeSync")->load() < .5f; };
     const auto perQuarter = [&self] { return jmax(1, roundToInt(self.apvts.getRawParameterValue("density")->load() / 2)); };
-    return { num(Mix,"Mix",0,100,100,.1f,{},percent),
-        num(Output,"Output",-24,12,0,.1f,{},[](float v) { return String(v,1) + " dB"; }),
-        num(Size,"Size",.5f,4000,51.78f,.01f,sizeTravel,sizeText),
+    // 0.6.0: the defaults are preset 20 (bloom); sessions saved before 0.6.0 load as Dust with 0.5.4's defaults (applyParams).
+    return { num(Mix,"Mix",0,100,50,.1f,{},percent),
+        num(Output,"Output",-24,12,3.6f,.1f,{},[](float v) { return String(v,1) + " dB"; }),
+        num(Size,"Size",.5f,4000,681.93f,.01f,sizeTravel,sizeText),
         choice(SizeSync,"Size Mode",{"sync","free"},0),
         // In sync the engine plays whole grains per quarter and a position quantised to them: say so.
         // Overlap lock reads density as x1-x16 grains per size: say so.
-        num(Density,"Density",1,64,24,.1f,Travel {1,64,1.26,false},[sync,&self](float v) {
+        num(Density,"Density",1,64,22,.1f,Travel {1,64,1.26,false},[sync,bloom,&self](float v) {
+            if (bloom()) // 0.6.0 Bloom: x4 .. x16 grains per size, always
+            {
+                const double overlap = bloomOverlap(v);
+                return String::fromUTF8("×") + String(overlap, std::abs(overlap - std::round(overlap)) < .05 ? 0 : 1);
+            }
             if (roundToInt(self.apvts.getRawParameterValue("lock")->load()) == 1)
             {
                 const float overlap = overlapOf(v);
                 return String::fromUTF8("×") + String(overlap, std::abs(overlap - std::round(overlap)) < .05f ? 0 : 1);
             }
             return sync() ? String(jmax(1,roundToInt(v/2)))+"/beat" : String(v,std::abs(v-std::round(v))<.05f?0:1)+"/s"; }),
-        num(Position,"Position",0,4000,1200,.1f,{},[sync,perQuarter](float v) { const int q=perQuarter(); return sync() ? String(std::round(v*q/125)*.25/q,2)+" beats" : msText(v); }),
-        num(Scatter,"Scatter",0,100,45,.1f,{},percent),
+        num(Position,"Position",0,4000,800,.1f,{},[sync,perQuarter,bloom](float v) {
+            if (bloom() && sync()) return String(starling::noteNames[bloomPositionNote(v)]);
+            const int q=perQuarter(); return sync() ? String(std::round(v*q/125)*.25/q,2)+" beats" : msText(v); }),
+        num(Scatter,"Scatter",0,100,45,.1f,{},[percent,bloom,sync,&self](float v) { // Bloom: the smear, in ms at the host's tempo
+            return bloom() ? msText(bloomSmear(v) * (sync() ? 60000.0 / self.feed.tempo.load() : 500.0)) : percent(v); }),
         // Pitch snap semi: the pitch plays and reads as its nearest semitone.
-        num(Pitch,"Pitch",-48,48,12,.01f,{},[&self](float v) { if (self.apvts.getRawParameterValue("pitchSnap")->load() < .5f) v = std::round(v);
+        num(Pitch,"Pitch",-48,48,0,.01f,{},[&self](float v) { if (self.apvts.getRawParameterValue("pitchSnap")->load() < .5f) v = std::round(v);
                                                                 return (v>0?"+":"")+String(v,std::abs(v-std::round(v))<.005f?0:2)+" st"; }),
         choice(PitchMode,"Pitch Mode",{"shift","tape"},0),
         choice(Trigger,"Trigger",{"clock","transient","sidechain"},0),
         toggle(ReverbOn,"Reverb On",true),
-        num(ReverbAmount,"Reverb",0,100,30,.1f,{},percent),
+        num(ReverbAmount,"Reverb",0,100,25,.1f,{},percent),
         choice(Oversample,"Oversample",{"off","2x","4x","8x"},1),
         toggle(Freeze,"Freeze",false),
         num(Motion,"Motion",0,100,0,.1f,{},percent),num(Texture,"Texture",0,100,0,.1f,{},percent),
@@ -101,7 +123,10 @@ AudioProcessorValueTreeState::ParameterLayout layout(const StarlingProcessor& se
         choice(OnsetMode,"Onset",{"ramp","full"},0),
         choice(PitchSnap,"Pitch Snap",{"semi","free"},0),
         toggle(Backwards,"Reverse all",false),
-        num(DetuneSpread,"Detune",0,10,0,.01f,{},[](float v) { return String::fromUTF8("±") + String(v, 1) + "c"; }) };
+        num(DetuneSpread,"Detune",0,10,0,.01f,{},[](float v) { return String::fromUTF8("±") + String(v, 1) + "c"; }),
+        // 0.6.0: Bloom (musical ranges, overlap clock, octave shimmer, low cut) or Dust (0.5.4's engine, which every older session keeps).
+        choice(Voicing,"Voicing",{"dust","bloom"},1),
+        num(Shimmer,"Shimmer",0,100,25,.1f,{},percent) };
 }
 
 std::optional<double> number(const String& t) // the whole text is one finite number (C locale); else nothing
@@ -126,7 +151,7 @@ std::optional<float> StarlingProcessor::parse(const String& id, const String& ty
     const auto word = t.initialSectionContainingOnly("abcdefghijklmnopqrstuvwxyz#"), rest = t.substring(word.length());
     const auto digits = rest.initialSectionContainingOnly("+-.0123456789"), unit = rest.substring(digits.length());
     const auto v = number(digits);
-    const bool sync = apvts.getRawParameterValue("sizeSync")->load() < .5f;
+    const bool sync = apvts.getRawParameterValue("sizeSync")->load() < .5f, bloomed = apvts.getRawParameterValue("voicing")->load() > .5f;
     const double beat = 60000.0 / feed.tempo.load(), beats = sync ? 500 : beat; // ms; sync shows 500 ms beats
     const auto in = [&](std::initializer_list<std::pair<const char*, double>> units) -> std::optional<double> {
         if (v && word.isEmpty()) for (auto [u, k] : units) if (unit == u) return *v * k;
@@ -163,12 +188,32 @@ std::optional<float> StarlingProcessor::parse(const String& id, const String& ty
         case Filter: out = t == "off" ? 0.0 : prefixed("lp", "hp"); break;
         case Tilt: out = prefixed("pluck", "swell"); break;
         case Density:
-            if (v && ((word == "x" && unit.isEmpty()) || (word.isEmpty() && (unit == "x"
+            if (bloomed && v && ((word == "x" && unit.isEmpty()) || (word.isEmpty() && (unit == "x" || unit.isEmpty()))))
+                out = 1 + (*v - 4) * 63 / 12; // Bloom: x4 .. x16
+            else if (v && ((word == "x" && unit.isEmpty()) || (word.isEmpty() && (unit == "x"
                   || (unit.isEmpty() && roundToInt(apvts.getRawParameterValue("lock")->load()) == 1)))))
                 out = densityFromOverlap(*v);
             else out = in({ { "", sync ? 2 : 1 }, { "/s", 1 }, { "hz", 1 }, { "/beat", 2 }, { "/b", 2 } });
             break; // grains/s; a beat holds two
-        case Position: out = in({ { "", sync ? 500 : 1 }, { "ms", 1 }, { "s", 1000 }, { "b", beats }, { "beat", beats }, { "beats", beats }, { "bar", 4 * beats }, { "bars", 4 * beats } }); break;
+        case Position:
+        {
+            if (bloomed && sync) // Bloom in notes: the nearest of 1/16, 1/8, 1/4, 1/2, 1 bar, 2 bars (whole notes, or a time at the tempo)
+            {
+                const auto den = unit.substring(1).initialSectionContainingOnly("0123456789");
+                const auto bars = in({ { "bar", 1 }, { "bars", 1 } }), ms = in({ { "ms", 1 }, { "s", 1000 } });
+                const double w = bars ? *bars : v && word.isEmpty() && unit.startsWithChar('/') && den.getIntValue() > 0 ? *v / den.getIntValue() : ms ? *ms / 4 / beat : 0;
+                if (w > 0)
+                {
+                    static constexpr double wholes[] { 1 / 16.0, 1 / 8.0, 1 / 4.0, 1 / 2.0, 1, 2 };
+                    int k = 0;
+                    for (int j = 1; j < 6; ++j) if (std::abs(std::log(w / wholes[j])) < std::abs(std::log(w / wholes[k]))) k = j;
+                    out = 800.0 * k;
+                }
+                break;
+            }
+            out = in({ { "", sync ? 500 : 1 }, { "ms", 1 }, { "s", 1000 }, { "b", beats }, { "beat", beats }, { "beats", beats }, { "bar", 4 * beats }, { "bars", 4 * beats } });
+            break;
+        }
         case Size:
         {
             // A note value in whole notes (1/8, 1/8t, 1/4d, 1/4., 1 bar, 2 bars); sync takes the nearest one, also to a time.
@@ -178,6 +223,18 @@ std::optional<float> StarlingProcessor::parse(const String& id, const String& ty
                 : v && word.isEmpty() && unit.startsWithChar('/') && den.getIntValue() > 0 && (dot.isEmpty() || dot == "t" || dot == "d" || dot == ".")
                     ? std::optional(*v / den.getIntValue() * (dot == "t" ? 2 / 3.0 : dot.isEmpty() ? 1 : 1.5)) : std::nullopt;
             const auto ms = in({ { "", 1 }, { "ms", 1 }, { "s", 1000 } });
+            if (bloomed) // Bloom: 1/16 .. 2 bars in notes, 40 ms .. 4 s in time, back to the knob's travel
+            {
+                if (!sync) { if (const double t = whole ? *whole * 4 * beat : ms ? *ms : 0; t > 0) out = sizeTravel.from(jlimit(0.0, 1.0, std::log(t / 40) / std::log(100.0))); }
+                else if (const double w = whole ? *whole : ms ? *ms / 4 / beat : 0; w > 0)
+                {
+                    int k = 4;
+                    for (int j = 5; j < starling::numNotes; ++j)
+                        if (std::abs(std::log(w * starling::noteDen[j] / starling::noteNum[j])) < std::abs(std::log(w * starling::noteDen[k] / starling::noteNum[k]))) k = j;
+                    out = sizeTravel.from((k - 4) / 12.0);
+                }
+                break;
+            }
             if (!sync) out = whole ? std::optional(*whole * 4 * beat) : ms;
             else if (const double w = whole ? *whole : ms ? *ms / 4 / beat : 0; w > 0)
             {
@@ -496,6 +553,7 @@ struct Grain
     float peak = 0.5f, attack = 1, decay = 1;
     float invDuty = 1, expRise = 0, expDecay = 0; // shape & tilt: active window fraction and exponential attack/decay rates
     float envGain = 1, wRef = 0.5f; // energy-based envelope loudness compensation and overlap weight
+    float wScale = 1;               // 0.6.0: the share of the overlap weight it counts for (Bloom's shimmer grains: their level)
     bool shaped = false;
     unsigned tag = 0;
     int shape = 0, fade = 0;   // fade: a stolen grain's linear release length (samples), 0 = not stolen
@@ -745,6 +803,11 @@ struct StarlingProcessor::Engine
     std::array<Azimuth, 7> buses;    // binaural; they run while any grain is routed to them (`spatial` grains)
     int spatial = 0;
     OnePole tone[2][2];          // the one-knob filter: two one-poles per channel, low-pass (< 0) or high-pass (> 0)
+    OnePole lowCut[2][2];        // 0.6.0 Bloom: the wet signal's low cut (two 80 Hz poles: -3 dB near 125 Hz, 12 dB/oct)
+    float lowCutCoef = 0, lowCutMix = 0;
+    bool octaveGrain = false;    // 0.6.0 Bloom: the grain being spawned is the shimmer's, an octave above the voice
+    int shimmerTick = 0;
+    double tempo = 120;          // the host's, for Bloom's smear in beats
     float toneCoef = 0, toneMix = 0;
     int toneMode = 0;
     StarlingReverb reverb; // STARLING_REVERB
@@ -782,7 +845,7 @@ struct StarlingProcessor::Engine
         levelGlide = (float) (1 - std::exp(-1 / (0.1 * fs)));
         inputAttack = (float) (1 - std::exp(-1 / (0.01 * fs))), inputRelease = (float) (1 - std::exp(-1 / (2.0 * fs)));
         meterDecay = std::pow(0.9995f, (float) (48000 / fs)); // the same 42 ms fall at every rate
-        lowpass = coefficient(4000, fs), highpass = coefficient(30, fs), dcCoef = coefficient(20, fs), outputDcCoef = coefficient(8, fs);
+        lowpass = coefficient(4000, fs), highpass = coefficient(30, fs), dcCoef = coefficient(20, fs), outputDcCoef = coefficient(8, fs), lowCutCoef = coefficient(80, fs);
         limRel = (float) std::exp(-1.0 / (0.005 * fs));
         for (auto* s : { &mix, &gain, &verb, &width, &feedback, &power }) s->reset(fs, 0.02);
         for (size_t j = 0; j < taps.size(); ++j)
@@ -826,6 +889,7 @@ struct StarlingProcessor::Engine
         for (int b = 0; b < 7; ++b) buses[(size_t) b].prepare(b, fs);
         detuneSpread.reset();
         spatial = 0, toneMode = 0, toneMix = 0, tone[0][0] = tone[0][1] = tone[1][0] = tone[1][1] = {};
+        lowCut[0][0] = lowCut[0][1] = lowCut[1][0] = lowCut[1][1] = {}, lowCutMix = 0, octaveGrain = false, shimmerTick = 0, tempo = 120;
         for (auto& w : feed.wave) w.store(0, std::memory_order_relaxed);
         feed.at.store(0, std::memory_order_relaxed);
         feed.fired.store(0, std::memory_order_relaxed);
@@ -840,7 +904,18 @@ struct StarlingProcessor::Engine
     {
         for (size_t i = 0; i < raw.size(); ++i) v[i] = raw[i]->load(std::memory_order_relaxed);
         if (v[PitchSnap] < .5f) v[Pitch] = std::round(v[Pitch]); // semi: whole semitones, whatever automation sends
+        voiced();
     }
+    bool bloom() const { return v[Voicing] > .5f; }
+    // 0.6.0 Bloom: always the overlap clock (tone lock stays), with density read as x4 .. x16 grains per size.
+    void voiced()
+    {
+        if (v[Voicing] > .5f)
+            v[Lock] = v[Lock] > 1.5f ? 2.0f : 1.0f, v[Density] = (float) densityFromOverlap(4 + 12 * (double) (v[Density] - 1) / 63);
+    }
+    // Bloom's smear in ms: a cubic share of a beat (notes) or of 500 ms (time).
+    double smearMs() const { return bloomSmear(v[Scatter]) * (v[SizeSync] < .5f ? 60000 / tempo : 500.0); }
+    bool shimmering() const { return v[Voicing] > .5f && v[Shimmer] > 0 && roundToInt(v[Heads]) == 0 && roundToInt(v[Harmony]) != 5; }
     float envelope(const Grain& g) const
     {
         // 0.5.0: shape morphs smoothly from a full-length Hann cloud (0%) to a sharp percussive expodec stutter
@@ -878,12 +953,21 @@ struct StarlingProcessor::Engine
     }
 
     // Captured audio is not saved: after a reset (a reopened project, a new buffer size) freeze refills 4 s first.
-    float loop() const { return jmin(0.95f, 0.12f + 0.48f * macro(Bloom) + v[Feedback] / 100); } // the feedback amount
+    float loop() const // the feedback amount; Bloom has no floor (0 is none)
+    {
+        if (bloom()) return jmin(0.95f, 0.48f * macro(Bloom) + v[Feedback] / 100);
+        return jmin(0.95f, 0.12f + 0.48f * macro(Bloom) + v[Feedback] / 100);
+    }
     bool holding() const { return v[Freeze] > 0.5f && capture.head >= (int64) (4 * fs); }
-    double separation() const { return v[Scatter] / 25 + 4 * macro(Chaos) + macro(Motion); }
+    // Bloom: 10 ms of smear already decorrelates grains, so from there the overlap law is the measured, power-like one.
+    double separation() const { return bloom() ? smearMs() / 10 + 4 * macro(Chaos) + macro(Motion) : v[Scatter] / 25 + 4 * macro(Chaos) + macro(Motion); }
     bool pitched() const { return std::abs(v[Pitch]) > .005f || heldCount > 0 || v[Freeze] > .5f || (v[Heads] > .5f && v[Harmony] > .5f && v[Harmony] < 4.5f); }
     double note(int k, double bpm) const { return 240.0 * starling::noteNum[k] / starling::noteDen[k] / bpm * fs; }
-    double grainSize(double bpm) const { return v[SizeSync] < .5f ? note(syncIndex(sizeTravel.to(v[Size])), bpm) : v[Size] * fs / 1000; }
+    double grainSize(double bpm) const
+    {
+        if (bloom()) { const double n = sizeTravel.to(v[Size]); return v[SizeSync] < .5f ? note(bloomSizeNote(n), bpm) : bloomFreeMs(n) * fs / 1000; }
+        return v[SizeSync] < .5f ? note(syncIndex(sizeTravel.to(v[Size])), bpm) : v[Size] * fs / 1000;
+    }
     // Tone lock: one grain per head per period of the tone the grains play - the source's own period (measured near the
     // anchor) over the pitch ratio (knob and held note), folded by octaves into [max(20 Hz, 1/(0.75*size)), 2 kHz] -
     // so the grain rate always sits on an octave of the played pitch while keeping short grains continuously overlapped.
@@ -1146,6 +1230,7 @@ struct StarlingProcessor::Engine
     double position(double bpm) const
     {
         const double back = v[Position] * fs / 1000;
+        if (bloom()) return v[SizeSync] < .5f ? note(bloomPositionNote(v[Position]), bpm) : back; // Bloom: on the grid
         // The position travel is referenced to 120 BPM, then expressed as a ratio of the grain clock.
         const double reference = period(120) * .25;
         return v[SizeSync] < .5f ? std::round(back / reference) * (period(bpm) * .25) : back;
@@ -1190,6 +1275,7 @@ struct StarlingProcessor::Engine
             while (st + oct < -48.0 && oct < 0) oct += 12;
             st += oct;
         }
+        if (octaveGrain) st += 12; // Bloom's shimmer: an octave above the voice
         st = jlimit(-48.0, 48.0, st);
         const double r = std::exp2(st / 12);
         const int mip = r <= 1.19 ? 0 : jmin(levels - 1, (int) std::ceil(std::log2(r / 1.19)));
@@ -1210,7 +1296,7 @@ struct StarlingProcessor::Engine
         // (live, the head moves on while it plays; frozen, it stands still). a: room needed ahead, b: behind.
         const double maxBack = starling::maxBackSeconds * fs;
         double back = position(bpm);
-        const double spray = (v[Scatter] * 20 + 600 * macro(Chaos)) * fs / 1000;
+        const double spray = bloom() ? (smearMs() + 600 * macro(Chaos)) * fs / 1000 : (v[Scatter] * 20 + 600 * macro(Chaos)) * fs / 1000;
         double u = random();
         u = std::pow(u, 1 + 3 * (1 - macro(Texture))); // slope: small distances more likely
         const int sprayDir = roundToInt(v[SprayDir]); // both, back (older only), ahead (newer only)
@@ -1334,7 +1420,9 @@ struct StarlingProcessor::Engine
         const double lanePan = v[Lock] > 1.5f && heads == 1 ? 0.0 : (side == 0 ? -0.6 : lanes == 2 ? 0.6 : 1.2 * side / (lanes - 1) - 0.6);
         const double pan = jlimit(-1.0, 1.0, lanePan * stereo + (2 * random() - 1) * jmin(1.0, 0.25 + 0.7 * macro(Motion)));
         const double angle = (pan + 1) * pi / 4;
-        const float amp = (heldNote >= 0 ? velocities[(size_t) heldNote] : velocity) * g->envGain;
+        float amp = (heldNote >= 0 ? velocities[(size_t) heldNote] : velocity) * g->envGain;
+        g->wScale = 1.0f;
+        if (octaveGrain) { const float shimmer = v[Shimmer] / 100; amp *= shimmer, g->wScale = shimmer; }
         g->gl = (float) (amp * std::cos(angle) * std::sqrt(2.0)), g->gr = (float) (amp * std::sin(angle) * std::sqrt(2.0));
         g->bus = -1, g->binP = 0.0f;
         if (v[Space] > .5f) // binaural: equal power between the two nearest of seven azimuths
@@ -1567,11 +1655,11 @@ struct StarlingProcessor::Engine
                 }
             if (g.shaped)
             {
-                const float wr = g.wRef;
+                const float wr = g.wRef * g.wScale;
                 for (int j = 0; j < length; ++j) weights[j] += wr;
             }
             else
-                for (int j = 0; j < length; ++j) weights[j] += w[j];
+                for (int j = 0; j < length; ++j) weights[j] += w[j] * g.wScale;
         }
     }
 
@@ -1597,7 +1685,7 @@ struct StarlingProcessor::Engine
                 if (const auto b = pos->getBpm(); b && std::isfinite(*b) && *b > 0) bpm = jlimit(20.0, 999.0, *b);
                 if (const auto q = pos->getPpqPosition(); q && std::isfinite(*q) && pos->getIsPlaying()) playing = true, ppq = *q;
             }
-        feed.tempo = (float) bpm;
+        feed.tempo = (float) bpm, tempo = bpm;
         const bool synced = v[SizeSync] < 0.5f && playing && v[Lock] < .5f; // locked clocks run free
         const double quartersPerGrain = 1.0 / jmax(1, roundToInt(v[Density] / 2));
         if (synced)
@@ -1626,8 +1714,8 @@ struct StarlingProcessor::Engine
         const double gSize = grainSize(bpm);
         gap = lock == 0 ? period(bpm) : lock == 1 ? gSize / overlapOf(v[Density]) : toneGap(gSize);
         verb.setTargetValue(v[ReverbOn] > .5f ? v[ReverbAmount] / 100 : 0.0f);
-        const double scanRange = jmax(1.0, starling::maxBackSeconds * fs - v[Position] * fs / 1000);
         const double anchor = position(bpm), ride = 0.02 * fs, wrap = starling::maxBackSeconds * fs - 2 * ride;
+        const double scanRange = jmax(1.0, starling::maxBackSeconds * fs - (bloom() ? anchor : v[Position] * fs / 1000));
         // The one-knob filter on the cloud (and so its feedback): 0 bypasses; -100 low-passes to 80 Hz, +100 high-passes to 8 kHz.
         const int filterMode = v[Filter] < 0 ? -1 : v[Filter] > 0 ? 1 : 0;
         const float toneTarget = coefficient(filterMode < 0 ? 20000 * std::pow(0.004, -v[Filter] / 100.0) : 20 * std::pow(400.0, v[Filter] / 100.0), fs);
@@ -1699,6 +1787,12 @@ struct StarlingProcessor::Engine
                         tick = true, phase -= std::floor(phase + 1e-10);
                     // Locked clocks start each grain at its exact fractional time (tone stays in tune).
                     if (tick) spawn((int) (random() * (0.4f * macro(Motion) + 0.5f * macro(Chaos)) * gap), bpm, frozen, lock > 0 ? phase * gap : 0.0);
+                    if (tick && shimmering() && (++shimmerTick & 1)) // Bloom's shimmer: an octave grain every other tick
+                    {
+                        octaveGrain = true;
+                        spawn((int) (random() * (0.4f * macro(Motion) + 0.5f * macro(Chaos)) * gap), bpm, frozen, lock > 0 ? phase * gap : 0.0);
+                        octaveGrain = false;
+                    }
                 }
                 if ((hitIn && trigger == 1) || (hitSide && trigger == 2)) spawn(0, bpm, frozen);
                 feedback.setTargetValue(loop());
@@ -1761,7 +1855,7 @@ struct StarlingProcessor::Engine
                             const float m = w * 0.5f * (l + r); // binaural grains are mono points
                             bus[g.bus] += g.gl * m, bus[g.bus + 1] += g.gr * m, instIncoh += g.binP * m * m;
                         }
-                        weight += wr;
+                        weight += wr * g.wScale;
                         if (g.left == 0) stolen -= g.fade > 0 ? 1 : 0, spatial -= g.bus >= 0 ? 1 : 0, g = grains[(size_t) --voiceCount], --k;
                     }
                 }
@@ -1858,6 +1952,16 @@ struct StarlingProcessor::Engine
                 y[0] += vm * (rl - y[0]), y[1] += vm * (rr - y[1]);
                 // Remove subsonic drift left by long, frozen windows and a modulated reverb tail.
                 for (int c = 0; c < 2; ++c) y[c] -= outputDc[c].low(y[c], outputDcCoef);
+                if (bloom() || lowCutMix > 0) // Bloom: low cut on the wet signal (two 80 Hz poles), faded over 20 ms
+                {
+                    lowCutMix = jlimit(0.0f, 1.0f, lowCutMix + (bloom() ? freezeStep : -freezeStep));
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const float h1 = y[c] - lowCut[c][0].low(y[c], lowCutCoef), h2 = h1 - lowCut[c][1].low(h1, lowCutCoef);
+                        y[c] += lowCutMix * (h2 - y[c]);
+                    }
+                    if (lowCutMix <= 0) lowCut[0][0] = lowCut[0][1] = lowCut[1][0] = lowCut[1][1] = {};
+                }
                 const float m = mix.getNextValue(), out = gain.getNextValue();
                 float wet[2] { y[0] * out, y[1] * out };
                 {
@@ -1976,13 +2080,17 @@ void StarlingProcessor::applyParams(const XmlElement& state, bool gestures)
 {
     // Migration hook: v1, v2 and future versions load known IDs; missing/nonfinite values use the defaults, so a v1
     // document plays 0.1.0's sound. Add explicit migrations here before bumping stateVersion.
+    // 0.6.0: a session saved before voicing existed is Dust, shimmer 0, and anything missing takes 0.5.4's default
+    // (preset 4, tide, was the defaults then). An empty document is a new instance: the defaults (bloom).
+    const bool legacy = state.getNumChildElements() > 0 && state.getChildByAttribute("id", ids[Voicing]) == nullptr;
     float normalised[starling::numParams];
     for (int i = 0; i < starling::numParams; ++i)
     {
         auto* p = apvts.getParameter(ids[i]);
         const auto* e = state.getChildByAttribute("id", ids[i]);
         const auto v = number(e != nullptr ? e->getStringAttribute("value") : String());
-        normalised[i] = v ? p->convertTo0to1(p->getNormalisableRange().snapToLegalValue((float) *v)) : p->getDefaultValue();
+        const float fallback = !legacy ? p->getDefaultValue() : p->convertTo0to1(p->getNormalisableRange().snapToLegalValue(starling::presets[4].v[i]));
+        normalised[i] = v ? p->convertTo0to1(p->getNormalisableRange().snapToLegalValue((float) *v)) : fallback;
         if (i == PitchSnap && e == nullptr) // saved before 0.4.2: a pitch between semitones stays free, so it sounds as it did
             normalised[i] = whole(apvts.getParameter(ids[Pitch])->convertFrom0to1(normalised[Pitch])) ? 0.0f : 1.0f;
         if (!gestures) p->setValueNotifyingHost(normalised[i]); // a host restoring state: no gestures
@@ -2013,6 +2121,8 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
             slots[k].push_back(apvts.getParameter(ids[Backwards])->getDefaultValue());
         if (slots[k].size() == starling::numParamsV4) // before 0.5.4: detuneSpread 0
             slots[k].push_back(apvts.getParameter(ids[DetuneSpread])->getDefaultValue());
+        if (slots[k].size() == starling::numParamsV5) // before 0.6.0: Dust, shimmer 0
+            slots[k].push_back(0.0f), slots[k].push_back(0.0f);
         if (slots[k].size() != starling::numParams) slots[k].clear();
     }
     ab = number(tree->getStringAttribute("ab")).value_or(0) > 0.5 ? 1 : 0;
@@ -2020,42 +2130,58 @@ void StarlingProcessor::setStateInformation(const void* data, int size)
     preset = (int) jlimit(-1.0, starling::numPresets - 1.0, number(tree->getStringAttribute("preset")).value_or(-1)), userName = tree->getStringAttribute("presetName");
 }
 
-// Values in frozen ID order. Preset 4 (tide) equals the parameter defaults.
+// Values in frozen ID order. Preset 20 (bloom) equals the parameter defaults (0.6.0); preset 4 (tide) is 0.5.4's defaults,
+// which sessions saved before 0.6.0 fall back to (applyParams).
 // All factory voicing is expressed by the parameters; no hidden preset values. 0.1.0's ten keep the 0.2 defaults.
 const starling::Preset starling::presets[] {
-    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"sub dust", {100,0,90,1,16,140,12,-12,1,0,1,12,1,0,0,25,5,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"grit",     {100,3,14,1,42,240,38,0,1,0,0,8,1,0,12,90,5,20, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"glass",    {100,0,85,1,28,700,30,12,0,0,1,28,1,0,5,20,15,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"halo",     {100,0,650,1,18,800,55,0,0,0,1,55,1,0,15,10,65,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"tide",     {100,0,51.78f,0,24,1200,45,12,0,0,1,30,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"choir",    {100,0,900,1,22,1600,32,0,0,0,1,48,1,0,20,15,45,5, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"tines",    {100,6,35,1,14,450,18,7,1,0,1,22,1,0,5,75,10,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"chime",    {100,0,160,1,12,900,25,12,0,0,1,42,1,0,10,45,45,0, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"rain",     {100,0,55,1,48,1800,78,0,1,0,1,32,1,0,35,55,25,35, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"drift",    {100,0,1200,1,15,2200,62,-7,0,0,1,45,1,0,65,20,55,15, 100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
     // 0.2's ten: one idea each from the new controls. Output trims level-match them to the ten above (loudness suite).
     // organ: tone lock over a slowly walking anchor; short grains, because overlapped wavetable reads of
     // inharmonic input partly cancel (scan 100% would read time-aligned copies: a plain delay).
-    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0,0}},
-    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0,0}},
-    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
-    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0,0}},
-    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0,0,0}},
-    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0,0,0}},
-    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0}},
+    {"swarm",    {100,0,180,1,30,900,50,0,0,0,1,35,1,0,0,0,0,0, 100,0,3,0,0,0,0,0,0,0,0,0,1200,0,1,150,0,0,0,0,0,0,0,0,0}},
+    {"organ",    {100,2,6,1,24,300,0,0,0,0,1,30,1,0,0,0,0,0, 10,2,0,0,30,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"cathedral",{100,0,600,1,16,1500,40,12,0,0,1,60,1,0,0,0,0,0, 100,0,2,2,0,0,0,0,0,0,0,20,1200,0,0,100,55,0,0,0,0,0,0,0,0}},
+    {"stutter",  {100,0,14.05f,0,16,250,10,0,0,0,1,15,1,0,0,0,0,0, 100,0,0,0,90,0,0,0,0,30,70,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"undertow", {100,0,700,1,12,1500,40,0,0,0,1,40,1,0,0,0,0,0, 50,0,0,0,0,80,100,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"stretch",  {100,0,60,1,13.6f,100,5,0,0,0,1,15,1,0,0,0,0,0, 50,1,0,0,40,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    {"prism",    {100,6,120,1,40,1200,60,0,0,0,1,35,1,0,0,0,0,0, 100,0,0,0,0,0,0,0,0,0,0,85,1200,70,1,100,0,0,0,0,0,0,0,0,0}},
+    {"orbit",    {100,-1.5f,400,1,20,1400,45,0,0,0,1,35,1,0,40,0,0,0, 100,0,1,2,0,0,0,0,0,0,0,0,1200,0,1,180,0,0,0,0,0,0,0,0,0}},
+    {"snapshot", {100,0,250,1,24,200,15,0,0,0,1,25,1,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,1,1,0,0,0,0,0}},
+    {"chorale",  {100,0,300,1,24,600,35,0,0,0,1,45,1,0,0,0,0,0, 100,0,3,5,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,0,0}},
+    // 0.6.0: Bloom (voicing 1). Musical ranges: size and position in note values, density as x4..x16 overlap,
+    // scatter as smear; output trims match the wet level (mix 100) to the classic ten on the loudness programs.
+    {"bloom"            , {50,3.6f,681.93f,0,22,800,45,0,0,0,1,25,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,1,25}},
+    {"deep bloom"       , {55,5.5f,2247.33f,0,32.5f,1600,55,0,0,0,1,45,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,20,0,0,0,0,0,0,1,35}},
+    {"pre-verb bloom"   , {100,0.5f,681.93f,0,22,800,45,0,0,0,0,25,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,1,0}},
+    {"pre-verb octave"  , {100,1.1f,681.93f,0,22,800,45,0,0,0,0,25,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,15,0,0,0,0,0,0,1,60}},
+    {"pre-verb drift"   , {100,0.7f,2247.33f,0,32.5f,1600,65,0,0,0,0,25,1,0,20,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,1,0}},
+    {"pre-verb reverse" , {100,1.1f,681.93f,0,22,1600,35,0,0,0,0,25,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,1,0,1,20}},
+    {"vocal halo"       , {35,4.5f,681.93f,0,22,800,35,0,0,0,1,30,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,1,20}},
+    {"whisper octave"   , {30,8.2f,100.12f,0,22,800,30,0,0,0,1,35,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,30,0,0,0,0,0,1,80}},
+    {"piano bloom"      , {45,4.5f,100.12f,0,22,0,40,0,0,0,1,35,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,0,0,0,0,0,0,1,15}},
+    {"felt cloud"       , {50,4.8f,681.93f,0,32.5f,800,50,0,0,0,1,40,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,0,-35,0,0,0,0,0,1,0}},
+    {"slow tide"        , {60,5.5f,4000,0,43,2400,70,0,0,0,1,50,1,0,15,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,25,0,0,0,0,0,0,1,30}},
+    {"octave pad"       , {55,5.3f,2247.33f,0,32.5f,1600,45,0,0,0,1,40,1,0,0,0,0,0,100,0,0,0,0,0,0,0,0,0,0,0,1200,0,0,100,30,0,0,0,0,0,0,1,70}},
 };
 
 const std::vector<starling::PresetGroup>& starling::presetGroups()
 {
     static const std::vector<PresetGroup> groups {
-        { "texture", { 0, 1, 8, 10 } },
-        { "bright", { 2, 6, 7, 16 } },
-        { "pad", { 4, 3, 5, 9, 19, 11 } },
-        { "space", { 12, 17 } },
-        { "time", { 13, 15, 14, 18 } },
+        { "bloom", { 20, 21 } },
+        { "before reverb", { 22, 23, 24, 25 } },
+        { "vocal", { 26, 27 } },
+        { "keys", { 28, 29 } },
+        { "pads", { 30, 31 } },
+        { "classic", { 0, 1, 8, 10, 2, 6, 7, 16, 4, 3, 5, 9, 19, 11, 12, 17, 13, 15, 14, 18 } },
     };
     return groups;
 }
