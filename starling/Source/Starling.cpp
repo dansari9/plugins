@@ -225,7 +225,7 @@ std::optional<float> StarlingProcessor::parse(const String& id, const String& ty
             const auto ms = in({ { "", 1 }, { "ms", 1 }, { "s", 1000 } });
             if (bloomed) // Bloom: 1/16 .. 2 bars in notes, 40 ms .. 4 s in time, back to the knob's travel
             {
-                if (!sync) { if (const double t = whole ? *whole * 4 * beat : ms ? *ms : 0; t > 0) out = sizeTravel.from(jlimit(0.0, 1.0, std::log(t / 40) / std::log(100.0))); }
+                if (!sync) { if (const double span = whole ? *whole * 4 * beat : ms ? *ms : 0; span > 0) out = sizeTravel.from(jlimit(0.0, 1.0, std::log(span / 40) / std::log(100.0))); }
                 else if (const double w = whole ? *whole : ms ? *ms / 4 / beat : 0; w > 0)
                 {
                     int k = 4;
@@ -2177,7 +2177,7 @@ const std::vector<starling::PresetGroup>& starling::presetGroups()
 {
     static const std::vector<PresetGroup> groups {
         { "bloom", { 20, 21 } },
-        { "before reverb", { 22, 23, 24, 25 } },
+        { "pre-verb", { 22, 23, 24, 25 } }, // before a reverb
         { "vocal", { 26, 27 } },
         { "keys", { 28, 29 } },
         { "pads", { 30, 31 } },

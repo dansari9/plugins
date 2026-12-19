@@ -53,7 +53,7 @@ exactly as before.
   - **feedback:** has no 12% floor.
   - **wet low cut:** 12 dB/oct, -3 dB near 125 Hz.
 - **shimmer** (appended `shimmer`, 0 to 100%): in Bloom with one head, an octave-up grain every other tick, at that level.
-- **Presets:** twelve Bloom presets (20 to 31) in the groups bloom, before reverb, vocal, keys and pads. The first twenty
+- **Presets:** twelve Bloom presets (20 to 31) in the groups bloom, pre-verb (before a reverb), vocal, keys and pads. The first twenty
   keep their indexes under classic. New instances open on 20 (bloom), whose values are now the parameter defaults.
 - **Smoothness:** on a held pad, Bloom's level moves about a third as much as 05 tide's (`testBloom`). Its wet level is
   matched to the classic ten (`testLoudness`).

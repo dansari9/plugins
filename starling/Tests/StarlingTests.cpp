@@ -432,8 +432,8 @@ static void testPitchSnap()
     CHECK(get(p,"pitchSnap")==1 && get(p,"pitch")==7.25f);
     load(p,blob("<SILT stateVersion=\"2\"><PARAM id=\"pitch\" value=\"-5\"/></SILT>"));
     CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==-5);
-    load(p,blob("<SILT stateVersion=\"2\"/>"));
-    CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==12);
+    load(p,blob("<SILT stateVersion=\"2\"/>")); // no parameters: a new instance's defaults (0.6.0: bloom, pitch 0)
+    CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==0);
     load(p,blob("<SILT stateVersion=\"2\"><PARAM id=\"pitch\" value=\"7.25\"/><PARAM id=\"pitchSnap\" value=\"0\"/></SILT>"));
     CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==7.25f); // saved by 0.4.2: as saved
     // The merged scale list reads both: an old in-between pitch with a scale keeps that scale and stays free (as it sounded).
@@ -496,14 +496,15 @@ static void testPresets()
     Proc p(folder),defaults;
     p.setCurrentProgram(4);CHECK(params(p)==params(defaults));
     const char* names[]{"sub dust","grit","glass","halo","tide","choir","tines","chime","rain","drift",
-                       "bloom","deep bloom","pre-verb bloom","pre-verb octave","pre-verb drift","pre-verb reverse",
-                       "vocal halo","whisper octave","piano bloom","felt cloud","slow tide","octave pad",
-        "swarm","organ","cathedral","stutter","undertow","stretch","prism","orbit","snapshot","chorale"};
+        "swarm","organ","cathedral","stutter","undertow","stretch","prism","orbit","snapshot","chorale",
+        "bloom","deep bloom","pre-verb bloom","pre-verb octave","pre-verb drift","pre-verb reverse", // 0.6.0: Bloom
+        "vocal halo","whisper octave","piano bloom","felt cloud","slow tide","octave pad"};
     static_assert(std::size(names)==starling::numPresets);
     for(int i=0;i<starling::numPresets;++i)
     {
         p.setCurrentProgram(i);CHECK(p.getProgramName(i)==names[i] && p.getCurrentProgram()==i);
-        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0);
+        if(i<20)CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0 && get(p,"voicing")==0);
+        else CHECK(get(p,"voicing")==1 && get(p,"freeze")==0 && get(p,"mix")>=30 && get(p,"pitch")==0); // 0.6.0 Bloom: blends, in tune
     }
     p.setCurrentProgram(0),set(p,"pitch",7);
     const auto before=params(p);
@@ -2260,10 +2261,10 @@ static void testEditor()
             CHECK(key(mix,KeyPress::rightKey,ModifierKeys::commandModifier) && std::abs(get(p,"mix")-60.1f)<.001f);
             CHECK(gestures.begun==1 && gestures.ended==0);
             pumpUntil([&]{return gestures.ended>0;});pairs(1);
-            CHECK(key(mix,KeyPress::deleteKey) && get(p,"mix")==100);pairs(1);
+            CHECK(key(mix,KeyPress::deleteKey) && get(p,"mix")==50);pairs(1); // the default (0.6.0: bloom's 50%)
             CHECK(key(mix,KeyPress::returnKey) && field("mix")->hasKeyboardFocus(false));
             field("mix")->setText("33");key(field("mix"),KeyPress::upKey);
-            CHECK(field("mix")->isVisible() && field("mix")->getText()=="34%" && get(p,"mix")==100);pairs(0);
+            CHECK(field("mix")->isVisible() && field("mix")->getText()=="34%" && get(p,"mix")==50);pairs(0);
             key(field("mix"),KeyPress::downKey);CHECK(field("mix")->getText()=="33%");pairs(0);
             key(field("mix"),KeyPress::escapeKey);
             mix->grabKeyboardFocus();
