@@ -730,6 +730,32 @@ static void testV4Effects()
         check(lateGap - earlyGap < -12.0, "feedback 1 s silence gap tapers smoothly by > 12 dB (" + juce::String(lateGap - earlyGap, 1) + " dB)");
         check(highBeep < lowTone - 12.0 && highBeep < -40.0, "feedback suppresses 1980 Hz vocal-formant alarm beep");
     }
+
+    // 7. Subtle analog low/high saturation (0.4.2): exact zero at 0, zero small-signal linear gain (no EQ boost),
+    //    and subtle drive-scaled even-order warmth on both low end (100 Hz) and high end (4 kHz) even on symmetric type=hard
+    {
+        check(arsonist::anaLoSat(0.0, arsonist::anaLoK, arsonist::anaLoOdd, arsonist::anaLoEven) == 0.0
+                  && arsonist::anaHiSat(0.0, arsonist::anaHiK, arsonist::anaHiOdd, arsonist::anaHiEven) == 0.0,
+              "analog band-edge saturation helpers return exact 0 at 0");
+        const double tinyU = 1e-5;
+        check(std::abs(arsonist::anaLoSat(tinyU, arsonist::anaLoK, arsonist::anaLoOdd, arsonist::anaLoEven)) < 1e-9
+                  && std::abs(arsonist::anaHiSat(tinyU, arsonist::anaHiK, arsonist::anaHiOdd, arsonist::anaHiEven)) < 1e-9,
+              "analog band-edge saturation has zero linear gain (no EQ boost)");
+        const int n = fs * 2;
+        auto measureH2 = [&](double hz, double drive) {
+            std::vector<double> x((size_t) n);
+            for (int i = 0; i < n; ++i)
+                x[(size_t) i] = 0.25 * std::sin(twoPi * hz * i / fs);
+            const double p[8] { drive, 50, 0, 0, 0, 100, 2, 0 }; // type=2 (hard, pure odd symmetric clipper)
+            const auto y = run8(x, p);
+            return binDb(y, fs, fs, 2.0 * hz) - binDb(y, fs, fs, hz);
+        };
+        const double lo0 = measureH2(100.0, 0.0), lo100 = measureH2(100.0, 100.0);
+        const double hi0 = measureH2(4000.0, 0.0), hi100 = measureH2(4000.0, 100.0);
+        std::cout << "v4.2 analog band-edge H2 (type=hard): 100Hz " << lo0 << " -> " << lo100 << " dBc, 4kHz " << hi0 << " -> " << hi100 << " dBc" << std::endl;
+        check(lo0 < -80.0 && lo100 > -36.0 && lo100 < -20.0, "low-end analog saturation adds subtle drive-scaled H2 (" + juce::String(lo100, 1) + " dBc)");
+        check(hi0 < -80.0 && hi100 > -42.0 && hi100 < -24.0, "high-end analog saturation adds subtle drive-scaled H2 (" + juce::String(hi100, 1) + " dBc)");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1145,7 +1171,7 @@ static void testProcessor()
 {
     ArsonistProcessor p;
     check(p.getLatencySamples() == arsonist::latency, "the processor reports the engine's latency");
-    check(p.getNumPrograms() == arsonist::numPresets && p.getProgramName(0) == "lamplight" && p.presetName() == "lamplight", "programs are the presets");
+    check(p.getNumPrograms() == arsonist::numPresets && p.getProgramName(0) == "lit match" && p.presetName() == "lit match", "programs are the presets");
     for (int k = 0; k < arsonist::numParams; ++k)
         check(value(p, arsonist::ids[k]) == arsonist::presets[0].v[k], juce::String("the default ") + arsonist::ids[k] + " is the first preset's");
     check(p.apvts.getParameter("drive")->getText(0.5f, 16) == "50%" && p.apvts.getParameter("output")->getText(1.0f, 16) == "+12.0 dB", "parameter texts");
@@ -1192,11 +1218,11 @@ static void testProcessor()
     check(value(p, "feedback") == 0 && value(p, "fuel") == 0 && value(p, "mix") == 100, "feedback 0, fuel 0, mix 100 by default");
     check(p.apvts.getParameter("feedback")->getText(0.7f, 16) == "70%" && p.apvts.getParameter("mix")->getText(1.0f, 16) == "100%" && p.apvts.getParameter("fuel")->getText(0.0f, 16) == "0%", "their texts");
     const float old[9][3] { { 25, 50, 0 }, { 14, 36, 0 }, { 34, 62, 0 }, { 48, 52, 0 }, { 58, 72, 0 }, { 62, 28, 0 }, { 78, 58, 0 }, { 90, 38, 0 }, { 100, 55, 0 } };
-    bool kept = arsonist::numPresets == 20;
+    bool kept = arsonist::numPresets == 15;
     for (int k = 0; k < 9; ++k)
         kept = kept && std::equal(old[k], old[k] + 3, arsonist::presets[k].v) && arsonist::presets[k].v[3] == 0 && arsonist::presets[k].v[4] == 0 && arsonist::presets[k].v[5] == 100 && arsonist::presets[k].v[7] == 0;
-    check(kept && p.getProgramName(9) == "coal bed" && p.getProgramName(10) == "flue howl" && p.getProgramName(11) == "wildfire" && p.getProgramName(19) == "ash & wire",
-          "0.1.0-0.3.x presets keep their indexes and sound; eight 0.4.0 presets follow");
+    check(kept && p.getProgramName(9) == "kerosene" && p.getProgramName(10) == "blowtorch" && p.getProgramName(11) == "firebomb" && p.getProgramName(14) == "ash & wire",
+          "0.1.0-0.3.x presets keep their indexes and sound; three wreck presets follow (15 total)");
 
     // presets, A/B, state
     p.setCurrentProgram(7);
@@ -1251,7 +1277,7 @@ static void testProcessor()
     // a session saved by 0.1.0 (three parameters, three values a slot, stateVersion 1): it opens with the sound it had
     {
         ArsonistProcessor now;
-        now.setCurrentProgram(11); // wildfire: feedback, fuel and mix all away from neutral before the old session loads
+        now.setCurrentProgram(11); // firebomb: feedback, fuel and mix all away from neutral before the old session loads
         const char* saved010 = "<ARSONIST stateVersion=\"1\" preset=\"3\" ab=\"1\" slotA=\"7;0.899999976,0.379999995,0.666666687\" slotB=\"3;0.479999989,0.519999981,0.666666687\" editorWidth=\"1120\">"
                                "<PARAM id=\"drive\" value=\"61.5\"/><PARAM id=\"tone\" value=\"52.0\"/><PARAM id=\"output\" value=\"-2.5\"/></ARSONIST>";
         juce::MemoryBlock old010;
@@ -1340,7 +1366,7 @@ static void testProcessor()
         juce::AudioProcessor::BusesLayout l;
         l.inputBuses.add(channels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo()), l.outputBuses.add(l.inputBuses[0]);
         check(a.setBusesLayout(l), "layout with " + juce::String(channels) + " channels");
-        const int program = channels == 1 ? 4 : 11; // an old preset, and wildfire (feedback, fuel and mix all in play)
+        const int program = channels == 1 ? 4 : 11; // an old preset, and firebomb (feedback, fuel and mix all in play)
         a.setCurrentProgram(program);
         a.prepareToPlay(48000, 512);
         const auto in = pink(4800, 0.2, 11);
@@ -1395,7 +1421,7 @@ static void testProcessor()
         check(late, "bypassed, the input comes out " + juce::String(arsonist::latency) + " samples late");
         check(a.bypassed.load() && a.feed.swell.load() == 0, "and the processor says so, with no swell");
         // the feedback tone's swell reaches the feed
-        a.setCurrentProgram(10); // flue howl
+        a.setCurrentProgram(10); // blowtorch
         a.prepareToPlay(48000, 512);
         juce::AudioBuffer<float> note(channels, 512);
         float most = 0;
@@ -1407,7 +1433,7 @@ static void testProcessor()
             a.processBlock(note, midi);
             most = std::max(most, a.feed.swell.load());
         }
-        check(!a.bypassed.load() && most > 0.3f && most <= 1.0f, "a held note at flue howl: the feed's swell rises (" + juce::String(most, 2) + ")");
+        check(!a.bypassed.load() && most > 0.3f && most <= 1.0f, "a held note at blowtorch: the feed's swell rises (" + juce::String(most, 2) + ")");
     }
 }
 
@@ -1617,7 +1643,7 @@ static void testEditor()
         param->setValueNotifyingHost(param->getDefaultValue());
     }
 
-    // ---- the preset list: opens downward under the header (x=24, y=40, 736 x 112), all twenty presets in five groups
+    // ---- the preset list: opens downward under the header (x=24, y=40, 696 x 96), all fifteen presets in five groups
     std::set<int> listed;
     int total = 0;
     for (const auto& g : arsonist::presetGroups())
@@ -1634,9 +1660,9 @@ static void testEditor()
     open();
     check(menu->isVisible() && menu->getBounds() == layer->getLocalBounds(), "the preset name opens the list");
     auto rows = items();
-    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all twenty presets");
+    check((int) rows.size() == arsonist::numPresets && menu->getNumChildComponents() == arsonist::numPresets, "the list has all fifteen presets");
     const auto box = dynamic_cast<PresetMenu*>(menu)->boxBounds();
-    check(box == juce::Rectangle<int>(24, 40, 736, 112), "preset list box is the site's: 736 x 112 at 24, 40 (" + box.toString() + ")");
+    check(box == juce::Rectangle<int>(24, 40, 696, 96), "preset list box is the site's: 696 x 96 at 24, 40 (" + box.toString() + ")");
     check(layer->getLocalBounds().contains(box) && box.getY() == 40 && !box.intersects(prev) && !box.intersects(next) && !box.intersects(name),
           "preset list opens downward under the header, clear of its controls");
     for (auto& [id, c] : rows)
