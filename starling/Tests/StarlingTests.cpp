@@ -12,6 +12,13 @@
 #include <new>
 #include <set>
 
+// LeakSanitizer: the system's fontconfig loses 320 bytes while it loads its own config (JUCE's font fallback on Linux).
+// Only leaks allocated through that library are ignored, and the log still lists them; any other leak fails the run.
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" __attribute__((visibility("default"))) const char* __lsan_default_suppressions();
+extern "C" const char* __lsan_default_suppressions() { return "leak:libfontconfig.so\n"; }
+#endif
+
 // Real-time check: count heap allocations made on a thread flagged as "audio" (as gulp).
 static thread_local bool onAudioThread = false;
 static std::atomic<int> audioAllocations { 0 };
