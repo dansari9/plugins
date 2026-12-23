@@ -546,6 +546,8 @@ RustProcessor::RustProcessor(File directory)
     for (int i = 0; i < numParams; ++i)
         dsp->raw[(size_t) i] = apvts.getRawParameterValue(ids[i]);
     for (int i : { LossAmt }) apvts.addParameterListener(ids[i], this);
+    // Start on the site's init preset while preserving the host's parameter reset values.
+    setCurrentProgram(0);
 }
 
 RustProcessor::~RustProcessor()

@@ -15,7 +15,7 @@
 namespace rust
 {
 inline constexpr int editorDesignWidth = 1120;
-inline constexpr int editorDesignHeight = 768;
+inline constexpr int editorDesignHeight = 704;
 inline constexpr int vizDesignHeight = 512;
 
 void fft(std::vector<std::complex<double>>& x, bool inverse); // radix-2 in place, size a power of two

@@ -216,14 +216,20 @@ static void testIdentity()
     }
     CHECK(found == ids && found.size() == 35 && p.getName() == "rust");
     CHECK(p.getBypassParameter() == p.apvts.getParameter("bypass"));
-    // Exact frozen legacy defaults + 0.2.1 macro defaults (transparent clean, default lossStyle = 2 = smear)
+    // A fresh instance matches an explicit init recall, with the legacy defaults intact.
+    Proc recalled;
+    recalled.setCurrentProgram(28);
+    recalled.setCurrentProgram(0);
+    CHECK(p.getCurrentProgram() == 0 && p.presetName() == "init");
+    for (const auto& id : ids) CHECK(get(p, id) == get(recalled, id));
     CHECK(get(p, "preamp") == 0 && get(p, "bits") == 12 && get(p, "dcShift") == 0 && get(p, "dither") == 0 && get(p, "rate") == 26040
           && get(p, "jitter") == 0 && get(p, "approxOn") == 1 && get(p, "approxDev") == 0 && get(p, "imagesOn") == 0
           && get(p, "imagesShift") == 0 && get(p, "fType") == 0 && get(p, "fOrder") == 1 && get(p, "cutoff") == 20000 && get(p, "reso") == 0
           && get(p, "mix") == 100 && get(p, "output") == 0 && get(p, "bypass") == 0 && get(p, "autoGain") == 0);
     CHECK(get(p, "loss") == 0 && get(p, "speed") == 100 && get(p, "drop") == 0 && get(p, "fill") == 0 && get(p, "keep") == 0 && get(p, "ear") == 0
           && get(p, "gate") == -96 && get(p, "stereo") == 0 && get(p, "lowCut") == 20 && get(p, "highCut") == 20000 && get(p, "slope") == 3 && get(p, "invert") == 0 && get(p, "auto") == 100);
-    CHECK(get(p, "crushAmt") == 0 && get(p, "lossAmt") == 0 && get(p, "djFilter") == 0 && (int) get(p, "lossStyle") == 2);
+    CHECK(get(p, "crushAmt") == 17 && get(p, "lossAmt") == 0 && get(p, "djFilter") == 0 && (int) get(p, "lossStyle") == 2);
+    CHECK(p.apvts.getParameter("crushAmt")->getDefaultValue() == 0.0f);
     CHECK(p.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "smear");
     CHECK(rust::presets[0].lossStyle == 2.0f && rust::presets[0].lossAmt == 0.0f);
     CHECK(p.getNumPrograms() == 41 && p.getLatencySamples() == 0 && p.getTailLengthSeconds() == 0);
@@ -703,11 +709,12 @@ static void testState()
         {
             Proc src, dst;
             CHECK((int) get(src, "lossStyle") == 2 && (int) get(dst, "lossStyle") == 2); // fresh instances default to smear
-            set(src, { { "lossAmt", 45.0f }, { "lossStyle", 0.0f } }); // repeat
+            set(src, { { "crushAmt", 0.0f }, { "lossAmt", 45.0f }, { "lossStyle", 0.0f } }); // repeat
             CHECK((int) get(src, "lossStyle") == 0 && src.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "repeat");
             juce::MemoryBlock savedRepeat;
             src.getStateInformation(savedRepeat);
             load(dst, savedRepeat);
+            CHECK(dst.presetName() == "init" && get(dst, "crushAmt") == 0.0f);
             CHECK((int) get(dst, "lossStyle") == 0 && std::abs(get(dst, "lossAmt") - 45.0f) < 1e-5f);
             CHECK(dst.apvts.getParameter("lossStyle")->getCurrentValueAsText() == "repeat");
 
@@ -777,15 +784,18 @@ static void testState()
         CHECK(get(p, "crushAmt") == 42.5f && get(p, "preamp") == 15.5f);
     }
 
-    // Truncated/fuzzed state never crashes
+    // Truncated state must leave the entire fresh init state untouched.
     Proc g;
-    juce::MemoryBlock good;
+    juce::MemoryBlock good, before, after;
     p.getStateInformation(good);
+    g.getStateInformation(before);
     g.setStateInformation(nullptr, 0);
     g.setStateInformation(good.getData(), 0);
-    for (size_t cut = 1; cut + 8 < good.getSize(); ++cut)
+    const auto payloadSize = juce::ByteOrder::littleEndianInt(static_cast<const char*>(good.getData()) + 4);
+    for (size_t cut = 1; cut < 8 + payloadSize; ++cut)
         g.setStateInformation(good.getData(), (int) cut);
-    CHECK(defaults(g));
+    g.getStateInformation(after);
+    CHECK(before == after);
     std::cout << "ok   state round-trip, 0.1.x migration, 41 presets round-trip & <RUST> isolation\n";
 }
 
@@ -1173,12 +1183,22 @@ static void testEditor()
     auto& timer = dynamic_cast<juce::Timer&>(*e);
     timer.stopTimer();
 
-    CHECK(e->getWidth() == 1120 && e->getHeight() == 768 && e->isResizable());
+    CHECK(e->getWidth() == 1120 && e->getHeight() == 704 && e->isResizable());
+    CHECK(e->getConstrainer()->getFixedAspectRatio() == 1120.0 / 704.0);
     for (int pct : { 50, 150, 200, 100 })
     {
-        e->setSize(1120 * pct / 100, 768 * pct / 100);
-        CHECK(e->getWidth() == 1120 * pct / 100 && e->getHeight() == 768 * pct / 100 && p.editorWidth == e->getWidth());
+        e->setSize(1120 * pct / 100, 704 * pct / 100);
+        CHECK(e->getWidth() == 1120 * pct / 100 && e->getHeight() == 704 * pct / 100 && p.editorWidth == e->getWidth());
         CHECK(e->createComponentSnapshot(e->getLocalBounds()).isValid());
+        if (pct == 150)
+        {
+            juce::MemoryBlock saved;
+            p.getStateInformation(saved);
+            Proc restored;
+            load(restored, saved);
+            std::unique_ptr<juce::AudioProcessorEditor> reopened(restored.createEditor());
+            CHECK(reopened->getLocalBounds() == e->getLocalBounds());
+        }
     }
 
     // No A/B, randomize, play, join beta, Crumb viz switcher, or removed legacy bottom-deck controls
@@ -1421,7 +1441,7 @@ static int renderBypassShots(const juce::String& outDirPath, float scale)
     dir.createDirectory();
     int bad = 0;
 
-    // 1. Fresh default-state shot showing Smear (< smear >) and Rust 0.2.1
+    // 1. Fresh init preset (17% crush, smear)
     {
         Proc p;
         prepare(p, 48000, 512, 2);
