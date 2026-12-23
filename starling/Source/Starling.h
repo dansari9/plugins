@@ -24,8 +24,8 @@ inline constexpr double maxBackSeconds = 8; // the capture buffer grains read fr
 double window(int shape, double x, double skew);
 
 // Audio thread -> editor, lock-free atomics. wave is the main capture's peak ring (8 s / bins per slice),
-// with the newest completed slice at at - 1; it stops while frozen. env reports live voice envelopes for
-// diagnostics; the editor draws actual grain footprints from history. centre is the new-grain read position (s).
+// with the newest completed slice at at - 1; it stops while frozen. env reports live voice envelopes and
+// history the actual grain footprints, for diagnostics; the editor reads wave, meter, events, time and frozen. centre is the new-grain read position (s).
 struct Feed
 {
     static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free
@@ -56,6 +56,53 @@ struct Feed
     std::atomic<float> tempo { 120 }; // the host's, for typed note values
 };
 
+// Is the host playing? The engine asks the playhead for its position once a block; this stands in front of the host's and
+// notes the answer on its way through, unchanged, so the audio path is as it was. Written on the audio thread, read by the editor.
+class Transport final : public juce::AudioPlayHead
+{
+public:
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        auto* const h = host.load(std::memory_order_acquire);
+        auto position = h != nullptr ? h->getPosition() : juce::Optional<PositionInfo>();
+        // A playhead that only counts samples (JUCE's standalone app) says nothing about a transport.
+        const bool tells = position.hasValue() && (position->getIsPlaying() || position->getBpm().hasValue() || position->getPpqPosition().hasValue());
+        playing.store(tells && position->getIsPlaying(), std::memory_order_relaxed);
+        if (tells) seen.store(clock(), std::memory_order_release);
+        return position;
+    }
+    bool canControlTransport() override { auto* const h = host.load(std::memory_order_acquire); return h != nullptr && h->canControlTransport(); }
+    void transportPlay(bool start) override { if (auto* const h = host.load(std::memory_order_acquire)) h->transportPlay(start); }
+    void transportRecord(bool start) override { if (auto* const h = host.load(std::memory_order_acquire)) h->transportRecord(start); }
+    void transportRewind() override { if (auto* const h = host.load(std::memory_order_acquire)) h->transportRewind(); }
+
+    static double clock() { return juce::Time::getMillisecondCounterHiRes(); }
+    static constexpr double fresh = 150; // ms an answer counts for, unless the host's blocks are longer than that
+    bool known(double ms = fresh) const { return clock() - seen.load(std::memory_order_acquire) <= ms; } // the host is telling, now
+    bool isPlaying() const { return playing.load(std::memory_order_relaxed); }
+    bool isBypassed(double ms = fresh) const { return clock() - bypassed.load(std::memory_order_acquire) <= ms; }
+
+    std::atomic<juce::AudioPlayHead*> host { nullptr };
+    std::atomic<double> bypassed { -1.0e9 }; // when the host last ran a bypassed block
+
+private:
+    mutable std::atomic<double> seen { -1.0e9 };
+    mutable std::atomic<bool> playing { false };
+    static_assert(std::atomic<double>::is_always_lock_free && std::atomic<juce::AudioPlayHead*>::is_always_lock_free, "audio telemetry must be lock-free");
+};
+
+namespace face { struct Grid; }
+// The editor as the tests and --screenshot-face drive it: its clock stopped at one instant, or moved by hand.
+struct FaceProbe
+{
+    struct Motion { double time = 3, level = 0, pulse = 0, gate = 0; };
+    virtual ~FaceProbe() = default;
+    virtual void pose(const Motion&) = 0;
+    virtual void advance(double seconds) = 0; // what the editor's 40 ms timer does
+    virtual Motion motion() const = 0;
+    virtual const face::Grid& cells() const = 0;
+};
+
 struct Preset
 {
     const char* name;
@@ -78,6 +125,19 @@ public:
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    // The editor's birds rest while the host is stopped or has the plug-in bypassed; the audio is AudioProcessor's own bypass.
+    void processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override
+    {
+        if (getPlayHead() != nullptr) transport.getPosition();
+        transport.bypassed.store(starling::Transport::clock(), std::memory_order_release);
+        AudioProcessor::processBlockBypassed(audio, midi);
+    }
+    using AudioProcessor::processBlockBypassed;
+    void setPlayHead(juce::AudioPlayHead* head) override
+    {
+        transport.host.store(head, std::memory_order_release);
+        AudioProcessor::setPlayHead(head != nullptr ? &transport : nullptr);
+    }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -86,7 +146,7 @@ public:
     bool producesMidi() const override { return false; }
     // After the input stops: grains read up to 8 s back and last up to 4 s (free), then reverb and feedback decay.
     double getTailLengthSeconds() const override { return 20.0; }
-    // Factory presets are the host's programs. User presets live in presetFolder() and are reached by prev/next.
+    // Factory presets are the host's programs. User presets live in presetFolder(); the front panel, like the site's, does not list them.
     int getNumPrograms() override { return starling::numPresets; }
     int getCurrentProgram() override { return juce::jmax(0, preset.load()); }
     void setCurrentProgram(int index) override;
@@ -97,11 +157,13 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     starling::Feed feed;
+    starling::Transport transport;
     std::atomic<int> editorWidth { 0 }; // in 0.1.0's 1024-px-wide units (0 = never resized); saved as an additive root attribute. An old showMacros attribute is ignored.
 
     // Presets and A/B. preset: factory index, -1 = a user file or a custom sound.
     juce::File presetFolder() const;
     void stepPreset(int delta); // through the factory presets, then the user files
+    void recall(int index); // a factory preset as the site's face loads it: with the parameters that face fixes (Face.h) at its values
     juce::File saveUserPreset();
     void loadUserPreset(const juce::File& file);
     juce::String presetName() const;

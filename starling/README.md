@@ -1,6 +1,6 @@
 # Starling 0.6.0
 
-A granular effect by daveydidit (called silt until 0.4.3). Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **20 bloom** (0.6.0; before, 05 tide, fully wet). Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The cloud shows buffer time, pitch, actual grain footprints and age. Every control is visible in one 905×836 window that scales from 50–200% at a fixed aspect and saves its size.
+A granular effect by daveydidit (called silt until 0.4.3). Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **20 bloom** (0.6.0; before, 05 tide, fully wet). Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The front panel is the site's: a 132 × 47 character face (1056×752) with ten knobs, a canopy and a murmuration of starlings that rests in the treetops until the host plays. It scales from 50–200% at a fixed aspect and saves its size. Every other parameter is reached through presets and host automation (**The front panel**, below).
 
 Build with CMake 3.22+, C++17 and JUCE 8.0.15:
 
@@ -13,7 +13,7 @@ For Logic Pro, copy `Starling/build/Starling_artefacts/Release/AU/starling.compo
 
 **sync** reuses size travel for 1/64 through two bars. Density follows tempo on whole subdivisions per quarter; position follows a ratio of clock spacing referenced to 120 BPM. In sync, density reads in grains per beat and position in beats. The clock locks to host PPQ while playing and free-runs at host BPM (120 without one) while stopped. **shift** changes pitch independently of grain duration and timeline speed; **tape** couples pitch and duration. Scatter distributes readers around position. Alternating streams have a slight size difference and random pan. Overlap gain compensation and filtered, diffused, sub-unity feedback protect levels without a limiter.
 
-The four **macros** are always-visible faders. Motion adds scan, jitter, pan spread and backward spray bias; texture changes window/skew, spray slope and size spread; bloom increases feedback, diffusion, reverb size and width (0.8–1.0); chaos adds chromatically snapped pitch randomisation, reverse probability, spray and jitter.
+The four **macros** are hidden parameters (automation and MIDI CC 1–4). Motion adds scan, jitter, pan spread and backward spray bias; texture changes window/skew, spray slope and size spread; bloom increases feedback, diffusion, reverb size and width (0.8–1.0); chaos adds chromatically snapped pitch randomisation, reverse probability, spray and jitter.
 
 0.2 appends 20 parameters after the frozen 18: scan, lock (free / overlap / tone), heads and harmony, window shape and tilt, reverse, detune and scale, drop, repeat, band / centre / spectra colour, pan or binaural space, width, feedback, a one-knob filter, spray direction and the full onset. Every default reproduces 0.1.0's sound, and ten more factory presets (11–20) use them.
 
@@ -32,11 +32,24 @@ Offsets clamp at 100%, smooth over 30 ms and never write automation or saved par
 
 Oversampling only affects the feedback saturation: it selects preallocated FIR paths there and crossfades changes inside that loop. Grains are not oversampled. Pitch-up grains use Hermite reads from capture levels filtered by 127-tap Kaiser halfbands, with three semitones of headroom before stepping down. Reported latency is always **0 samples**; mix zero is bit-exact dry at every quality, regardless of output trim.
 
-Previous/next includes factory and saved user presets. **save** writes `user nn.xml` to `~/Library/Audio/Presets/daveydidit/silt` on macOS (`~/.config/daveydidit/silt/Presets` on Linux); the folder keeps the old name so presets saved before the rename are still listed. **randomize** preserves mix, output, trigger, quality and macros and leaves the previous sound in the other A/B slot. State v2 saves all 38 parameters, preset identity, both A/B slots and the editor size; v1 sessions load and sound as they did in 0.1.0; captured audio and MIDI offsets are not embedded. The frozen contract is tested in `Tests/StarlingTests.cpp`.
+The panel's previous/next and preset list hold the 32 factory presets. The processor can still save and load user presets, as `user nn.xml` in `~/Library/Audio/Presets/daveydidit/silt` on macOS (`~/.config/daveydidit/silt/Presets` on Linux); the folder keeps the old name so presets saved before the rename are still listed. Save, A/B and randomize are no longer on the panel; sessions keep both A/B slots. State v2 saves all 38 parameters, preset identity, both A/B slots and the editor size; v1 sessions load and sound as they did in 0.1.0; captured audio and MIDI offsets are not embedded. The frozen contract is tested in `Tests/StarlingTests.cpp`.
 
 `Source/StarlingReverb.h` is self-contained and marked **STARLING_REVERB: removable**. Remove its setup/process calls and file to remove the FDN; retain `reverbOn` and `reverb` as inert frozen parameters. Bloom's feedback, diffusion and stereo functions remain useful.
 
-On Linux use Ninja and run `xvfb-run -a Starling/build/StarlingTests`. `--core` runs DSP/state regressions; `--screenshot`, `--screenshot-freeze` and `--screenshot-v6` (`path.png [scale]`) render tide after 4.8 s of pad (freeze: then held for 1 s) at 1× (905×836) or 2× (default) pixels; `--screenshot-v6` matches the design mockup's size and illustrated meters. `--loudness`, `--bench` and `--renders /absolute/folder` provide measurements and audio exports. Goldens require the recorded compiler/math/renderer fingerprint and skip on GitHub Actions. Geist Mono is included under the SIL Open Font License in `Assets/Fonts/OFL.txt`; Inter Medium (used for the header title) is included under the SIL Open Font License in `Assets/Fonts/Inter-OFL.txt`.
+On Linux use Ninja and run `xvfb-run -a Starling/build/StarlingTests`. `--core` runs DSP/state regressions; `--editor` runs the front panel's. `--screenshot-face path.png stopped|playing [scale] [time]` renders the panel held at one instant (preset 21 bloom, 8 s by default), the same pixels every run, at 1× (1056×752) or 2× (default); `--screenshot-menu` and `--screenshot-settings` (`path.png [scale]`) open that menu; `--screenshot` and `--screenshot-freeze` (`path.png [scale]`) follow 4.8 s of pad through a playing host (freeze: then held for 1 s). `--loudness`, `--bench` and `--renders /absolute/folder` provide measurements and audio exports. Goldens require the recorded compiler/math/renderer fingerprint and skip on GitHub Actions. Geist Mono is included under the SIL Open Font License in `Assets/Fonts/OFL.txt`; Inter Medium (used for the header title) is included under the SIL Open Font License in `Assets/Fonts/Inter-OFL.txt`.
+
+## The front panel
+
+`Source/Face.h` is a line-by-line port of the site's `js/starling/{face,model,flock,treetops}.js` with no JUCE in it;
+`Source/StarlingEditor.cpp` draws its cells and takes the clicks as `js/starling-panel.js` does. Change the site first, then
+these. `Tests/FaceGolden.h` holds what the site's own modules give: every preset's knobs and labels, every knob over its
+travel, and whole frames cell by cell.
+
+- The birds rest in the treetops while the host is stopped, the plug-in is bypassed or mix is 0, and rise when it plays,
+  within 0.6 s. A host that says nothing about its transport counts as playing while sound comes in.
+- A session keeps every parameter the panel does not show, and each knob writes only its own. Choosing a preset on the panel
+  loads it as the site does, with the parameters the site fixes at the site's values (`fixed` in Face.h: free time, reverb off,
+  and so on); a preset chosen in the host keeps its own.
 
 ## 0.6.0
 
@@ -54,10 +67,10 @@ exactly as before.
   - **wet low cut:** 12 dB/oct, -3 dB near 125 Hz.
 - **shimmer** (appended `shimmer`, 0 to 100%): in Bloom with one head, an octave-up grain every other tick, at that level.
 - **Presets:** twelve Bloom presets (20 to 31) in the groups bloom, pre-verb (before a reverb), vocal, keys and pads. The first twenty
-  keep their indexes under classic. New instances open on 20 (bloom), whose values are now the parameter defaults.
+  keep their indexes under classic. New instances open on 20 (bloom), as the site opens it: bloom with the parameters the site's face fixes (free size instead of note sync, reverb off). The parameter defaults stay bloom's own values, so a saved session loads as before.
 - **Smoothness:** on a held pad, Bloom's level moves about a third as much as 05 tide's (`testBloom`). Its wet level is
   matched to the classic ten (`testLoudness`).
-- **Not in the editor yet:** voicing and shimmer are reached through presets and host automation until the new front panel.
+- **Not in the editor:** voicing and shimmer are reached through presets and host automation.
 
 ## 0.5.4
 

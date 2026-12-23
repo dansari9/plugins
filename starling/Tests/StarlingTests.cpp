@@ -1,5 +1,7 @@
 #include "Starling.h"
 #include "BinaryData.h"
+#include "Face.h"
+#include "FaceGolden.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
@@ -217,15 +219,25 @@ static void testContract()
     }
     CHECK(!p.getBus(true,1)->isEnabled() && p.acceptsMidi() && p.hasEditor());
     CHECK(p.getTailLengthSeconds()>=8+4 && p.getName()=="Starling"); // the capture span plus the longest free grain
-    // 0.6.0: a new instance opens on preset 20 (bloom), and the parameters' defaults are its values.
+    // 0.6.0: a new instance opens on preset 20 (bloom). Since the site's face, it opens as the site opens that preset:
+    // preset 20's values with the parameters the site's face fixes (Face.h) at the face's values. The defaults stay preset 20's.
     StarlingProcessor fresh;
     CHECK(fresh.getCurrentProgram()==20 && fresh.getProgramName(20)=="bloom" && get(fresh,"voicing")==1);
     for(int i=0;i<starling::numParams;++i)
     {
         auto* q=fresh.apvts.getParameter(contract[i].id);
-        CHECK(get(fresh,contract[i].id)==q->convertFrom0to1(q->convertTo0to1(starling::presets[20].v[i])));
+        float want=starling::presets[20].v[i];
+        for(const auto& f:starling::face::fixed)if((int)f.id==i)want=(float)f.v;
+        CHECK(get(fresh,contract[i].id)==q->convertFrom0to1(q->convertTo0to1(want)));
         CHECK(q->getDefaultValue()==q->convertTo0to1(starling::presets[20].v[i]));
     }
+    // A saved session keeps what it saved, and one that leaves a parameter out still gets preset 20's default for it.
+    juce::MemoryBlock saved;fresh.setCurrentProgram(20);fresh.getStateInformation(saved);
+    StarlingProcessor again;again.setStateInformation(saved.getData(),(int)saved.getSize());
+    CHECK(get(again,"sizeSync")==0 && get(again,"reverbOn")==1);
+    const auto bare=blob("<SILT stateVersion=\"2\"/>");
+    StarlingProcessor empty;empty.setStateInformation(bare.getData(),(int)bare.getSize());
+    CHECK(get(empty,"sizeSync")==0 && get(empty,"reverbOn")==1);
 }
 static void testParameterText()
 {
@@ -468,33 +480,16 @@ static void testPitchSnap()
     // Every factory preset pitches on a semitone in semi; nudge keeps semi's pitch whole.
     for(int i=0;i<starling::numPresets;++i){p.setCurrentProgram(i);CHECK(get(p,"pitchSnap")==0);}
     for(int seed=1;seed<40;++seed){Proc n;set(n,"pitch",5);n.nudge(seed);CHECK(get(n,"pitch")==std::round(get(n,"pitch")));}
-    // 0.5.0 editor: detune and scale are hidden (still registered in APVTS); snap shows semi / free directly on pitchSnap.
+    // The face's pitch knob moves by semitones and never touches pitchSnap: a session saved in free stays free until a preset is chosen here.
     {
-        Proc e;std::unique_ptr<juce::AudioProcessorEditor> editor(e.createEditor());
-        auto& timer=dynamic_cast<juce::Timer&>(*editor);timer.stopTimer();
-        CHECK(find(*editor,"detune")==nullptr && e.apvts.getParameter("detune")!=nullptr);
-        for(int i=0;i<6;++i)CHECK(find(*editor,"scale:"+juce::String(i))==nullptr);
-        CHECK(e.apvts.getParameter("scale")!=nullptr);
-        auto* semiBtn=dynamic_cast<juce::Button*>(find(*editor,"pitchSnap:0"));
-        auto* freeBtn=dynamic_cast<juce::Button*>(find(*editor,"pitchSnap:1"));
-        auto* pitch=find(*editor,"pitch");
-        const bool all=pitch && semiBtn && freeBtn;
-        CHECK(all);
-        if(all)
-        {
-            CHECK(semiBtn->getX()==freeBtn->getX() && freeBtn->getY()>semiBtn->getY());
-            const auto click=[&](juce::Button* b){b->triggerClick();for(int k=0;k<20;++k)juce::MessageManager::getInstance()->runDispatchLoopUntil(5);};
-            CHECK(get(e,"pitchSnap")==0); // a new instance: semi
-            set(e,"pitch",12);
-            CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(e,"pitch")==13);
-            CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && pitch->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && get(e,"pitch")==11);
-            timer.timerCallback();
-            click(freeBtn);CHECK(get(e,"pitchSnap")==1); // free
-            dynamic_cast<juce::Timer*>(pitch)->timerCallback();
-            CHECK(pitch->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(e,"pitch")>11 && get(e,"pitch")<12);
-            click(semiBtn);CHECK(get(e,"pitchSnap")==0); // semi
-            click(freeBtn);CHECK(get(e,"pitchSnap")==1);
-        }
+        Proc e;set(e,"pitchSnap",1);set(e,"pitch",11.5f);
+        std::unique_ptr<juce::AudioProcessorEditor> editor(e.createEditor());
+        dynamic_cast<juce::Timer&>(*editor).stopTimer();
+        CHECK(find(*editor,"pitchSnap")==nullptr && find(*editor,"scale")==nullptr && find(*editor,"harmony")==nullptr);
+        auto* pitch=find(*editor,"pitch");CHECK(pitch);
+        CHECK(get(e,"pitch")==11.5f && get(e,"pitchSnap")==1); // opening the editor rounds nothing
+        CHECK(pitch && pitch->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(e,"pitch")==13 && get(e,"pitchSnap")==1);
+        CHECK(pitch && pitch->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && get(e,"pitch")==12);
     }
 }
 static void testPresets()
@@ -1424,9 +1419,9 @@ static void testBloom()
         CHECK(get(old,"voicing")==0 && get(old,"shimmer")==0 && params(old)==params(tide));
         prepare(old),prepare(tide);CHECK(run(old,48000)==run(tide,48000));
     }
-    // Bloom's grid: at 120 BPM preset 20 plays 1/2-note grains (1 s) read 1/8 (0.25 s) behind the input.
+    // Bloom's grid: at 120 BPM preset 20, as the host's program loads it (note sync on), plays 1/2-note grains (1 s) read 1/8 (0.25 s) behind the input.
     {
-        StarlingProcessor p;prepare(p);
+        StarlingProcessor p;p.setCurrentProgram(20);prepare(p);
         Host h;h.bpm=120;Run r;r.host=&h;
         run(p,3*48000,512,r);
         CHECK(std::abs(p.feed.centre.load()-0.25f)<1e-3f);
@@ -1901,7 +1896,7 @@ struct RepaintCapture : juce::CachedComponentImage
 };
 
 // The preset list: a click on the name opens it, every factory preset once in its group, the current one inverted; a click
-// loads and closes; esc, the name again or a click outside close it; the keys walk it; the user's files are in it.
+// loads and closes; esc, the name again or a click outside close it; the keys walk it. As on the site, only the factory presets are in it.
 static void testPresetMenu()
 {
     const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("starling-menu", "", false);
@@ -1918,7 +1913,7 @@ static void testPresetMenu()
     std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
     e->setVisible(true);
     auto* menu = find(*e, "presetMenu");
-    const auto open = [&] { auto* b = dynamic_cast<juce::Button*>(find(*e, "presets")); b->triggerClick(); const auto done = std::make_shared<bool>(false); juce::MessageManager::callAsync([done] { *done = true; }); pumpUntil([&] { return *done; }); };
+    const auto open = [&] { auto* b = dynamic_cast<juce::Button*>(find(*e, "preset")); b->triggerClick(); const auto done = std::make_shared<bool>(false); juce::MessageManager::callAsync([done] { *done = true; }); pumpUntil([&] { return *done; }); };
     const auto items = [&] {
         std::map<int, juce::Component*> m;
         for (auto* c : menu->getChildren()) CHECK(m.emplace(c->getComponentID().substring(6).getIntValue(), c).second);
@@ -1956,452 +1951,334 @@ static void testPresetMenu()
     mouse({ (float) menu->getWidth() - 4, (float) menu->getHeight() - 4 }), CHECK(!menu->isVisible());
     p.setCurrentProgram(starling::presetGroups()[0].presets[0]), open();
     CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::downKey)) && menu->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)) && p.preset == starling::presetGroups()[0].presets[1] && !menu->isVisible());
-    // saving as before; the user's files are listed, load and are marked; many of them scroll
-    CHECK(p.saveUserPreset().existsAsFile());
-    p.setCurrentProgram(2), open(), all = items();
-    CHECK((int) all.size() == n + 1 && all.count(n) == 1);
-    dynamic_cast<juce::Button*>(all[n])->onClick();
-    CHECK(p.preset == -1 && p.presetName() == "user 01");
-    open(), CHECK(inverted(n)), menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
-    for (int k = 2; k < 400; ++k) folder.getChildFile("user " + juce::String(k).paddedLeft('0', 2) + ".xml").replaceWithText("<SILT/>");
+    // The user's files stay on disk and in the session, but not in this list: the face then reads "-- name", and the stepper goes on to the presets.
+    CHECK(p.saveUserPreset().existsAsFile() && p.preset == -1);
     open(), all = items();
-    CHECK((int) all.size() == n + 399 && std::any_of(all.begin(), all.end(), [](auto& x) { return !x.second->isVisible(); }));
-    menu->keyPressed(juce::KeyPress(juce::KeyPress::endKey)), CHECK(items()[n + 398]->isVisible());
-    menu->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)), CHECK(items()[starling::presetGroups()[0].presets[0]]->isVisible());
+    CHECK((int) all.size() == n);
+    for (int k = 0; k < n; ++k) CHECK(!inverted(k));
+    CHECK(menu->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    dynamic_cast<juce::Button*>(find(*e, "next"))->onClick(), CHECK(p.preset == 0);
+    dynamic_cast<juce::Button*>(find(*e, "prev"))->onClick(), CHECK(p.preset == n - 1);
+    dynamic_cast<juce::Button*>(find(*e, "next"))->onClick(), CHECK(p.preset == 0);
+    p.saveUserPreset(), dynamic_cast<juce::Button*>(find(*e, "prev"))->onClick(), CHECK(p.preset == n - 1);
+
+    // settings: trig and os in one list that stays open; the current ones inverted
+    auto* settings = find(*e, "settingsMenu");
+    CHECK(settings != nullptr && !settings->isVisible());
+    dynamic_cast<juce::Button*>(find(*e, "settings"))->onClick();
+    CHECK(settings->isVisible() && settings->getNumChildComponents() == 7);
+    const auto on = [&](const juce::String& id) { return settings->createComponentSnapshot(find(*settings, id)->getBounds()).getPixelAt(1, 1) == juce::Colour(0xffefe6d2); };
+    for (int t = 2; t >= 0; --t)
+        for (int o = 3; o >= 0; --o)
+        {
+            dynamic_cast<juce::Button*>(find(*settings, "setting:trigger:" + juce::String(t)))->onClick();
+            dynamic_cast<juce::Button*>(find(*settings, "setting:oversample:" + juce::String(o)))->onClick();
+            CHECK(settings->isVisible() && get(p, "trigger") == (float) t && get(p, "oversample") == (float) o);
+            for (int k = 0; k < 3; ++k) CHECK(on("setting:trigger:" + juce::String(k)) == (k == t));
+            for (int k = 0; k < 4; ++k) CHECK(on("setting:oversample:" + juce::String(k)) == (k == o));
+        }
+    CHECK(settings->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !settings->isVisible());
     folder.deleteRecursively();
+}
+
+// What the site's own modules draw and say (FaceGolden.h), against this editor's.
+static unsigned faceHash(const starling::face::Grid& grid,int& dots)
+{
+    unsigned hash=2166136261u;dots=0;
+    const auto word=[&](unsigned v){for(int i=0;i<4;++i)hash=(hash^(v>>(8*i)&255u))*16777619u;};
+    for(const auto& c:grid.cells)
+    {
+        const bool visible=c.c!=32 || (c.left!=0 && c.left!=32);
+        for(unsigned v:{visible?(unsigned)c.c:32u,visible && c.left!=0?(unsigned)c.left:32u,visible?c.ink:0u,visible && c.bold?1u:0u,(unsigned)c.line})word(v);
+        for(const auto& d:c.dots)word(d.radius?d.ink:0u),word(d.radius?(unsigned)juce::roundToInt(d.radius/1000.0):0u),dots+=d.radius?1:0;
+    }
+    return hash;
+}
+static std::unique_ptr<juce::AudioProcessorEditor> openFace(StarlingProcessor& p)
+{
+    std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
+    dynamic_cast<juce::Timer&>(*e).stopTimer(),e->setVisible(true);
+    return e;
+}
+static starling::FaceProbe& probeOf(juce::AudioProcessorEditor& e){return dynamic_cast<starling::FaceProbe&>(e);}
+static void press(juce::AudioProcessorEditor& e,const juce::String& id)
+{
+    auto* b=dynamic_cast<juce::Button*>(find(e,id));CHECK(b && b->isVisible());
+    if(b)b->onClick();
+}
+static void turnKnob(juce::AudioProcessorEditor& e,int knob,double n) // as a screen reader sets it
+{
+    auto* c=find(e,starling::face::names[knob]);CHECK(c);
+    if(c)c->createAccessibilityHandler()->getValueInterface()->setValue(100*n);
+}
+static juce::MouseEvent mouseOn(juce::Component* c,juce::Point<float> pos,juce::Point<float> down,int clicks=1)
+{
+    const auto time=juce::Time::getCurrentTime();
+    return {juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),1,0,0,0,0,c,c,time,down,time,clicks,pos!=down};
+}
+static starling::face::Values valuesOf(StarlingProcessor& p)
+{
+    starling::face::Values v;
+    for(size_t i=0;i<v.size();++i)v[i]=starling::face::decimal((starling::face::Param)i,(double)get(p,starling::face::ids[i]));
+    return v;
+}
+static void testFace()
+{
+    namespace face=starling::face;
+    static_assert(face::numValues==starling::numParams);
+    for(size_t i=0;i<std::size(contract);++i)CHECK(juce::String(contract[i].id)==face::ids[i]);
+    StarlingProcessor p;auto e=openFace(p);
+    const auto recalled=[&](int preset) // the preset's own values, with the ones the site's face fixes
+    {
+        std::array<float,starling::numParams> v;
+        std::copy(std::begin(starling::presets[preset].v),std::end(starling::presets[preset].v),v.begin());
+        for(const auto& f:face::fixed)v[f.id]=(float)f.v;
+        return v;
+    };
+    const auto choose=[&](int preset){press(*e,"preset");press(*e,"preset"+juce::String(preset));};
+    for(int i=0;i<starling::numPresets;++i)
+    {
+        p.setCurrentProgram((i+7)%starling::numPresets);
+        set(p,"sizeSync",0),set(p,"reverbOn",1),set(p,"scan",40),set(p,"harmony",5); // things a loaded session may hold
+        choose(i);
+        const auto want=recalled(i);
+        CHECK(p.preset==i);
+        for(size_t k=0;k<want.size();++k)
+            if(std::abs(get(p,face::ids[k])-want[k])>1e-3f*juce::jmax(1.0f,std::abs(want[k])))CHECK(false),std::cout<<"  preset "<<i<<" "<<face::ids[k]<<": "<<get(p,face::ids[k])<<" want "<<want[k]<<"\n";
+        const auto v=valuesOf(p);
+        for(int k=0;k<face::numKnobs;++k)
+        {
+            const auto label=face::label(k,v);const auto handler=find(*e,face::names[k])->createAccessibilityHandler();const auto* n=handler->getValueInterface();
+            const bool same=label==golden::recalls[i].labels[k] && n->getCurrentValueAsString()==juce::String::fromUTF8(golden::recalls[i].labels[k]) && std::abs(n->getCurrentValue()/100-golden::recalls[i].knobs[k])<1e-6;
+            CHECK(same);if(!same)std::cout<<"  preset "<<i<<" "<<face::names[k]<<": "<<label<<" at "<<n->getCurrentValue()<<", site "<<golden::recalls[i].labels[k]<<" at "<<100*golden::recalls[i].knobs[k]<<"\n";
+        }
+    }
+    int last=-1;
+    for(const auto& t:golden::turns) // every knob over its travel: what it sets, and what it reads
+    {
+        if(t.preset!=last || t.n==0)choose(last=t.preset);
+        turnKnob(*e,t.knob,t.n);
+        bool same=true;
+        for(size_t k=0;k<face::numValues;++k)
+        {
+            auto* q=p.apvts.getParameter(face::ids[k]);
+            same=same && std::abs(q->getValue()-q->convertTo0to1((float)t.values[k]))<2e-6f;
+        }
+        const auto label=face::label(t.knob,valuesOf(p));
+        CHECK(same && label==t.label);
+        if(!same || label!=t.label)std::cout<<"  turn "<<face::names[t.knob]<<" "<<t.n<<" on "<<t.preset<<": "<<label<<", site "<<t.label<<"\n";
+    }
+    for(const auto& f:golden::frames) // every cell and every dot of a drawn frame
+    {
+        choose(f.preset);
+        if(f.scatterTurn>=0)turnKnob(*e,face::ScatterKnob,f.scatterTurn);
+        if(f.voicesTurn>=0)turnKnob(*e,face::VoicesKnob,f.voicesTurn);
+        if(f.backwards)press(*e,"backwards");
+        if(f.freeze)press(*e,"freeze");
+        auto* held=f.active>=0?find(*e,face::names[f.active]):nullptr;
+        if(held)held->mouseDown(mouseOn(held,{9,9},{9,9}));
+        probeOf(*e).pose({f.time,f.level,f.pulse,f.wet*100/(double)get(p,"mix")});
+        int dots=0;const auto hash=faceHash(probeOf(*e).cells(),dots);
+        CHECK(hash==f.hash && dots==f.dots);
+        if(hash!=f.hash)std::cout<<"  frame "<<f.preset<<" at "<<f.time<<": "<<dots<<" dots, site "<<f.dots<<"\n";
+        if(held)held->mouseUp(mouseOn(held,{9,9},{9,9}));
+    }
+}
+
+// The birds rest in the treetops while the host is stopped, the plug-in is bypassed or mix is 0, and rise when the host plays:
+// all of them in .6 s. A host that says nothing about its transport is playing while sound comes in.
+static void testActivation()
+{
+    Proc p;prepare(p);run(p,96000);auto e=openFace(p);auto& face=probeOf(*e);
+    Host host;host.playing=false;
+    int offset=0;
+    const auto block=[&](Host* h,bool silent=false){Run r;r.host=h;r.offset=offset;offset+=512;if(silent)r.input=[](int,int){return 0.0f;};run(p,512,512,r);};
+    const auto near=[&](double want){const double got=face.motion().gate;CHECK(std::abs(got-want)<1e-9);if(std::abs(got-want)>=1e-9)std::cout<<"  gate "<<got<<" want "<<want<<"\n";};
+    const auto resting=[&]{auto m=face.motion();const auto drawn=face.cells().cells;m.gate=0;face.pose(m);const bool same=drawn==face.cells().cells;CHECK(same);};
+    near(0);
+    for(int k=0;k<5;++k)block(&host),face.advance(.04);
+    near(0);resting(); // stopped, though sound goes through
+    CHECK(std::abs(face.motion().time-(3+5*.04*.36))<1e-9); // the site's slow idle clock
+    host.playing=true;
+    for(int k=1;k<=16;++k){block(&host);face.advance(.04);near(juce::jmin(1.0,k*.04/.6));}
+    CHECK(face.motion().level>0);
+    set(p,"mix",0),block(&host),face.advance(.04),near(1),resting(),set(p,"mix",100); // mix 0: nothing flies, whatever the host does
+    face.pose({8,.5,0,1});
+    host.playing=false;
+    for(int k=1;k<=16;++k){block(&host);face.advance(.04);near(juce::jmax(0.0,1-k*.04/.6));}
+    host.playing=true;block(&host);face.advance(.1);CHECK(face.motion().gate>0);
+    { // bypassed: the host plays, the birds land; the audio is the dry input
+        juce::AudioBuffer<float> audio(p.getTotalNumInputChannels(),512);juce::MidiBuffer midi;
+        p.setPlayHead(&host);
+        for(int k=0;k<8;++k)
+        {
+            for(int c=0;c<audio.getNumChannels();++c)for(int i=0;i<512;++i)audio.setSample(c,i,pad(i,48000));
+            onAudioThread=true;p.processBlockBypassed(audio,midi);onAudioThread=false;
+            CHECK(audio.getSample(0,100)==pad(100,48000));
+            face.advance(.1);
+        }
+        p.setPlayHead(nullptr);near(0);
+    }
+    // the playhead reaches the engine as the host gave it, and goes when the host takes it away
+    p.setPlayHead(&host);CHECK(p.getPlayHead()!=nullptr && *p.getPlayHead()->getPosition()->getBpm()==host.bpm && p.getPlayHead()->getPosition()->getIsPlaying());
+    p.setPlayHead(nullptr);CHECK(p.getPlayHead()==nullptr);
+    // no playhead, and one that says nothing
+    host.known=false;
+    for(auto* h:{(Host*)nullptr,&host})
+    {
+        const auto wait=[](int ms){const auto from=juce::Time::getMillisecondCounter();while(juce::Time::getMillisecondCounter()-from<(juce::uint32)ms)juce::Thread::sleep(5);};
+        Proc q;prepare(q);auto f=openFace(q);auto& view=probeOf(*f);Run r;r.host=h;
+        run(q,24000,512,r);view.advance(.1);CHECK(view.motion().gate>0); // sound
+        wait(320);for(int k=0;k<8;++k)view.advance(.1);
+        CHECK(view.motion().gate==0); // the host calls no more
+        r.input=[](int,int){return 0.0f;};
+        Proc quiet;prepare(quiet);auto g=openFace(quiet);run(quiet,24000,512,r);probeOf(*g).advance(.1);CHECK(probeOf(*g).motion().gate==0); // silence
+    }
 }
 
 static void testEditor()
 {
-    const auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("starling-ui","",false);
+    namespace face=starling::face;
+    using juce::KeyPress;
+    // Opening, drawing and closing the editor leaves the session as it was, whatever the face has no control for.
+    {
+        Proc p;
+        for(auto [id,v]:std::initializer_list<std::pair<const char*,float>>{{"sizeSync",0},{"space",1},{"pitchMode",1},{"reverbOn",1},{"reverb",44},{"repeat",30},{"lock",2},{"onset",50},
+            {"sprayDir",1},{"scan",60},{"scale",2},{"pitchSnap",1},{"band",40},{"spectra",30},{"filter",2},{"centre",2100},{"output",-3},{"pitch",7.5f},{"position",3111}})set(p,id,v);
+        const auto before=save(p);
+        auto e=openFace(p);
+        for(int k=0;k<10;++k)probeOf(*e).advance(.04);
+        CHECK(save(p)==before);
+        // Each knob writes its own parameters and no others; the ones the site fixes keep the session's values under every knob.
+        const std::map<juce::String,std::set<juce::String>> drives{{"size",{"size"}},{"density",{"density"}},{"reach",{"position"}},{"scatter",{"scatter","drop","reverse"}},{"pitch",{"pitch"}},
+            {"detune",{"detuneSpread"}},{"voices",{"heads","harmony","detune"}},{"shape",{"shape","tilt"}},{"space",{"width","feedback"}},{"mix",{"mix"}}};
+        for(int k=0;k<face::numKnobs;++k)
+            for(double n:{.0,.37,.83,1.0})
+            {
+                std::map<juce::String,float> was;for(const auto* id:face::ids)was[id]=get(p,id);
+                turnKnob(*e,k,n);
+                for(const auto* id:face::ids)CHECK(get(p,id)==was[id] || drives.at(face::names[k]).count(id)==1);
+            }
+        // Nothing stands on the face but what is on the site's.
+        std::set<juce::String> found;
+        const std::function<void(juce::Component&)> walk=[&](juce::Component& c){if(c.getComponentID().isNotEmpty())found.insert(c.getComponentID());for(auto* child:c.getChildren())walk(*child);};
+        walk(*e);
+        std::set<juce::String> want{"prev","next","preset","settings","backwards","freeze","presetMenu","settingsMenu"};
+        for(const auto* name:face::names)want.insert(name);
+        CHECK(found==want);
+    }
     for(int percent:{50,100,200})
     {
-        Proc p(folder);prepare(p);run(p,48000);
-        std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());
-        auto& e=*editor;auto& timer=dynamic_cast<juce::Timer&>(e);timer.stopTimer();
-        constexpr int w=905,h=819; // 0.4.1: the macro row is gone
-        const int width=juce::roundToInt(w*percent/100.0),height=h*percent/100;
-        CHECK(e.getWidth()==w && e.getHeight()==h);
-        e.setSize(width,height),e.setVisible(true);
-        const auto point=[&](juce::Component& c){return e.getLocalPoint(&c,c.getLocalBounds().toFloat().getCentre()).roundToInt();};
-        const auto pointer=[&](juce::Point<int> at,int flags=0)
-        {
-            const juce::ModifierKeys mods(flags);
-            const juce::ScopedValueSetter<juce::ModifierKeys> keyboard(juce::ModifierKeys::currentModifiers,mods.withoutMouseButtons());
-            e.getPeer()->handleMouseEvent(juce::MouseInputSource::mouse,at.toFloat(),mods.withOnlyMouseButtons(),
-                1,0,juce::Time::currentTimeMillis());
-        };
-        const auto movePointer=[&](juce::Point<int> at)
-        {
-            // A macOS cursor warp can dispatch a mouse event. Move before the synthetic button pair.
-            auto source=juce::Desktop::getInstance().getMainMouseSource();
-            const auto screen=e.localPointToGlobal(at).toFloat();
-            source.setScreenPosition(screen);
-            pumpUntil([&]{return source.getScreenPosition().getDistanceFrom(screen)<=1;});
-            CHECK(source.getScreenPosition().getDistanceFrom(screen)<=1);
-            pointer(at);
-        };
-        const auto press=[&](const juce::String& id,int flags=0)
-        {
-            auto* c=find(e,id);CHECK(c && c->isVisible());
-            if(!c)return;
-            auto* target=e.getComponentAt(point(*c));CHECK(target==c);
-            auto* button=dynamic_cast<juce::Button*>(target);CHECK(button);
-            if(button && e.isOnDesktop())
-            {
-                const auto at=point(*c);
-                movePointer(at);
-                pointer(at,flags|juce::ModifierKeys::leftButtonModifier);
-                pointer(at,flags);
-            }
-            else if(button)
-            {
-                button->triggerClick();
-                const auto done=std::make_shared<bool>(false);
-                juce::MessageManager::callAsync([done]{*done=true;});
-                pumpUntil([&]{return *done;});
-                CHECK(*done);
-            }
-            timer.timerCallback();
-        };
-        CHECK(find(e,"group:macros")==nullptr); // 0.4.1: the macro row is gone; its parameters stay (hidden, automatable, saved)
-        for(const auto* id:{"motion","texture","bloom","chaos","detune"})CHECK(find(e,id)==nullptr && p.apvts.getParameter(id)!=nullptr);
-        for(int k=0;k<5;++k)CHECK(find(e,"scale:"+juce::String(k))==nullptr);
-        for(int k:{1,3,4})CHECK(find(e,"harmony:"+juce::String(k))==nullptr);
-        CHECK(p.apvts.getParameter("scale")!=nullptr && p.apvts.getParameter("harmony")!=nullptr);
-        const auto time=juce::Time::getCurrentTime();
-        const auto mouse=[&](juce::Component* c,juce::Point<float> pos,juce::Point<float> down,int clicks=1,int flags=0)
-        {
-            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier|flags),
-                1,0,0,0,0,c,c,time,down,time,clicks,pos!=down);
-        };
-        const auto fieldOf=[](juce::Component* dial){juce::TextEditor* f=nullptr;for(auto* c:dial->getChildren())if(auto* t=dynamic_cast<juce::TextEditor*>(c))f=t;return f;};
-        const auto key=[](juce::Component* c,int code,int flags=0,juce::juce_wchar ch=0){return c->keyPressed(juce::KeyPress(code,juce::ModifierKeys(flags),ch));};
-        Gestures gestures;p.addListener(&gestures);
-        // Gesture counts since the last check: exactly n begin/end pairs.
-        const auto pairs=[&](int n){const bool ok=gestures.begun==n && gestures.ended==n;CHECK(ok);if(!ok)std::cout<<"  gestures "<<gestures.begun<<"/"<<gestures.ended<<" want "<<n<<"\n";gestures={};};
-        for(const auto& spec:contract)
-        {
-            auto* param=p.apvts.getParameter(spec.id);
-            const juce::String sid(spec.id);
-            const bool hidden=sid=="motion" || sid=="texture" || sid=="bloom" || sid=="chaos" || sid=="detune" || sid=="scale"
-                           || sid=="voicing" || sid=="shimmer"; // 0.6.0: set by presets (and hosts) until the new front panel
-            if(hidden)continue;
-            if(sid=="harmony")
-            {
-                for(int k:{0,2,5})press("harmony:"+juce::String(k)),CHECK(get(p,"harmony")==(float)k);
-                continue;
-            }
-            if(dynamic_cast<juce::AudioParameterFloat*>(param))
-            {
-                auto* dial=find(e,spec.id);CHECK(dial && dial->isVisible());
-                if(!dial)continue;
-                auto* field=fieldOf(dial);CHECK(field && !field->isVisible());
-                const bool fader=false;
-                const float px=1/juce::Component::getApproximateScaleFactorForComponent(dial);
-                const auto grab=fader?juce::Point<float>(20,8):dial->getLocalBounds().toFloat().getCentre();
-                CHECK(e.getComponentAt(e.getLocalPoint(dial,grab).roundToInt())==dial);
-                const auto drag=[&](std::initializer_list<std::pair<juce::Point<float>,int>> moves,int flags=0)
-                {
-                    dial->mouseDown(mouse(dial,grab,grab,1,flags));auto at=grab;
-                    for(auto [by,f]:moves)at+=by*px,dial->mouseDrag(mouse(dial,at,grab,1,f));
-                    dial->mouseUp(mouse(dial,at,grab,1,flags));
-                };
-                const auto near=[&](float want){const bool ok=std::abs(param->getValue()-want)<.006f;CHECK(ok);if(!ok)std::cout<<"  "<<spec.id<<" at "<<percent<<"%: "<<param->getValue()<<" want "<<want<<"\n";};
-                const juce::Point<float> up=fader?juce::Point<float>(50,0):juce::Point<float>(0,-50),right(50,0);
-                param->setValueNotifyingHost(.3f);gestures={};
-                // A click, even one moving 3 px, changes nothing and sends nothing.
-                drag({});drag({{up*.06f,0}});near(.3f);pairs(0);
-                // 250 screen px of travel at every zoom, on the larger axis; one gesture per drag.
-                drag({{up,0}});near(.5f);pairs(1);
-                if(!fader){drag({{right,0},{juce::Point<float>(0,10),0}});near(.66f);pairs(1);param->setValueNotifyingHost(.3f);gestures={};}
-                else{drag({{juce::Point<float>(0,-50),0}});near(.5f);pairs(0);param->setValueNotifyingHost(.3f);gestures={};} // faders are horizontal: a vertical drag sends nothing
-                // ⇧ is ten times finer, and pressing it mid-drag carries on from the current value.
-                drag({{up,juce::ModifierKeys::shiftModifier}});near(.32f);
-                drag({{up*.5f,0},{up*.5f,juce::ModifierKeys::shiftModifier}});near(.43f);pairs(2);
-                // ⌥- and ⌘-click reset in one gesture (nothing when already there); a modified drag is no velocity mode.
-                const float def=param->getDefaultValue();
-                drag({{up,juce::ModifierKeys::altModifier}},juce::ModifierKeys::altModifier);near(def);pairs(1);
-                param->setValueNotifyingHost(std::abs(def-.3f)<.02f?.8f:.3f);gestures={}; // .3 is position's and reverb's default
-                drag({},juce::ModifierKeys::commandModifier);near(def);drag({},juce::ModifierKeys::commandModifier);pairs(1);
-                // Double-click the knob or its number types. A single click on the number does not. Invalid text sets nothing.
-                param->setValueNotifyingHost(.3f);gestures={};
-                dial->mouseDoubleClick(mouse(dial,grab,grab,2));CHECK(field->isVisible());
-                key(field,juce::KeyPress::escapeKey);CHECK(!field->isVisible());pairs(0);
-                const auto number=juce::Point<float>(grab.x,(float)dial->getHeight()-1);
-                dial->mouseDown(mouse(dial,number,number));CHECK(!field->isVisible());
-                dial->mouseDoubleClick(mouse(dial,number,number,2));CHECK(field->isVisible() && field->getText()==param->getCurrentValueAsText());
-                CHECK(field->getHighlightedText()==field->getText()); // all selected: typing replaces it
-                field->setText("nonsense");key(field,juce::KeyPress::returnKey);CHECK(field->isVisible());near(.3f);pairs(0);
-                const auto typed=param->getText(.7f,0);
-                field->setText(typed);key(field,juce::KeyPress::returnKey);CHECK(!field->isVisible() && param->getCurrentValueAsText()==typed);pairs(1);
-                dial->mouseDoubleClick(mouse(dial,number,number,2));field->setText(param->getText(.1f,0));key(field,juce::KeyPress::escapeKey);
-                CHECK(!field->isVisible() && param->getCurrentValueAsText()==typed);pairs(0);
-                // The wheel: 1% a notch (⇧ 0.1%), a trackpad 250 px for the travel; each burst is one gesture, ended 300 ms after it.
-                juce::MouseWheelDetails notch{0,50.0f/256,false,false,false},smooth{0,50.0f/512,false,true,false},sideways{-50.0f/256,0,false,false,false};
-                const auto wheel=[&](const juce::MouseWheelDetails& event,int n,int flags=0){for(int i=0;i<n;++i)dial->mouseWheelMove(mouse(dial,grab,grab,1,flags),event);};
-                auto& wheelTimer=dynamic_cast<juce::Timer&>(*dial);
-                // Check actual message-loop delivery once per zoom and drive the other expiries directly.
-                const auto settle=[&](bool dispatch=false)
-                {
-                    CHECK(wheelTimer.getTimerInterval()==300);
-                    if(dispatch) pumpUntil([&]{return gestures.ended>0;});
-                    else if(wheelTimer.isTimerRunning()) wheelTimer.timerCallback();
-                    CHECK(!wheelTimer.isTimerRunning());
-                };
-                param->setValueNotifyingHost(.3f);gestures={};
-                if(juce::String(spec.id)=="pitch")
-                {
-                    const float st=std::round(get(p,"pitch"));wheel(notch,3);CHECK(get(p,"pitch")==st+3);
-                    CHECK(gestures.begun==1 && gestures.ended==0);settle();pairs(1);
-                }
-                else if(juce::String(spec.id)=="size")
-                {
-                    wheel(notch,1);const auto from=param->getCurrentValueAsText();wheel(notch,2);settle();pairs(1);
-                    int k=0;while(k<starling::numNotes && from!=starling::noteNames[k])++k;
-                    CHECK(k+2<starling::numNotes && param->getCurrentValueAsText()==starling::noteNames[k+2]); // sync: a note value a notch
-                }
-                else
-                {
-                    wheel(notch,3);near(.33f);CHECK(gestures.begun==1 && gestures.ended==0);
-                    settle(juce::String(spec.id)=="mix");pairs(1);
-                    wheel(notch,5,juce::ModifierKeys::shiftModifier);near(.335f);settle();pairs(1);
-                    wheel(sideways,2);near(.355f);settle();pairs(1);
-                    juce::MouseWheelDetails rev{0,50.0f/256,true,false,false}; // natural scrolling: a physical downward roll decreases
-                    wheel(rev,1);near(.345f);settle();pairs(1);
-                    juce::MouseWheelDetails both{50.0f/256,50.0f/256,false,false,false}; // vertical wins when both axes move
-                    wheel(both,1);near(.355f);settle();pairs(1);
-                }
-                param->setValueNotifyingHost(.3f);wheel(smooth,1);near(.5f);settle();pairs(1);
-                // A right-button drag is the menu's: nothing moves. The wheel adds no gesture inside a drag, nor under the dial's own field.
-                drag({{up,0}},juce::ModifierKeys::rightButtonModifier);near(.5f);pairs(0);
-                drag({{up,0}});const float dragged=param->getValue();param->setValueNotifyingHost(.5f);gestures={};
-                dial->mouseDown(mouse(dial,grab,grab));dial->mouseDrag(mouse(dial,grab+up*px,grab));wheel(notch,2);dial->mouseUp(mouse(dial,grab+up*px,grab));
-                near(dragged);pairs(1);
-                dial->mouseDoubleClick(mouse(dial,grab,grab,2));wheel(notch,2);CHECK(field->isVisible());near(dragged);
-                key(field,juce::KeyPress::escapeKey);pairs(0);
-            }
-            else if(dynamic_cast<juce::AudioParameterChoice*>(param))
-            {
-                set(p,spec.id,spec.lo);
-                for(int k=0;k<=(int)spec.hi;++k)press(juce::String(spec.id)+":"+juce::String(k)),CHECK(get(p,spec.id)==(float)k);
-            }
-            else
-            {
-                set(p,spec.id,0);press(spec.id);CHECK(get(p,spec.id)==1);press(spec.id);CHECK(get(p,spec.id)==0);
-            }
-        }
-        // Tab / ⇧Tab commit and open the next / previous field in signal-flow order, wrapping.
-        const auto field=[&](const char* id){return fieldOf(find(e,id));};
-        const auto open=[&](const char* id){auto* d=find(e,id);d->mouseDoubleClick(mouse(d,{5,5},{5,5},2));return field(id);};
-        set(p,"size",100);set(p,"sizeSync",1);
-        open("size")->setText("250 ms");key(field("size"),juce::KeyPress::tabKey);
-        CHECK(get(p,"size")==250 && !field("size")->isVisible() && field("density")->isVisible());
-        key(field("density"),juce::KeyPress::tabKey,juce::ModifierKeys::shiftModifier);CHECK(!field("density")->isVisible() && field("size")->isVisible());
-        field("size")->setText("x");key(field("size"),juce::KeyPress::tabKey);CHECK(field("size")->isVisible() && !field("density")->isVisible()); // invalid: stays
-        key(field("size"),juce::KeyPress::escapeKey);
-        key(open("width"),juce::KeyPress::tabKey);CHECK(field("reverb")->isVisible());
-        key(field("reverb"),juce::KeyPress::escapeKey);
-        key(open("mix"),juce::KeyPress::tabKey);CHECK(field("output")->isVisible());
-        key(field("output"),juce::KeyPress::tabKey);CHECK(field("size")->isVisible()); // wraps to the first dial
-        key(field("size"),juce::KeyPress::tabKey,juce::ModifierKeys::shiftModifier);CHECK(field("output")->isVisible());
-        key(field("output"),juce::KeyPress::escapeKey);
-        // A click elsewhere commits (one inside the field doesn't; invalid text is dropped); so does a resize. Each commit is one gesture.
-        gestures={};
-        open("mix")->setText("12");e.mouseDown(mouse(field("mix"),{1,1},{1,1}));CHECK(field("mix")->isVisible());pairs(0);
-        e.mouseDown(mouse(find(e,"group:cloud"),{1,1},{1,1}));CHECK(!field("mix")->isVisible() && get(p,"mix")==12);pairs(1);
-        open("mix")->setText("oops");e.mouseDown(mouse(find(e,"pitch"),{1,1},{1,1}));CHECK(!field("mix")->isVisible() && get(p,"mix")==12);pairs(0);
-        open("mix")->setText("34");e.setSize(e.getWidth()+2,e.getHeight());CHECK(!field("mix")->isVisible() && get(p,"mix")==34);pairs(1);
+        Proc p;prepare(p);run(p,48000);
+        auto editor=openFace(p);auto& e=*editor;
+        constexpr int w=1056,h=752;
+        const int width=w*percent/100,height=h*percent/100;
+        CHECK(e.getWidth()==w && e.getHeight()==h && p.editorWidth==0);
         e.setSize(width,height);
-        // A wheel over another control does not close an open field, and is its own gesture.
-        set(p,"scatter",45);gestures={};open("scatter")->setText("12");
-        auto* density=find(e,"density");
-        density->mouseWheelMove(mouse(density,{5,5},{5,5}),juce::MouseWheelDetails{0,50.0f/256,false,false,false});
-        CHECK(field("scatter")->isVisible() && field("scatter")->getText()=="12" && get(p,"scatter")==45);
-        density->mouseDown(mouse(density,{5,5},{5,5}));density->mouseUp(mouse(density,{5,5},{5,5})); // close the wheel burst
-        key(field("scatter"),juce::KeyPress::escapeKey);CHECK(!field("scatter")->isVisible() && get(p,"scatter")==45);pairs(1);
-        // Controls take focus on click, and neither choices nor dials consume transport keys.
-        CHECK(find(e,"size")->getWantsKeyboardFocus() && find(e,"trigger:1")->getWantsKeyboardFocus());
-        CHECK(!find(e,"size")->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey))
-              && !find(e,"trigger:1")->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
-        // A choice click already selected sends nothing. Keyboard steps share one gesture.
-        set(p,"trigger",1);gestures={};press("trigger:1");press("trigger:2");pairs(1);
-        auto* trigger=find(e,"trigger:1");
-        CHECK(trigger->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && get(p,"trigger")==1);
-        CHECK(trigger->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)) && get(p,"trigger")==0);
-        pumpUntil([&]{return gestures.ended>0;});pairs(1);
-        auto* freezeControl=find(e,"freeze");
-        freezeControl->mouseDown(mouse(freezeControl,{8,8},{8,8},1,juce::ModifierKeys::shiftModifier));CHECK(get(p,"freeze")==1);
-        freezeControl->mouseUp(mouse(freezeControl,{8,8},{8,8},1,juce::ModifierKeys::shiftModifier));CHECK(get(p,"freeze")==0);pairs(1);
-        // Compare hit areas across the whole editor, including controls in different groups.
-        std::vector<std::pair<juce::String,juce::Rectangle<int>>> hits;
-        for(const auto* id:{"tier1","tier2","header","cloud"})
+        CHECK(p.editorWidth==(percent==100?0:1024*percent/100)); // 0: never resized
+        const float zoom=(float)percent/100;
+        Gestures gestures;p.addListener(&gestures);
+        const auto pairs=[&](int n){const bool ok=gestures.begun==n && gestures.ended==n;CHECK(ok);if(!ok)std::cout<<"  gestures "<<gestures.begun<<"/"<<gestures.ended<<" want "<<n<<"\n";gestures={};};
+        const auto at=[&](int k){return find(e,face::names[k])->createAccessibilityHandler()->getValueInterface()->getCurrentValue()/100;};
+        for(int k=0;k<face::numKnobs;++k)
         {
-            auto* group=find(e,juce::String("group:")+id);CHECK(group);
-            for(auto* control:group->getChildren())
-            {
-                const auto bounds=group->getLocalArea(control,control->getLocalBounds())+group->getPosition();
-                for(const auto& [idOther,other]:hits)if(other.intersects(bounds))
-                {
-                    CHECK(false);std::cout<<"  overlapping controls: "<<control->getComponentID()<<" and "<<idOther<<"\n";
-                }
-                hits.emplace_back(control->getComponentID(),bounds);
-            }
+            auto* knob=find(e,face::names[k]);CHECK(knob && knob->isVisible());
+            if(!knob)continue;
+            CHECK(e.getComponentAt(e.getLocalPoint(knob,knob->getLocalBounds().getCentre()))==knob);
+            const auto grab=knob->getLocalBounds().toFloat().getCentre();
+            const auto drag=[&](std::initializer_list<float> screen){knob->mouseDown(mouseOn(knob,grab,grab));auto to=grab;for(float y:screen)to=grab.translated(0,-y/zoom),knob->mouseDrag(mouseOn(knob,to,grab));knob->mouseUp(mouseOn(knob,to,grab));};
+            const auto near=[&](double want){want=face::settle(k,want);const bool ok=std::abs(at(k)-want)<1e-4;CHECK(ok);if(!ok)std::cout<<"  "<<face::names[k]<<" at "<<percent<<"%: "<<at(k)<<" want "<<want<<"\n";};
+            const int driven=(int)face::curve(k,0).size();
+            turnKnob(e,k,.25);const double from=at(k);gestures={};
+            drag({});near(from);pairs(0); // a click changes nothing and sends nothing
+            drag({30,75});near(from+.5);pairs(driven);  // 150 screen px for the whole travel, at every size, up raises; one gesture
+            drag({-400});near(0);drag({400});near(1);gestures={};
+            const double step=k==face::VoicesKnob?1/3.0:k==face::PitchKnob?1/48.0:.01;
+            CHECK(knob->keyPressed(KeyPress(KeyPress::homeKey)));near(0);
+            CHECK(knob->keyPressed(KeyPress(KeyPress::upKey)) && knob->keyPressed(KeyPress(KeyPress::rightKey)));near(2*step);
+            CHECK(knob->keyPressed(KeyPress(KeyPress::downKey)) && knob->keyPressed(KeyPress(KeyPress::leftKey)) && knob->keyPressed(KeyPress(KeyPress::leftKey)));near(0);
+            CHECK(knob->keyPressed(KeyPress(KeyPress::endKey)));near(1);
+            CHECK(gestures.begun==gestures.ended && gestures.begun>0);
+            CHECK(!knob->keyPressed(KeyPress(KeyPress::spaceKey)) && !knob->keyPressed(KeyPress('m'))); // the host's own keys go through
+            const double preset=k==face::DetuneKnob?0:golden::recalls[4].knobs[k];
+            CHECK(knob->keyPressed(KeyPress(KeyPress::deleteKey)));CHECK(std::abs(at(k)-preset)<1e-6);
+            turnKnob(e,k,1);knob->mouseDown(mouseOn(knob,grab,grab,2));knob->mouseDoubleClick(mouseOn(knob,grab,grab,2));knob->mouseUp(mouseOn(knob,grab,grab,2));
+            CHECK(std::abs(at(k)-preset)<1e-6);
+            // the host moves it: the knob follows
+            if(k==face::MixKnob){set(p,"mix",31);probeOf(e).advance(0);CHECK(std::abs(at(k)-.31)<1e-6);set(p,"mix",100);}
         }
-        p.setCurrentProgram(0);press("next");CHECK(p.preset==1);press("prev");CHECK(p.preset==0);
-        press("save");CHECK(p.presetName().startsWith("user "));
-        for(const auto* id:{"prev","next","presets","save","A","B","rnd","window-glyph"})
-            CHECK(!find(e,id)->getWantsKeyboardFocus() && !key(find(e,id),juce::KeyPress::returnKey));
-        press("B"),set(p,"pitch",12),press("A");CHECK(get(p,"pitch")==-12);press("B");CHECK(get(p,"pitch")==12);
-        const auto before=params(p);press("rnd");CHECK(params(p)!=before && p.presetName()=="random");
-        auto* preset=find(e,"presets");CHECK(preset && preset->isVisible());
-        preset->mouseWheelMove(mouse(preset,{5,5},{5,5}),juce::MouseWheelDetails {0,1,false,false,false});
-        CHECK(p.preset==1);
-        if(percent==100)
-        {
-            using juce::KeyPress;
-            using juce::ModifierKeys;
-            e.setTopLeftPosition(24,24),e.addToDesktop(0),e.toFront(false);pump();
-            auto& peer=*e.getPeer();
-            auto* mix=find(e,"mix");
-            auto* oversample=find(e,"oversample:1");
-            press("oversample:1");CHECK(oversample->hasKeyboardFocus(false));
-            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"oversample:2")->hasKeyboardFocus(false));
-            find(e,"oversample:3")->grabKeyboardFocus();
-            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"backwards")->hasKeyboardFocus(false)); // reverse toggle precedes freeze on the cloud timeline
-            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"freeze")->hasKeyboardFocus(false));
-            find(e,"width")->grabKeyboardFocus();
-            CHECK(peer.handleKeyPress(KeyPress(KeyPress::tabKey)) && find(e,"reverb")->hasKeyboardFocus(false));
-            press("save");const auto saved=p.presetName();
-            CHECK(saved.startsWith("user ") && !e.hasKeyboardFocus(true));
-            CHECK(!peer.handleKeyPress(KeyPress(KeyPress::returnKey)) && p.presetName()==saved);
-
-            press("A");CHECK(p.abSlot()==0);
-            set(p,"pitch",7);gestures={};
-            press("B",ModifierKeys::altModifier);
-            CHECK(p.abSlot()==0 && e.getHelpText()==juce::String::fromUTF8("A → B"));pairs(0);
-            set(p,"pitch",12);press("B");CHECK(p.abSlot()==1 && get(p,"pitch")==7);
-            const auto original=params(p);
-            const auto pitchMode=get(p,"pitchMode");
-            press("rnd",ModifierKeys::shiftModifier);
-            CHECK(p.abSlot()==1 && params(p)!=original && get(p,"pitchMode")==pitchMode);
-            press("A");CHECK(params(p)==original);
-
-            auto* cloud=find(e,"group:cloud");
-            constexpr float cell=1024.0f/120;
-            const auto cloudPoint=[&](float col,float row){return e.getLocalPoint(cloud,juce::Point<int>(juce::roundToInt(col*cell),juce::roundToInt(row*cell*2)));};
-            set(p,{{"freeze",0},{"heads",0},{"position",500},{"sizeSync",1}});p.feed.centre=4;timer.timerCallback();gestures={};
-            const auto above=cloudPoint(20,5);
-            pointer(above,ModifierKeys::leftButtonModifier);pointer(above);
-            pointer(above,ModifierKeys::leftButtonModifier);pointer(above);
-            CHECK(get(p,"freeze")==1);pairs(1);
-            pointer(cloudPoint(60,11.5f),ModifierKeys::leftButtonModifier);
-            pointer(cloudPoint(70,11.5f),ModifierKeys::leftButtonModifier);
-            pointer(cloudPoint(70,11.5f));
-            CHECK(std::abs(get(p,"position")-8000*(1-70/77.0))<12);pairs(1);
-            pointer(cloudPoint(38.5f,11.5f),ModifierKeys::leftButtonModifier);pointer(cloudPoint(38.5f,11.5f));
-            CHECK(find(e,"heads:0")->hasKeyboardFocus(false));pairs(0);
-            press("window-glyph");CHECK(find(e,"shape")->hasKeyboardFocus(false));pairs(0);
-
-            set(p,"mix",50);mix->grabKeyboardFocus();gestures={};
-            CHECK(key(mix,KeyPress::upKey,ModifierKeys::shiftModifier) && std::abs(get(p,"mix")-50.1f)<.001f);
-            CHECK(key(mix,KeyPress::rightKey,ModifierKeys::commandModifier) && std::abs(get(p,"mix")-60.1f)<.001f);
-            CHECK(gestures.begun==1 && gestures.ended==0);
-            pumpUntil([&]{return gestures.ended>0;});pairs(1);
-            CHECK(key(mix,KeyPress::deleteKey) && get(p,"mix")==50);pairs(1); // the default (0.6.0: bloom's 50%)
-            CHECK(key(mix,KeyPress::returnKey) && field("mix")->hasKeyboardFocus(false));
-            field("mix")->setText("33");key(field("mix"),KeyPress::upKey);
-            CHECK(field("mix")->isVisible() && field("mix")->getText()=="34%" && get(p,"mix")==50);pairs(0);
-            key(field("mix"),KeyPress::downKey);CHECK(field("mix")->getText()=="33%");pairs(0);
-            key(field("mix"),KeyPress::escapeKey);
-            mix->grabKeyboardFocus();
-            CHECK(key(mix,'5',0,'5') && field("mix")->isVisible() && field("mix")->getText()=="5");pairs(0);
-            key(field("mix"),KeyPress::escapeKey);
-            mix->grabKeyboardFocus();
-            CHECK(key(mix,KeyPress::escapeKey) && !e.hasKeyboardFocus(true));pairs(0);
-
-            movePointer(point(*find(e,"lock:2")));
-            // macOS can deliver the warp's own move after ours, leaving the source on the last pressed key: move again while waiting
-            pumpUntil([&]{pointer(point(*find(e,"lock:2")));timer.timerCallback();return e.getHelpText().startsWith("tone");});
-            CHECK(e.getHelpText().contains("one grain per period of the played note"));
-            if(!e.getHelpText().contains("one grain per period of the played note"))
-            {
-                auto* lock2=find(e,"lock:2");auto source=juce::Desktop::getInstance().getMainMouseSource();auto* under=source.getComponentUnderMouse();
-                std::cout<<"  hover: help '"<<e.getHelpText()<<"', under "<<(under?under->getComponentID()+" "+under->getTitle():juce::String("none"))
-                         <<", lock:2 at "<<e.getLocalArea(lock2,lock2->getLocalBounds()).toString()<<", editor "<<e.getScreenBounds().toString()
-                         <<", mouse "<<source.getScreenPosition().toString()<<", lock:2 screen "<<lock2->getScreenBounds().toString()
-                         <<", display "<<juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toString()<<"\n";
-            }
-            set(p,"trigger",1);movePointer(point(*density));timer.timerCallback();
-            CHECK(e.getHelpText().contains("idle while trigger = transient"));
-            const auto densityArea=e.getLocalArea(density,density->getLocalBounds());
-            const auto highlighted=pixels(e.createComponentSnapshot(densityArea));
-            movePointer({1,1});timer.timerCallback();
-            CHECK(e.getHelpText().contains("idle while trigger = transient"));
-            CHECK(pixels(e.createComponentSnapshot(densityArea))!=highlighted);
-            const auto left=juce::Time::getMillisecondCounter();
-            pumpUntil([&]{timer.timerCallback();return e.getHelpText().isEmpty();});
-            CHECK(e.getHelpText().isEmpty() && juce::Time::getMillisecondCounter()-left>=1450);
-            e.removeFromDesktop();
-        }
+        // the switches, and a double-click on the sky
+        for(const auto* id:{"backwards","freeze"})press(e,id),CHECK(get(p,id)==1),press(e,id),CHECK(get(p,id)==0);
+        const auto sky=[&](float row){const juce::Point<float> spot(500*zoom,row*16*zoom);e.mouseDoubleClick(mouseOn(&e,spot,spot,2));};
+        sky(20);CHECK(get(p,"freeze")==1);
+        const double stood=probeOf(e).motion().time;probeOf(e).advance(.04);CHECK(probeOf(e).motion().time==stood); // frozen
+        sky(2.5f);CHECK(get(p,"freeze")==0);sky(1);sky(37);CHECK(get(p,"freeze")==0);
+        press(e,"backwards");probeOf(e).advance(.04);CHECK(probeOf(e).motion().time<stood);press(e,"backwards");
         p.removeListener(&gestures);
-        p.setCurrentProgram(4);
-        // Dirty-cell redraw gives the same pixels as a full render; no repaint when audio and controls are idle.
-        auto* capture=new RepaintCapture(e);e.setCachedComponentImage(capture);
-        constexpr float scale=2;
-        juce::Image image(juce::Image::RGB,width*2,height*2,true);
-        capture->consume(image,scale);
-        int paints=0;
-        for(int frame=0;frame<35;++frame)
+        // The stepper goes round the 32 presets.
+        p.setCurrentProgram(4);press(e,"prev");CHECK(p.preset==3);press(e,"next");press(e,"next");CHECK(p.preset==5);p.setCurrentProgram(4);
+
+        // Redrawing the changed cells gives the pixels of a full render, on a 1x and a 2x display.
+        for(float scale:{1.0f,2.0f})
         {
-            if(frame<25){Run r;r.offset=frame*1600;run(p,1600,512,r);}
-            timer.timerCallback();const bool painted=capture->consume(image,scale);paints+=painted;
-            if(frame>=26)CHECK(!painted);
+            Host host;
+            auto* capture=new RepaintCapture(e);e.setCachedComponentImage(capture);
+            juce::Image image(juce::Image::RGB,juce::roundToInt(width*scale),juce::roundToInt(height*scale),true);
+            capture->consume(image,scale);
+            for(int frame=0;frame<12;++frame){Run r;r.offset=frame*1600;r.host=&host;run(p,1600,512,r);if(frame==6)press(e,"next");probeOf(e).advance(.04);capture->consume(image,scale);}
+            auto second=openFace(p);second->setSize(width,height);probeOf(*second).pose(probeOf(e).motion());
+            CHECK(probeOf(*second).cells().cells==probeOf(e).cells().cells);
+            juce::Image whole(juce::Image::RGB,image.getWidth(),image.getHeight(),true);
+            {juce::Graphics g(whole);g.addTransform(juce::AffineTransform::scale(scale));second->paint(g);}
+            CHECK(pixels(image)==pixels(whole));
+            e.setCachedComponentImage(nullptr);
         }
-        CHECK(paints>=15);
-        juce::Image fresh(juce::Image::RGB,image.getWidth(),image.getHeight(),true);
-        {juce::Graphics g(fresh);g.addTransform(juce::AffineTransform::scale(scale));e.paint(g);}
-        CHECK(pixels(image)==pixels(fresh));
-        Proc restored;load(restored,save(p));std::unique_ptr<juce::AudioProcessorEditor> reopened(restored.createEditor());
-        CHECK(reopened->getWidth()==width && reopened->getHeight()==juce::roundToInt((double)width*h/w));
+        // The size is saved in 0.1.0's units, so a session at 100% of any earlier face opens at 100% of this one.
+        Proc restored;load(restored,save(p));auto reopened=openFace(restored);
+        CHECK(reopened->getWidth()==width && reopened->getHeight()==height);
         juce::XmlElement legacy("SILT");legacy.setAttribute("stateVersion",1);
         legacy.setAttribute("showMacros",true);legacy.setAttribute("editorWidth",1024*percent/100);
         juce::MemoryBlock bytes;juce::AudioProcessor::copyXmlToBinary(legacy,bytes);
-        Proc old;load(old,bytes);std::unique_ptr<juce::AudioProcessorEditor> migrated(old.createEditor());
-        CHECK(migrated->getWidth()==width && migrated->getHeight()==reopened->getHeight());
-        CHECK(find(*migrated,"group:macros")==nullptr);
+        Proc old;load(old,bytes);auto migrated=openFace(old);
+        CHECK(migrated->getWidth()==width && migrated->getHeight()==height);
     }
-    folder.deleteRecursively();
 }
-// 4.8 s of pad fills the cloud; freeze then holds it for one more second. v6: the approved mockup's state
-// (gui/v6/v6.py: preset 11 swarm with its shown values, a held c3, the meters lit as drawn), drawn at the mockup's
-// own pixel size (106 x 49 cells of 1024/120 px, times scale), which can be a pixel off the editor's rounded size.
-static juce::Image snapshot(int percent=100,bool freeze=false,float scale=2,bool v6=false)
+// The face at one instant, as native-port/tools/capture-site.mjs holds the site's: preset 20 (bloom) as the face recalls it, birds settled or flying.
+static std::unique_ptr<juce::AudioProcessorEditor> posed(StarlingProcessor& p,bool playing,double time=8)
 {
-    Proc p;prepare(p);
-    if(v6)
-    {
-        p.setCurrentProgram(10);
-        for(auto [id,v]:std::initializer_list<std::pair<const char*,float>>{{"motion",40},{"texture",15},{"bloom",25},{"chaos",0},{"sizeSync",0},
-            {"lock",1},{"density",13.6f},{"onset",0},{"position",1200},{"scan",50},{"scatter",45},{"sprayDir",0},{"shape",55},{"tilt",-30},{"reverse",20},
-            {"drop",10},{"repeat",0},{"trigger",0},{"pitch",12},{"pitchMode",0},{"detune",6},{"scale",2},{"heads",1},{"harmony",1},{"band",40},
-            {"centre",2100},{"spectra",30},{"filter",0},{"width",100},{"space",1},{"reverbOn",1},{"reverb",30},{"feedback",20},{"mix",100},{"output",0},{"oversample",1}})
-            set(p,id,v);
-        p.apvts.getParameter("size")->setValueNotifyingHost(.4f); // the mockup's arc; it reads 1/16 in sync
-    }
-    run(p,v6?384000:230400);
-    if(freeze){set(p,"freeze",1);Run r;r.offset=230400;run(p,48000,512,r);}
-    // The v6 comparison uses illustrated meters and a fixed timeline anchor over the live grain history.
-    if(v6)p.feed.note=60,p.feed.held=true,p.feed.meter[0]=p.feed.meter[1]=7/36.0f,p.feed.meter[2]=4/30.0f,p.feed.centre=3.32f;
-    std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());
-    if(v6)
-    {
-        editor->setSize(juce::roundToInt(1024.0/120*106*scale),juce::roundToInt(1024.0/60*48*scale));
-        scale=1;
-    }
-    else editor->setSize(juce::roundToInt(905*percent/100.0),819*percent/100);
-    return editor->createComponentSnapshot(editor->getLocalBounds(),true,scale);
+    p.recall(20);auto e=openFace(p);
+    probeOf(*e).pose(playing?starling::FaceProbe::Motion{time,.5,.5,1}:starling::FaceProbe::Motion{time,0,0,0});
+    return e;
 }
-// 0.3's riso skin at 2x (family.py silt02): each region's accent is its ink, bright text cream, greys stay grey.
+static juce::Image picture(juce::AudioProcessorEditor& e,float scale=2){return e.createComponentSnapshot(e.getLocalBounds(),true,scale);}
+static juce::Image snapshot(int percent=100,bool playing=true,float scale=2)
+{
+    StarlingProcessor p;auto e=posed(p,playing);
+    e->setSize(1056*percent/100,752*percent/100);
+    return picture(*e,scale);
+}
+static bool writePng(const juce::Image& image,const char* path)
+{
+    const juce::File file=juce::File::getCurrentWorkingDirectory().getChildFile(path);file.deleteFile();
+    juce::FileOutputStream out(file);
+    return out.openedOk() && juce::PNGImageFormat().writeImageToStream(image,out);
+}
+// The face's inks, where the site has them.
 static void testSkin()
 {
-    const auto shot=snapshot();
-    const auto has=[&](int x,int y,int w,int h,juce::uint32 argb) {
-        const double cell=1024.0/60; // 2x pixels per cell across; a cell is twice as tall
-        if(y>3)--y; // 0.4.1: the grid's rows under the deleted macro row (row 3) show one row up
-        for(int py=juce::roundToInt(2*cell*y);py<juce::roundToInt(2*cell*(y+h));++py)
-            for(int px=juce::roundToInt(cell*x);px<juce::roundToInt(cell*(x+w));++px)
-                if(shot.getPixelAt(px,py).getARGB()==argb)return true;
+    const auto shot=snapshot(100,false),flying=snapshot();
+    const auto has=[](const juce::Image& image,int x,int y,int w,int h,juce::uint32 argb) // cells, at 2x
+    {
+        for(int py=32*y;py<32*(y+h);++py)for(int px=16*x;px<16*(x+w);++px)if(image.getPixelAt(px,py).getARGB()==argb)return true;
         return false;
     };
-    const juce::uint32 cobalt=0xff5b7cff,aqua=0xff2fd3c4,lilac=0xffa98bff,sand=0xffe9cf8f,coral=0xffff7f6a,cream=0xffefe6d2,red=0xffff3d1f;
-    CHECK(has(3,1,4,1,cream) && !has(3,1,4,1,0xffececec));                    // the title: cream, not white
-    CHECK(has(3,20,7,1,0xff7a7a7a));                                           // trigger's label stays grey
-    CHECK(has(3,21,5,1,cobalt) && has(20,20,11,5,aqua) && has(94,21,8,3,sand)); // input, grain, the window glyph
-    CHECK(has(6,44,1,1,lilac) && has(83,36,1,1,coral));                        // heads 1, the reverb switch
-    CHECK(!has(0,0,106,48,red));                                               // no 0.2 red anywhere
-    // 0.5.4: symmetric detune dial at (14, 36) lights BOTH left and right halves symmetrically in lilac as detuneSpread rises.
-    {
-        const double cell=1024.0/60;
-        const int y0=juce::roundToInt(2*cell*(36-1+1)), y1=juce::roundToInt(2*cell*(36-1+4));
-        const int xMid=juce::roundToInt(cell*19.25);
-        int zeroLit=0;
-        for(int py=y0;py<y1;++py)
-            for(int px=juce::roundToInt(cell*14);px<juce::roundToInt(cell*25);++px)
-                if(shot.getPixelAt(px,py).getARGB()==lilac)++zeroLit;
-        CHECK(zeroLit==0);
-        Proc p;prepare(p);set(p,"detuneSpread",6.0f);
-        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
-        e->setSize(905,819);
-        const auto img=e->createComponentSnapshot(e->getLocalBounds(),true,2.0f);
-        int leftLit=0,rightLit=0;
-        for(int py=y0;py<y1;++py)
-        {
-            for(int px=juce::roundToInt(cell*14);px<xMid-4;++px) if(img.getPixelAt(px,py).getARGB()==lilac)++leftLit;
-            for(int px=xMid+4;px<juce::roundToInt(cell*25);++px) if(img.getPixelAt(px,py).getARGB()==lilac)++rightLit;
-        }
-        CHECK(leftLit>20 && rightLit>20 && std::abs(leftLit-rightLit)<=8);
-    }
+    const juce::uint32 page=0xff0d0d0d,white=0xffececec,grey=0xff7a7a7a,grain=0xff72cfc8,voice=0xffa597ea,out=0xffff785b;
+    CHECK(shot.getWidth()==2112 && shot.getHeight()==1504);
+    CHECK(has(shot,3,1,9,1,white) && has(shot,54,1,24,1,out) && has(shot,109,1,8,1,grey));      // title, preset, settings
+    {StarlingProcessor p;auto e=posed(p,false);for(int y=0;y<35;++y)for(int x=0;x<132;++x)CHECK(probeOf(*e).cells().at(x,y).line==0);} // no divider under the header
+    for(int x=14*16;x<50*16;x+=2)for(int y=0;y<64;y+=2)CHECK(shot.getPixelAt(x,y).getARGB()==page);                  // no meter or readout in it
+    CHECK(has(shot,3,38,36,7,grain) && has(shot,42,38,48,7,voice) && has(shot,93,38,36,7,out));   // each group's dials
+    CHECK(!has(shot,0,3,132,20,0xffff6a2f) && has(flying,0,3,132,20,0xffff6a2f));                 // birds: in the trees, in the air
 }
 // The golden render: a playing host, a note with a mod-wheel move, then its release.
 static Audio goldenRun(Proc& p,int samples)
@@ -2461,7 +2338,7 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="1c538a6372713b32e64361e61c7182a966420154007f7c558d6e6038a7347c64"; // 0.5.2 (gauntlet r2+r3b)
-    const char* expectedShots[]{"8762986e86690f02777163e5d0c4e8a2cb0d239e22de613c7c20f284c0ca6e95","c33a5b10bd35679e79fc761ed8a6d7667e366ec46f85f411818e5d0f5e7b6d41","abc81d4ef27eadf72b5fdc97a47ecf68a367120e4806d9e1b9ce889929396abd"}; // 0.5.4 (18.72 px title)
+    const char* expectedShots[]{"0b1ce75978ae05f1084eca81a995459b7751bc95660e3c27169f876d8d97805e","31ab91dee9d8e7e5cbbfb3dc073588a9938fba6832d895666b647ca279e6fe78","420336cd0feb0e9987e6329bf310f9b1e24648bd0430704aafae5b149f3d6944"}; // the site's face, playing
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {
@@ -2503,40 +2380,59 @@ int main(int argc,char** argv)
 #endif
     std::cout<<std::unitbuf;
     const juce::ScopedJuceInitialiser_GUI init;
-    if(const juce::String mode=argc>=3?argv[1]:"";mode=="--screenshot" || mode=="--screenshot-freeze" || mode=="--screenshot-v6")
+    // --screenshot-face <out.png> <stopped|playing> [scale] [time]: the face held at one instant (default 8 s), the same pixels every run.
+    // Scale 1 is 1056 x 752 pixels, 2 (default) the site canvas's own 2112 x 1504. --screenshot-menu and --screenshot-settings: stopped, that menu open.
+    const juce::String mode=argc>=2?argv[1]:"";
+    const auto number=[&](int k,float low,float high,float otherwise){return argc>k?juce::jlimit(low,high,juce::String(argv[k]).getFloatValue()):otherwise;};
+    if(mode=="--screenshot-face")
     {
-        // An optional scale: 1 = 905 x 836 pixels at device scale 1, 2 (default) = twice that (v6: the mockup's 1809 x 1673).
-        const float scale=argc>=4?juce::jlimit(1.0f,4.0f,juce::String(argv[3]).getFloatValue()):2.0f;
-        juce::File file=juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);file.deleteFile();
-        juce::FileOutputStream output(file);
-        return output.openedOk() && juce::PNGImageFormat().writeImageToStream(snapshot(100,mode=="--screenshot-freeze",scale,mode=="--screenshot-v6"),output)?0:1;
+        const juce::String state=argc>=4?argv[3]:"";
+        if(state!="stopped" && state!="playing"){std::cerr<<"--screenshot-face <out.png> <stopped|playing> [scale] [time]\n";return 2;}
+        StarlingProcessor p;auto e=posed(p,state=="playing",argc>=6?juce::String(argv[5]).getDoubleValue():8);
+        return writePng(picture(*e,number(4,.5f,4,2)),argv[2])?0:1;
+    }
+    if(argc>=3 && (mode=="--screenshot-menu" || mode=="--screenshot-settings"))
+    {
+        StarlingProcessor p;auto e=posed(p,false);press(*e,mode=="--screenshot-menu"?"preset":"settings");
+        return writePng(picture(*e,number(3,.5f,4,2)),argv[2])?0:1;
+    }
+    // --screenshot and --screenshot-freeze <out.png> [scale]: after 4.8 s of pad through a playing host, live (and then frozen for a second).
+    if(argc>=3 && (mode=="--screenshot" || mode=="--screenshot-freeze"))
+    {
+        StarlingProcessor p;prepare(p);auto e=openFace(p);Host host;Run r;r.host=&host;
+        const auto play=[&](int frames){for(int k=0;k<frames;++k){run(p,1920,512,r);r.offset+=1920;probeOf(*e).advance(.04);}};
+        play(120);
+        if(mode=="--screenshot-freeze")press(*e,"freeze"),play(25);
+        return writePng(picture(*e,number(3,.5f,4,2)),argv[2])?0:1;
+    }
+    if(mode=="--bench-face") // what the panel costs per 40 ms frame while it plays, on a 1x and a 2x display
+    {
+        for(float scale:{1.0f,2.0f})
+        {
+            StarlingProcessor p;p.recall(20);prepare(p);auto e=openFace(p);Host host;Run r;r.host=&host;
+            auto* capture=new RepaintCapture(*e);e->setCachedComponentImage(capture);
+            juce::Image image(juce::Image::RGB,juce::roundToInt(1056*scale),juce::roundToInt(752*scale),true);capture->consume(image,scale);
+            double ms=0;
+            for(int k=0;k<120;++k)
+            {
+                run(p,1920,512,r),r.offset+=1920;
+                const double from=juce::Time::getMillisecondCounterHiRes();
+                probeOf(*e).advance(.04),capture->consume(image,scale);
+                if(k>=20)ms+=juce::Time::getMillisecondCounterHiRes()-from;
+            }
+            std::cout<<"Panel at "<<scale<<"x: "<<ms/100<<" ms a frame, "<<ms/100/40*100<<"% of a core\n";
+        }
+        return 0;
+    }
+    if(argc>=3 && mode=="--screenshot-detune") // <out.png> [cents]
+    {
+        StarlingProcessor p;p.recall(20);set(p,"detuneSpread",number(3,0,10,6));auto e=openFace(p);probeOf(*e).pose({8,0,0,0});
+        return writePng(picture(*e),argv[2])?0:1;
     }
     if(argc>=2 && (juce::String(argv[1])=="--bench" || juce::String(argv[1])=="--profile")){bench(juce::String(argv[1])=="--profile");return failures?1:0;}
-    if(argc==3 && juce::String(argv[1])=="--screenshot-menu")
-    {
-        Proc p;prepare(p);run(p,230400);
-        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
-        auto* b=dynamic_cast<juce::Button*>(find(*e,"presets"));b->triggerClick();
-        const auto done=std::make_shared<bool>(false);
-        juce::MessageManager::callAsync([done]{*done=true;});
-        pumpUntil([&]{return *done;});
-        const juce::File file=juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);file.deleteFile();
-        juce::FileOutputStream out(file);
-        return out.openedOk() && juce::PNGImageFormat().writeImageToStream(e->createComponentSnapshot(e->getLocalBounds(),true,2.0f),out)?0:1;
-    }
-    if(argc>=3 && juce::String(argv[1])=="--screenshot-detune")
-    {
-        const float cents=argc>=4?juce::jlimit(0.0f,10.0f,juce::String(argv[3]).getFloatValue()):6.0f;
-        Proc p;prepare(p);set(p,"detuneSpread",cents);run(p,230400);
-        std::unique_ptr<juce::AudioProcessorEditor> e(p.createEditor());
-        e->setSize(905,819);
-        const juce::File file=juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);file.deleteFile();
-        juce::FileOutputStream out(file);
-        return out.openedOk() && juce::PNGImageFormat().writeImageToStream(e->createComponentSnapshot(e->getLocalBounds(),true,2.0f),out)?0:1;
-    }
     if(argc>=3 && juce::String(argv[1])=="--renders"){renderFiles(juce::File(argv[2]));return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--benchmark"){testPerformance();return failures?1:0;}
-    if(argc>=2 && juce::String(argv[1])=="--editor"){testEditor();testPresetMenu();testSkin();return failures?1:0;}
+    if(argc>=2 && juce::String(argv[1])=="--editor"){testFace();testActivation();testEditor();testPresetMenu();testSkin();return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--goldens"){testGoldens(true);return failures?1:0;}
     if(argc>=2 && juce::String(argv[1])=="--loudness"){testLoudness(true);return failures?1:0;}
     // Make sure the allocation probe itself works, then clear its calibration allocation.
@@ -2544,7 +2440,7 @@ int main(int argc,char** argv)
     CHECK(audioAllocations>0);audioAllocations=0;
     testContract();testParameterText();testState();testPresets();testPitchSnap();testDryAndLifecycle();testTimingAndMidi();testRatios();testOnsetsAndSource();testFreezeAndWindows();
     testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testDominantPeakCents();testEdges();testDetuneSpread();testDenseBlocks();testBloom();
-    if(argc<2 || juce::String(argv[1])!="--core")testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
+    if(argc<2 || juce::String(argv[1])!="--core")testFace(),testActivation(),testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
     CHECK(audioAllocations==0);
     std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Starling tests FAILED\n":"All Starling tests passed\n");
     return failures?1:0;

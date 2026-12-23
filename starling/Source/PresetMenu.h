@@ -3,6 +3,7 @@
 // every preset once, in short groups that flow into columns, the current one inverted as A / B is. A click (or return)
 // loads and closes; esc, the name again or a click outside closes; the arrow keys walk it; the wheel scrolls it when it is
 // longer than the window. It stands on the editor's cells: `cw` x `ch` design pixels each, Geist Mono at cw / 0.6.
+// Starling's settings are the same list with several rows on at once (`checked`) that stays open to set them (`keepOpen`).
 #include <functional>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <vector>
@@ -10,16 +11,19 @@
 class PresetMenu : public juce::Component
 {
 public:
-    struct Item { juce::String name; int id; };
+    struct Item { juce::String name; int id; juce::String key = {}; }; // key: the row's component ID after `prefix` (its id when empty)
     struct Group { juce::String name; std::vector<Item> items; };
     std::function<void(int)> onChoose;
+    std::function<bool(int)> checked; // which rows are on; without it, the one that open() was given
+    bool keepOpen = false;            // a choice leaves the list open
+    juce::String prefix { "preset" };
     std::function<juce::Font(float size, bool bold)> font;
     float cw = 8, ch = 16, drop = 0; // drop: rows the list starts under its cells' top (an editor's rule may stand in the middle of a row)
     juce::Colour page { 0xff0d0d0d }, box { 0xff454545 }, rule { 0xff2c2c2c }, header { 0xff7a7a7a }, text { 0xffbcbcbc }, lit { 0xffefe6d2 };
 
-    PresetMenu()
+    explicit PresetMenu(const juce::String& id = "presetMenu", const juce::String& label = "presets")
     {
-        setComponentID("presetMenu"), setTitle("presets");
+        setComponentID(id), setTitle(label);
         setWantsKeyboardFocus(true);
     }
 
@@ -49,8 +53,8 @@ public:
         const int w = columns * (width + gap) - gap + 4;
         area = { room.getX(), room.getY(), w, view + 2 };
         at = 0;
-        for (size_t k = 0; k < rows.size(); ++k)
-            if (rows[k]->id == current) at = (int) k;
+        for (size_t k = rows.size(); k-- > 0;)
+            if (isOn(rows[k]->id)) at = (int) k;
         if (auto* parent = getParentComponent()) setBounds(parent->getLocalBounds());
         reveal(), setVisible(true), toFront(false);
         if (isShowing()) grabKeyboardFocus();
@@ -115,7 +119,7 @@ private:
         int id, index, x, y;
         Row(PresetMenu& m, const Item& item, int k, int cx, int cy) : juce::Button(item.name), menu(m), id(item.id), index(k), x(cx), y(cy)
         {
-            setComponentID("preset" + juce::String(item.id)), setTitle(item.name);
+            setComponentID(m.prefix + (item.key.isEmpty() ? juce::String(item.id) : item.key)), setTitle(item.name);
             setWantsKeyboardFocus(false), setMouseClickGrabsKeyboardFocus(false);
             onClick = [this] { menu.choose(id); };
         }
@@ -123,7 +127,7 @@ private:
         void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { menu.mouseWheelMove(e, w); }
         void paintButton(juce::Graphics& g, bool, bool) override
         {
-            const bool now = id == menu.current;
+            const bool now = menu.isOn(id);
             if (now) g.setColour(menu.lit), g.fillRect(getLocalBounds());
             menu.write(g, getName(), menu.cw, 0, now ? menu.page : menu.at == index ? menu.lit : menu.text, now || menu.at == index);
         }
@@ -196,17 +200,21 @@ private:
         }
         repaint();
     }
+    bool isOn(int id) const { return checked ? checked(id) : id == current; }
     void choose(int id)
     {
-        close();
+        if (!keepOpen) close();
         if (onChoose) onChoose(id);
+        if (keepOpen)
+            for (auto& r : rows) r->repaint();
     }
     void write(juce::Graphics& g, const juce::String& s, float x, float y, juce::Colour c, bool bold, bool masked = false) const
     {
         if (masked) g.setColour(page), g.fillRect(x - cw, y, 3 * cw, ch);
-        const float size = cw / 0.6f; // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em
+        // Geist Mono: advance 0.6 em, ascent 1.005 + descent 0.295 em, which the site's browser rounds to whole pixels before it centres them.
+        const float size = cw / 0.6f, ascent = std::round(1.005f * size), descent = std::round(0.295f * size);
         juce::GlyphArrangement line;
-        line.addLineOfText(font ? font(size, bold) : juce::Font(juce::FontOptions(size)), s, x, y + (ch - 1.3f * size) / 2 + 1.005f * size);
+        line.addLineOfText(font ? font(size, bold) : juce::Font(juce::FontOptions(size)), s, x, y + std::floor((ch - ascent - descent) / 2) + ascent);
         g.setColour(c), line.draw(g);
     }
 };

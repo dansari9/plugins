@@ -1,5 +1,6 @@
 #include "Starling.h"
 #include "StarlingReverb.h"
+#include "Face.h"
 #include <juce_dsp/juce_dsp.h>
 #include <sstream>
 
@@ -2029,6 +2030,10 @@ StarlingProcessor::StarlingProcessor(File directory)
       apvts(*this, nullptr, "SILT", layout(*this)), presetDirectory(directory), engine(std::make_unique<Engine>())
 {
     for (int i = 0; i < starling::numParams; ++i) engine->raw[(size_t) i] = apvts.getRawParameterValue(ids[i]);
+    // A new instance opens as the site opens preset 20 (bloom): the parameters the site's face fixes (free size, reverb off ...)
+    // at the face's values. The parameter defaults stay preset 20's own, so a saved session that leaves one out loads as before.
+    for (const auto& f : starling::face::fixed)
+        if (auto* p = apvts.getParameter(ids[f.id])) p->setValueNotifyingHost(p->convertTo0to1((float) f.v));
 }
 StarlingProcessor::~StarlingProcessor() = default;
 void StarlingProcessor::prepareToPlay(double sr, int)
