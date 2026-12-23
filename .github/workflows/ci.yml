@@ -900,7 +900,9 @@ jobs:
           cmake -S starling -B starling/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             "-DCMAKE_C_FLAGS=$S" "-DCMAKE_CXX_FLAGS=$S" "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
           cmake --build starling/build-asan --parallel 2 --target StarlingTests
-          xvfb-run -a starling/build-asan/StarlingTests
+          # Suppresses only the system fontconfig leak behind JUCE's font fallback (see the file); the log lists what matched.
+          LSAN_OPTIONS="suppressions=$GITHUB_WORKSPACE/starling/Tests/lsan.supp:print_suppressions=1" \
+            xvfb-run -a starling/build-asan/StarlingTests
 
       - name: pluginval 1.0.4 (strictness 10)
         if: steps.gate.outputs.run == 'true'

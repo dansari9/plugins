@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for StarlingTests under ASan (CI step "Unit tests under ASan + UBSan").
+#
+# The editor draws glyphs the embedded fonts lack (triangle, boxes, arrow), so JUCE's
+# FreeTypeTypeface::createSystemFallback asks fontconfig for a fallback face. On first use fontconfig
+# parses its XML config through libexpat (from FcConfigSetDefaultSubstitute) and never frees a few
+# hundred bytes of it. Every frame of that allocation is inside the system libfontconfig/libexpat, and
+# Starling never calls fontconfig itself.
+#
+# A "leak:" pattern matches a module, function or source file name anywhere in an allocation's stack,
+# so this hides only memory allocated while fontconfig is on the stack. Any leak allocated by Starling
+# or JUCE code outside fontconfig is still reported and still fails the step.
+leak:libfontconfig.so
