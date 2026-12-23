@@ -1,6 +1,6 @@
-# Starling 0.5.4
+# Starling 0.6.0
 
-A granular effect by daveydidit (called silt until 0.4.3). Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **05 tide**, fully wet. Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The cloud shows buffer time, pitch, actual grain footprints and age. Every control is visible in one 905×836 window that scales from 50–200% at a fixed aspect and saves its size.
+A granular effect by daveydidit (called silt until 0.4.3). Eight seconds of captured main input feed up to 128 stereo grains. The first instance opens **20 bloom** (0.6.0; before, 05 tide, fully wet). Freeze holds the history while grains continue; captured audio is not saved, so after a reopened project or a re-prepare it refills 4 s of input before holding. The cloud shows buffer time, pitch, actual grain footprints and age. Every control is visible in one 905×836 window that scales from 50–200% at a fixed aspect and saves its size.
 
 Build with CMake 3.22+, C++17 and JUCE 8.0.15:
 
@@ -37,6 +37,27 @@ Previous/next includes factory and saved user presets. **save** writes `user nn.
 `Source/StarlingReverb.h` is self-contained and marked **STARLING_REVERB: removable**. Remove its setup/process calls and file to remove the FDN; retain `reverbOn` and `reverb` as inert frozen parameters. Bloom's feedback, diffusion and stereo functions remain useful.
 
 On Linux use Ninja and run `xvfb-run -a Starling/build/StarlingTests`. `--core` runs DSP/state regressions; `--screenshot`, `--screenshot-freeze` and `--screenshot-v6` (`path.png [scale]`) render tide after 4.8 s of pad (freeze: then held for 1 s) at 1× (905×836) or 2× (default) pixels; `--screenshot-v6` matches the design mockup's size and illustrated meters. `--loudness`, `--bench` and `--renders /absolute/folder` provide measurements and audio exports. Goldens require the recorded compiler/math/renderer fingerprint and skip on GitHub Actions. Geist Mono is included under the SIL Open Font License in `Assets/Fonts/OFL.txt`; Inter Medium (used for the header title) is included under the SIL Open Font License in `Assets/Fonts/Inter-OFL.txt`.
+
+## 0.6.0
+
+Bloom, the first step of `docs/starling-musical-plan.md`: Starling as the bloom before a reverb. Every older session plays
+exactly as before.
+
+- **voicing** (appended choice `voicing`: dust, bloom; version hint 6). **Dust** is 0.5.4's engine, bit for bit; every
+  session saved before 0.6.0 loads as Dust, with 0.5.4's defaults for anything it lacks. **Bloom** reads the same knobs in
+  musical ranges:
+  - **size:** 1/16 to 2 bars in notes, 1/4 in the middle; 40 ms to 4 s in time, 400 ms in the middle.
+  - **position:** the grains read 1/16, 1/8, 1/4, 1/2, 1 or 2 bars behind the input, on the grid.
+  - **density:** x4 to x16 grains per size, always overlapped (tone lock stays).
+  - **scatter:** becomes a smear, a cubic share of a beat (notes) or of 500 ms (time).
+  - **feedback:** has no 12% floor.
+  - **wet low cut:** 12 dB/oct, -3 dB near 125 Hz.
+- **shimmer** (appended `shimmer`, 0 to 100%): in Bloom with one head, an octave-up grain every other tick, at that level.
+- **Presets:** twelve Bloom presets (20 to 31) in the groups bloom, pre-verb (before a reverb), vocal, keys and pads. The first twenty
+  keep their indexes under classic. New instances open on 20 (bloom), whose values are now the parameter defaults.
+- **Smoothness:** on a held pad, Bloom's level moves about a third as much as 05 tide's (`testBloom`). Its wet level is
+  matched to the classic ten (`testLoudness`).
+- **Not in the editor yet:** voicing and shimmer are reached through presets and host automation until the new front panel.
 
 ## 0.5.4
 

@@ -50,10 +50,13 @@ static void escape(void* p) { asm volatile("" : : "r"(p) : "memory"); }
 static int failures = 0;
 #define CHECK(c) ((c) ? (void) 0 : (void) (++failures, std::cerr << "FAIL " << __LINE__ << ": " #c "\n"))
 
-using Proc = StarlingProcessor;
+// 0.6.0: new instances open on preset 20 (bloom). These suites were written for 0.5.4, whose instances opened on 05 tide:
+// Proc keeps that (Dust at tide); testContract and testBloom check a fresh StarlingProcessor's defaults and Bloom itself.
+struct Proc : StarlingProcessor { explicit Proc(juce::File folder = {}) : StarlingProcessor(folder) { setCurrentProgram(4); } };
 using Settings = std::vector<std::pair<const char*, float>>;
 constexpr double pi = juce::MathConstants<double>::pi;
-// Frozen independently from the processor: ID order, domains, defaults and exact choice strings.
+// Frozen independently from the processor: ID order, domains, defaults and exact choice strings. def is 0.5.4's default:
+// what a session saved before 0.6.0 falls back to, and preset 4 (tide); new instances open on preset 20 (testContract).
 struct Contract { const char* id; float lo, hi, def; const char* choices = nullptr; };
 static const Contract contract[] {
     {"mix",0,100,100},{"output",-24,12,0},{"size",.5f,4000,51.78f},{"sizeSync",0,1,0,"sync,free"},
@@ -72,20 +75,22 @@ static const Contract contract[] {
     // 0.5.0, appended (version hint 4)
     {"backwards",0,1,0,""},
     // 0.5.4, appended (version hint 5)
-    {"detuneSpread",0,10,0}
+    {"detuneSpread",0,10,0},
+    // 0.6.0, appended (version hint 6): older sessions are Dust, shimmer 0
+    {"voicing",0,1,0,"dust,bloom"},{"shimmer",0,100,0}
 };
 static_assert(std::size(contract)==starling::numParams);
-static void set(Proc& p, const char* id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); }
-static void set(Proc& p, const Settings& s) { for (auto& [id,v] : s) set(p,id,v); }
-static float get(Proc& p, const char* id) { return p.apvts.getRawParameterValue(id)->load(); }
-static int voices(Proc& p) { int n = 0; for (auto& e : p.feed.env) n += e.load() > 0; return n; }
-static std::vector<float> params(Proc& p)
+static void set(StarlingProcessor& p, const char* id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); }
+static void set(StarlingProcessor& p, const Settings& s) { for (auto& [id,v] : s) set(p,id,v); }
+static float get(StarlingProcessor& p, const char* id) { return p.apvts.getRawParameterValue(id)->load(); }
+static int voices(StarlingProcessor& p) { int n = 0; for (auto& e : p.feed.env) n += e.load() > 0; return n; }
+static std::vector<float> params(StarlingProcessor& p)
 {
     std::vector<float> out;
     for (const auto& c : contract) out.push_back(get(p,c.id));
     return out;
 }
-static void prepare(Proc& p, double fs = 48000, int block = 512, int in = 2, int side = 2, int out = 0)
+static void prepare(StarlingProcessor& p, double fs = 48000, int block = 512, int in = 2, int side = 2, int out = 0)
 {
     juce::AudioProcessor::BusesLayout l;
     l.inputBuses.add(juce::AudioChannelSet::canonicalChannelSet(in));
@@ -127,7 +132,7 @@ struct Audio
     std::vector<float> l, r;
     bool operator==(const Audio& other) const { return l == other.l && r == other.r; }
 };
-static Audio run(Proc& p, int samples, int block = 512, const Run& r = {})
+static Audio run(StarlingProcessor& p, int samples, int block = 512, const Run& r = {})
 {
     const int main = p.getMainBusNumInputChannels(), out = p.getMainBusNumOutputChannels();
     const int total = juce::jmax(p.getTotalNumInputChannels(),p.getTotalNumOutputChannels());
@@ -162,8 +167,8 @@ static juce::MemoryBlock blob(const juce::String& xml)
     m.writeInt(0x21324356),m.writeInt((int) xml.getNumBytesAsUTF8()),m.write(xml.toRawUTF8(),xml.getNumBytesAsUTF8());
     return m.getMemoryBlock();
 }
-static void load(Proc& p,const juce::MemoryBlock& b) { p.setStateInformation(b.getData(),(int)b.getSize()); }
-static juce::MemoryBlock save(Proc& p) { juce::MemoryBlock b; p.getStateInformation(b); return b; }
+static void load(StarlingProcessor& p,const juce::MemoryBlock& b) { p.setStateInformation(b.getData(),(int)b.getSize()); }
+static juce::MemoryBlock save(StarlingProcessor& p) { juce::MemoryBlock b; p.getStateInformation(b); return b; }
 static void randomState(Proc& p,juce::Random& r)
 {
     for(auto* param:p.getParameters()) param->setValueNotifyingHost(r.nextFloat());
@@ -174,15 +179,15 @@ static void testContract()
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_AUMainType))=="'aumf'");
     CHECK(juce::String(JUCE_STRINGIFY(JucePlugin_CFBundleIdentifier))=="com.dripworks.silt");
     CHECK(juce::String(JucePlugin_Name)=="Starling" && juce::String(JucePlugin_Manufacturer)=="daveydidit");
-    CHECK(juce::String(JucePlugin_VersionString)=="0.5.4" && juce::String(JucePlugin_Vst3Category)=="Fx");
+    CHECK(juce::String(JucePlugin_VersionString)=="0.6.0" && juce::String(JucePlugin_Vst3Category)=="Fx");
     CHECK(!JucePlugin_IsSynth && JucePlugin_WantsMidiInput && !JucePlugin_ProducesMidiOutput);
     Proc p;
-    CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==20);
+    CHECK(p.getParameters().size()==(int)std::size(contract) && p.stateVersion==2 && p.getNumPrograms()==32);
     for(int i=0;i<p.getParameters().size();++i)
     {
         const auto& c=contract[i];
         auto* q=dynamic_cast<juce::RangedAudioParameter*>(p.getParameters()[i]);
-        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:i<starling::numParamsV3?3:i<starling::numParamsV4?4:5) && q->isAutomatable());
+        CHECK(q && q->paramID==c.id && q->getVersionHint()==(i<starling::numParamsV1?1:i<starling::numParamsV2?2:i<starling::numParamsV3?3:i<starling::numParamsV4?4:i<starling::numParamsV5?5:6) && q->isAutomatable());
         CHECK(q->getNormalisableRange().start==c.lo && q->getNormalisableRange().end==c.hi && get(p,c.id)==c.def);
         if(auto* choice=dynamic_cast<juce::AudioParameterChoice*>(q)) CHECK(c.choices && choice->choices.joinIntoString(",")==c.choices);
         else if(dynamic_cast<juce::AudioParameterBool*>(q)) CHECK(c.choices && juce::String(c.choices).isEmpty());
@@ -205,6 +210,15 @@ static void testContract()
     }
     CHECK(!p.getBus(true,1)->isEnabled() && p.acceptsMidi() && p.hasEditor());
     CHECK(p.getTailLengthSeconds()>=8+4 && p.getName()=="Starling"); // the capture span plus the longest free grain
+    // 0.6.0: a new instance opens on preset 20 (bloom), and the parameters' defaults are its values.
+    StarlingProcessor fresh;
+    CHECK(fresh.getCurrentProgram()==20 && fresh.getProgramName(20)=="bloom" && get(fresh,"voicing")==1);
+    for(int i=0;i<starling::numParams;++i)
+    {
+        auto* q=fresh.apvts.getParameter(contract[i].id);
+        CHECK(get(fresh,contract[i].id)==q->convertFrom0to1(q->convertTo0to1(starling::presets[20].v[i])));
+        CHECK(q->getDefaultValue()==q->convertTo0to1(starling::presets[20].v[i]));
+    }
 }
 static void testParameterText()
 {
@@ -418,8 +432,8 @@ static void testPitchSnap()
     CHECK(get(p,"pitchSnap")==1 && get(p,"pitch")==7.25f);
     load(p,blob("<SILT stateVersion=\"2\"><PARAM id=\"pitch\" value=\"-5\"/></SILT>"));
     CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==-5);
-    load(p,blob("<SILT stateVersion=\"2\"/>"));
-    CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==12);
+    load(p,blob("<SILT stateVersion=\"2\"/>")); // no parameters: a new instance's defaults (0.6.0: bloom, pitch 0)
+    CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==0);
     load(p,blob("<SILT stateVersion=\"2\"><PARAM id=\"pitch\" value=\"7.25\"/><PARAM id=\"pitchSnap\" value=\"0\"/></SILT>"));
     CHECK(get(p,"pitchSnap")==0 && get(p,"pitch")==7.25f); // saved by 0.4.2: as saved
     // The merged scale list reads both: an old in-between pitch with a scale keeps that scale and stays free (as it sounded).
@@ -482,12 +496,15 @@ static void testPresets()
     Proc p(folder),defaults;
     p.setCurrentProgram(4);CHECK(params(p)==params(defaults));
     const char* names[]{"sub dust","grit","glass","halo","tide","choir","tines","chime","rain","drift",
-        "swarm","organ","cathedral","stutter","undertow","stretch","prism","orbit","snapshot","chorale"};
+        "swarm","organ","cathedral","stutter","undertow","stretch","prism","orbit","snapshot","chorale",
+        "bloom","deep bloom","pre-verb bloom","pre-verb octave","pre-verb drift","pre-verb reverse", // 0.6.0: Bloom
+        "vocal halo","whisper octave","piano bloom","felt cloud","slow tide","octave pad"};
     static_assert(std::size(names)==starling::numPresets);
     for(int i=0;i<starling::numPresets;++i)
     {
         p.setCurrentProgram(i);CHECK(p.getProgramName(i)==names[i] && p.getCurrentProgram()==i);
-        CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0);
+        if(i<20)CHECK(get(p,"mix")==100 && get(p,"output")==(i==1?3:i==6 || i==16?6:i==11?2:i==17?-1.5f:0) && get(p,"freeze")==0 && get(p,"voicing")==0);
+        else CHECK(get(p,"voicing")==1 && get(p,"freeze")==0 && get(p,"mix")>=30 && get(p,"pitch")==0); // 0.6.0 Bloom: blends, in tune
     }
     p.setCurrentProgram(0),set(p,"pitch",7);
     const auto before=params(p);
@@ -1146,7 +1163,7 @@ static void testWindowAudible()
 {
     const auto render=[](float shape,float tilt)
     {
-        Proc p;load(p,blob("<SILT/>"));set(p,{{"shape",shape},{"tilt",tilt}});prepare(p);
+        Proc p;p.setCurrentProgram(4);set(p,{{"shape",shape},{"tilt",tilt}});prepare(p);
         Program program(2);Run material=program.input();
         run(p,4*48000,512,material);material.offset=4*48000;
         return run(p,6*48000,512,material);
@@ -1373,6 +1390,53 @@ static void testDominantPeakCents()
     std::cout<<"Dominant peak vs allowed octaves (sine 440, all presets): worst "<<worst<<" cents\n";
 }
 
+// 0.6.0 Bloom. The level's movement on a held sound: 20 ms RMS frames every 10 ms in dB, less their 330 ms average (3..30 Hz).
+static double flutterDb(const Audio& a)
+{
+    std::vector<double> db;
+    for(size_t i=0;i+960<a.l.size();i+=480)
+    {
+        double e=0;
+        for(size_t j=0;j<960;++j){const double x=.5*((double)a.l[i+j]+a.r[i+j]);e+=x*x;}
+        db.push_back(10*std::log10(e/960+1e-12));
+    }
+    const auto average=[&](int k,int w){double s=0;int c=0;for(int j=std::max(0,k-w/2);j<=std::min((int)db.size()-1,k+w/2);++j)s+=db[(size_t)j],++c;return s/c;};
+    double sum=0;
+    for(int k=0;k<(int)db.size();++k){const double b=average(k,3)-average(k,33);sum+=b*b;}
+    return std::sqrt(sum/(double)db.size());
+}
+static void testBloom()
+{
+    // A session saved by 0.5.4 (every parameter but voicing and shimmer) loads as Dust, shimmer 0: 05 tide as it was.
+    {
+        juce::String xml="<SILT stateVersion=\"2\" preset=\"4\">";
+        for(int k=0;k<starling::numParamsV5;++k)xml+="<PARAM id=\""+juce::String(contract[k].id)+"\" value=\""+juce::String((double)starling::presets[4].v[k],9)+"\"/>";
+        xml+="</SILT>";
+        StarlingProcessor old;load(old,blob(xml));
+        Proc tide;
+        CHECK(get(old,"voicing")==0 && get(old,"shimmer")==0 && params(old)==params(tide));
+        prepare(old),prepare(tide);CHECK(run(old,48000)==run(tide,48000));
+    }
+    // Bloom's grid: at 120 BPM preset 20 plays 1/2-note grains (1 s) read 1/8 (0.25 s) behind the input.
+    {
+        StarlingProcessor p;prepare(p);
+        Host h;h.bpm=120;Run r;r.host=&h;
+        run(p,3*48000,512,r);
+        CHECK(std::abs(p.feed.centre.load()-0.25f)<1e-3f);
+        const int length=p.feed.lastLength.load();
+        CHECK(length>0.8*48000 && length<1.05*48000);
+        std::cout<<"Bloom at 120 BPM: reads "<<p.feed.centre.load()<<" s behind, last grain "<<length<<" samples\n";
+    }
+    // Smooth: on a held pad Bloom's level moves far less than 05 tide's (0.5.4's default) and under 1 dB.
+    {
+        const auto render=[](StarlingProcessor& p){set(p,"mix",100);prepare(p);Program program(1);Run material=program.input();
+            run(p,3*48000,512,material);material.offset=3*48000;return run(p,4*48000,512,material);};
+        StarlingProcessor bloom;Proc tide;
+        const double b=flutterDb(render(bloom)),t=flutterDb(render(tide));
+        std::cout<<"Bloom flutter on the pad: "<<b<<" dB (05 tide: "<<t<<" dB)\n";
+        CHECK(b<0.6*t && b<1.0);
+    }
+}
 static void testLoudness(bool tableOnly=false)
 {
     const char* const names[]{"bass","pad","pluck"};
@@ -1384,6 +1448,7 @@ static void testLoudness(bool tableOnly=false)
     for(int preset=0;preset<=starling::numPresets;++preset) for(int program=0;program<3;++program)
     {
         if(preset<starling::numPresets)p.setCurrentProgram(preset);else load(p,blob("<SILT/>"));
+        if(preset>=20 && preset<starling::numPresets)set(p,"mix",100); // 0.6.0 Bloom: blends; their wet level is what is matched
         prepare(p);
         Run material=programs[program].input();
         run(p,8*48000,512,material);material.offset=8*48000;
@@ -1688,7 +1753,7 @@ static void testPerformance()
 // Dense batch reads and lookahead must agree with single-sample processing, including a held capture.
 static void testDenseBlocks()
 {
-    for (int variant : { 0, 1, 2, 3, 4, 5 }) for (bool frozen : { false, true })
+    for (int variant : { 0, 1, 2, 3, 4, 5, 6 }) for (bool frozen : { false, true })
     {
         Run r;const int warm=194000; // freeze holds once 4 s are captured
         for (int note=0;note<128;++note) r.events.push_back({warm,juce::MidiMessage::noteOn(1,note,(juce::uint8)100)});
@@ -1705,6 +1770,7 @@ static void testDenseBlocks()
             if(variant==4)set(p,{{"band",60},{"centre",2000},{"spectra",50},{"space",1},{"width",160},{"filter",-30},{"feedback",50},{"scatter",40}});
             if(variant==5)set(p,{{"band",30},{"centre",800},{"width",40},{"filter",40},{"feedback",80},{"scatter",50}});
             if(variant==1)set(p,{{"shape",70},{"tilt",-40},{"reverse",40},{"detune",5},{"scale",2},{"drop",20},{"repeat",30},{"sprayDir",1},{"scan",160},{"scatter",30}});
+            if(variant==6)set(p,{{"voicing",1},{"shimmer",60},{"size",681.93f},{"density",22},{"scatter",45},{"pitch",0},{"position",800},{"bloom",0},{"feedback",20}}); // 0.6.0 Bloom
             prepare(p);
             run(p,warm,block);
             if(frozen)set(p,"freeze",1);
@@ -1971,7 +2037,8 @@ static void testEditor()
         {
             auto* param=p.apvts.getParameter(spec.id);
             const juce::String sid(spec.id);
-            const bool hidden=sid=="motion" || sid=="texture" || sid=="bloom" || sid=="chaos" || sid=="detune" || sid=="scale";
+            const bool hidden=sid=="motion" || sid=="texture" || sid=="bloom" || sid=="chaos" || sid=="detune" || sid=="scale"
+                           || sid=="voicing" || sid=="shimmer"; // 0.6.0: set by presets (and hosts) until the new front panel
             if(hidden)continue;
             if(sid=="harmony")
             {
@@ -2194,10 +2261,10 @@ static void testEditor()
             CHECK(key(mix,KeyPress::rightKey,ModifierKeys::commandModifier) && std::abs(get(p,"mix")-60.1f)<.001f);
             CHECK(gestures.begun==1 && gestures.ended==0);
             pumpUntil([&]{return gestures.ended>0;});pairs(1);
-            CHECK(key(mix,KeyPress::deleteKey) && get(p,"mix")==100);pairs(1);
+            CHECK(key(mix,KeyPress::deleteKey) && get(p,"mix")==50);pairs(1); // the default (0.6.0: bloom's 50%)
             CHECK(key(mix,KeyPress::returnKey) && field("mix")->hasKeyboardFocus(false));
             field("mix")->setText("33");key(field("mix"),KeyPress::upKey);
-            CHECK(field("mix")->isVisible() && field("mix")->getText()=="34%" && get(p,"mix")==100);pairs(0);
+            CHECK(field("mix")->isVisible() && field("mix")->getText()=="34%" && get(p,"mix")==50);pairs(0);
             key(field("mix"),KeyPress::downKey);CHECK(field("mix")->getText()=="33%");pairs(0);
             key(field("mix"),KeyPress::escapeKey);
             mix->grabKeyboardFocus();
@@ -2469,7 +2536,7 @@ int main(int argc,char** argv)
     onAudioThread=true;void* probe=::operator new(64);escape(probe);::operator delete(probe);onAudioThread=false;
     CHECK(audioAllocations>0);audioAllocations=0;
     testContract();testParameterText();testState();testPresets();testPitchSnap();testDryAndLifecycle();testTimingAndMidi();testRatios();testOnsetsAndSource();testFreezeAndWindows();
-    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testDominantPeakCents();testEdges();testDetuneSpread();testDenseBlocks();
+    testGrainFeatures();testHeadsAndLock();testColourAndSpace();testSound();testInTunePitch();testDominantPeakCents();testEdges();testDetuneSpread();testDenseBlocks();testBloom();
     if(argc<2 || juce::String(argv[1])!="--core")testEditor(),testPresetMenu(),testSkin(),testGoldens(),testPerformance(),testWindowAudible(),testLoudness();
     CHECK(audioAllocations==0);
     std::cout<<"Audio allocations: "<<audioAllocations<<"\n"<<(failures?"Starling tests FAILED\n":"All Starling tests passed\n");

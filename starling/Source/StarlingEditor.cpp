@@ -1018,6 +1018,8 @@ struct Editor : AudioProcessorEditor, Timer
         pitch.whole = [this] { return tier2.value("pitchSnap") < .5f; }; // semi
         dial("size")->step = [this](double n, int d) {
             if (tier1.value("sizeSync") > .5f) return n + d * .01;
+            if (proc.apvts.getRawParameterValue("voicing")->load() > .5f) // 0.6.0 Bloom: 1/16 .. 2 bars across the travel (Starling.cpp's bloomSizeNote)
+                return jlimit(0, 12, roundToInt(jlimit(0.0, 1.0, n) * 12) + d) / 12.0;
             const int k = jlimit(0, starling::numNotes - 1, roundToInt(std::pow(n, 1.6) * (starling::numNotes - 1)) + d); // Starling.cpp's syncIndex
             return std::pow((double) k / (starling::numNotes - 1), 1 / 1.6); };
         // Saved sizes count 0.1.0's 1024-px-wide window, so old sessions reopen at the same zoom.

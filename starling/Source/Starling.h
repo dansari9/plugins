@@ -8,10 +8,11 @@
 // (APVTS XML <SILT stateVersion="2"> plus additive root attributes). Never rename, remove or reorder; only append.
 // The first numParamsV1 are 0.1.0's (version hint 1); 0.2 appended up to numParamsV2 (hint 2), each defaulting to 0.1.0's
 // sound; 0.4.2 appended pitchSnap (hint 3: semi, or free for a saved pitch between semitones); 0.5.0 appended backwards (hint 4);
-// 0.5.4 appended detuneSpread (hint 5).
+// 0.5.4 appended detuneSpread (hint 5); 0.6.0 appended voicing and shimmer (hint 6): sessions saved before them load as
+// Dust (0.5.4's engine) with 0.5.4's defaults for anything missing, while new instances open on preset 20, bloom.
 namespace starling
 {
-inline constexpr int numParamsV1 = 18, numParamsV2 = 38, numParamsV3 = 39, numParamsV4 = 40, numParams = 41, numPresets = 20, numWindows = 3, numNotes = 17, maxGrains = 128;
+inline constexpr int numParamsV1 = 18, numParamsV2 = 38, numParamsV3 = 39, numParamsV4 = 40, numParamsV5 = 41, numParams = 43, numPresets = 32, numWindows = 3, numNotes = 17, maxGrains = 128;
 extern const char* const noteNames[numNotes]; // 1/64 .. 2 bars, incl. triplets (T) and dotted (D)
 // Note values in whole notes: noteNum / noteDen.
 inline constexpr int noteNum[numNotes] { 1, 1, 1, 1, 1, 3, 1, 1, 3, 1, 1, 3, 1, 1, 3, 1, 2 };
@@ -104,7 +105,7 @@ public:
     juce::File saveUserPreset();
     void loadUserPreset(const juce::File& file);
     juce::String presetName() const;
-    std::atomic<int> preset { 4 };
+    std::atomic<int> preset { 20 }; // 0.6.0: bloom
     int abSlot() const { return ab.load(); }
     void selectAb(int slot, bool copy = false);
     // A musical, loudness-safe random sound from `seed`; mix, output, trigger, quality, onset and the macros stay. Undo with A/B.
