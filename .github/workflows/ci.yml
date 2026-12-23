@@ -895,6 +895,9 @@ jobs:
 
       - name: Unit tests under ASan + UBSan
         if: steps.gate.outputs.run == 'true'
+        env:
+          # Ignores a one-time leak inside the system libfontconfig, reached through JUCE font fallback. See the file.
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/starling/lsan.supp
         run: |
           S="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer"
           cmake -S starling -B starling/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \

@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for StarlingTests (CI step "Unit tests under ASan + UBSan").
+#
+# Ubuntu's libfontconfig leaks about 320 bytes once per process while it parses its XML config
+# for the default config. JUCE loads that config on Linux the first time text needs a fallback font:
+#   Font::findSuitableFontForText -> FreeTypeTypeface::createSystemFallback -> fromPattern
+#   -> FcDefaultSubstitute -> FcConfigSetDefaultSubstitute   (juce_Fonts_freetype.cpp)
+# Every frame of the leaked allocations is in libfontconfig or libexpat.
+#
+# A rule matches a leak if any frame of its allocation stack is in libfontconfig. Only memory that
+# fontconfig allocated can match. Starling never calls fontconfig, and fontconfig never calls back
+# into Starling, so a leak in Starling's own code is still reported.
+leak:libfontconfig.so
