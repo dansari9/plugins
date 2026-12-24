@@ -946,7 +946,7 @@ struct Editor : AudioProcessorEditor, Timer
         const String presetLabel = (held && holdState.customLabel.isNotEmpty()) ? holdState.customLabel : proc.presetName();
         g.centre(nameCol, nameW, headerRow, presetLabel, primary, true);
         g.put(nextCol, headerRow, ">", nextHot ? primary : muted);
-        g.right(brandRightCol, headerRow, "daveydidit", dim);
+        g.right(brandRightCol, headerRow, "maxout.cc", dim);
 
         // Mirror-symmetric flanking octave ticks around big pitch dial (xc = 29)
         g.right(18, 7, u("−12"), dim);

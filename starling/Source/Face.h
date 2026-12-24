@@ -583,7 +583,7 @@ inline void compose(Grid& g, const Flock& flock, const State& state, const std::
     g.centre(54, 24, 1, presetName, ink::out, true);
     g.put(79, 1, ">", ink::grey);
     g.right(116, 1, "settings", ink::grey);
-    g.right(128, 1, "daveydidit", ink::dark);
+    g.right(128, 1, "maxout.cc", ink::dark);
     g.oy = 2;
     flock.draw(g, time, state, level, pulse, wet);
     g.oy = 0;

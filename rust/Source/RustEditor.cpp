@@ -741,7 +741,7 @@ struct Editor : AudioProcessorEditor, Timer
         const String presetLabel = (held && holdState.customLabel.isNotEmpty()) ? holdState.customLabel : proc.presetName();
         hg.centre(slotX - headX, slotW, 0, presetLabel, primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        hg.right(makerRightX - headX, 0, "daveydidit", dim);
+        hg.right(makerRightX - headX, 0, "maxout.cc", dim);
         head.show(hg, *this, designToLocal(head.design));
 
         // Six equal big knobs in one symmetric row + 2 steppers

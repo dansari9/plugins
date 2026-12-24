@@ -780,7 +780,7 @@ struct Editor : AudioProcessorEditor, Timer
         g.clear();
         // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, daveydidit (no meter, no dB readout).
         g.put(52, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(54, 24, 1, proc.presetName(), primary, true), g.put(79, 1, ">", next.isMouseOver() ? primary : muted);
-        g.right(C - 4, 1, "daveydidit", dim);
+        g.right(C - 4, 1, "maxout.cc", dim);
 
         // What the picture shows, on its corner; the picture.
         g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[drawnViz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);

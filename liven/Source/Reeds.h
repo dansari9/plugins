@@ -529,7 +529,7 @@ inline void compose(Grid& g, const Reeds& reeds, double amount, double time, con
     g.clear();
     reeds.draw(g, bloom(amount), time, feel, life);
     drawDial(g, master);
-    g.right(128, headerY, "daveydidit", ink::dark);
+    g.right(128, headerY, "maxout.cc", ink::dark);
     g.rule(46);
 }
 } // namespace liven::face

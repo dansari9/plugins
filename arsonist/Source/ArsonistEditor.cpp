@@ -578,7 +578,7 @@ struct Editor : AudioProcessorEditor, Timer
         hg.put(prevX - headX, 0, "<", prev.isMouseOver() ? primary : muted);
         hg.centre(slotX - headX, slotW, 0, proc.presetName(), primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        hg.right(makerRightX - headX, 0, "daveydidit", dim);
+        hg.right(makerRightX - headX, 0, "maxout.cc", dim);
         head.show(hg, *this, designToLocal(head.design));
 
         // Strip (cols 5..134, 8 rows centred in the 9-row strip)

@@ -1363,10 +1363,10 @@ void testEditor()
                     return true;
             return false;
         };
-        bool header = has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46];
+        bool header = has("maxout.cc", 120, face::ink::dark) && !g.rules[1] && g.rules[46];
         for (const auto &t : g.text)
             header &= t.y != 0 && t.s != "Liven" && t.s.find("dB") == std::string::npos
-                   && (t.y != 1 || (t.s == "daveydidit" && t.x == 119));
+                   && (t.y != 1 || (t.s == "maxout.cc" && t.x == 120));
         check(header, "the header row holds only the maker on the right as the site's, with no dB readout or meter");
     }
     {

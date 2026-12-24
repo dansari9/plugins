@@ -944,7 +944,7 @@ struct Editor : AudioProcessorEditor, Timer
 
         const bool moreOpen = openView == View::master;
         g.put(moreCol + 1, headerRow, "more", moreOpen ? cream : (hot(moreKey) ? primary : muted), moreOpen);
-        g.right(brandRightCol, headerRow, "daveydidit", colours::dim);
+        g.right(brandRightCol, headerRow, "maxout.cc", colours::dim);
 
         // ---- Rows 3..30: Stage (Unified Drum Visualizer OR 1-click Detail / Master drawer) ----
         if (openView == View::none)

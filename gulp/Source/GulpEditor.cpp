@@ -460,7 +460,7 @@ struct Editor : AudioProcessorEditor, Timer
         // Header (the title is drawn over the grid by paint()): settings v, daveydidit. No rule under it; no meter since
         // 0.5.1 and no output dB readout since 0.5.2 (their cells are left blank).
         g.put(settingsX, 1, "settings v", grey);
-        g.right(makerX, 1, "daveydidit", dark);
+        g.right(makerX, 1, "maxout.cc", dark);
         g.put(2, R - 2, String::repeatedString(u("─"), C - 4), rule);
         for (int j = 3; j < R - 2; ++j)
             g.put(L, j, u("│"), rule), g.put(RX - 1, j, u("│"), rule);
