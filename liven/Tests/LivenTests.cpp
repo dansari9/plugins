@@ -272,7 +272,7 @@ void testLaneAndMix()
         double residual = 0, energy = 0;
         for (const auto& x : in)
         {
-            // 0.4.4: the lane arrives 1.25 times as strong, with the background detune and chorus beside it.
+            // The lane arrives Engine::intensity (1.5625) times as strong, with the background detune and chorus beside it.
             double own = 0, background = 0;
             const auto output = alone.process(x.left, x.right, [&](const liven::Sample& sample) {
                 own = sample.terms[i];
@@ -417,7 +417,7 @@ void testLevel()
         const double balance = db(left / right);
         const double corr = cross / std::sqrt(left * right);
         const bool init = preset == 0;
-        const bool within = loudness <= (init ? .30 : 1.50) && peakRise <= (init ? 1 : 5)
+        const bool within = loudness <= (init ? .45 : 2.10) && peakRise <= (init ? 1 : 5)
                          && std::abs(balance) <= .25 && corr >= (init ? .85 : .45);
         if (init || preset == liven::numPresets - 1 || !within)
             std::cout << liven::presets[preset].name << " pink mono: +" << loudness << " dB K, +"
@@ -888,7 +888,7 @@ void testFeed()
           "zero phase is blank; at zero mix the other lanes still move and the mix lane shows the signal all grey");
 }
 
-// 0.4.4: the lanes' sum is 1.25 times as strong, and a detune pair and a chorus ride on the master with no controls.
+// The lanes' sum is 1.5625 times as strong (1.25 * 1.25), and a detune pair and a chorus (also 1.25x stronger than 0.4.4) ride on the master with no controls.
 void testBackground()
 {
     // The host sees what it saw before: six depths and bypass, nothing for detune or chorus.
@@ -985,7 +985,8 @@ void testBackground()
         const auto at48 = measure(a, 48000), atRate = measure(b, rate);
         rates &= std::abs(atRate[0] / at48[0] - 1) < .05 && std::abs(atRate[1] / at48[1] - 1) < .05;
     }
-    bool fits = reference.formed && Engine::intensity == 1.25;
+    bool fits = reference.formed && Engine::intensity == 1.5625
+             && Engine::detuneLevel == 0.125 && Engine::chorusLevel == 0.1125;
     for (double rate : sampleRates)
     {
         int size = 4;
