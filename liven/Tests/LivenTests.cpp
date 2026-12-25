@@ -1404,13 +1404,13 @@ void testEditor()
     // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
     const auto signal = noise(8192);
     juce::String fed, silent, silentInitial, bypassed, bypassedInitial, again;
-    // The former header dB readout and meter cells (102..118 on row 1) must stay blank on audio, silence and bypass,
-    // while the maker mark (119..128) remains intact.
+    // The former header dB readout and meter cells (102..116 on row 1) must stay blank on audio, silence and bypass,
+    // while the maker mark (hummingbird + maxout.cc, 117..128) remains intact.
     const auto headerGapDots = [](const juce::Image &image)
     {
         int drawn = 0;
         for (int y = 16; y < 32; ++y)
-            for (int x = 816; x < 952; ++x)
+            for (int x = 816; x < 936; ++x)
                 drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
         return drawn;
     };
@@ -1418,7 +1418,7 @@ void testEditor()
     {
         int drawn = 0;
         for (int y = 16; y < 32; ++y)
-            for (int x = 952; x < 1032; ++x)
+            for (int x = 936; x < 1032; ++x)
                 drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
         return drawn;
     };

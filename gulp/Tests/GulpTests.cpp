@@ -1546,9 +1546,9 @@ static const Golden sounds[] = {
     { 0, 7, "f3ef30e486df5dfa2c033e2e2bb9cc182a3cf82a373247bb2527928ee56863f7" },
 };
 struct Shot { int percent; const char* hash; }; // the editor's pixels: 0.5.2 (0.5.1's, the header's dB readout cells blank, the title at 18.72 px)
-static const Shot shots[] = { { 100, "eb30ed621f9d22c17b1322df855f93a42a84a0f1757975c9c57ca0ac8d0522dd" },
-                              { 50, "f28fe1e29ae4a6acc797b623c8bd0e7bde877a8106ab605c4369623b4184f013" },
-                              { 200, "5ff28062e3f578e0b0e4b4dc08dd1fb23065400470001d146f4c617d04ee0355" } };
+static const Shot shots[] = { { 100, "eff1db2bedb95b914d27eb0d85b2886d6e099048d7a7eca89a6e0ed4ec1eb555" },
+                              { 50, "0a5a4648f72e038fed3938df4d2a9c68fe5111a6d8c67e7aa332e7fc9afd6485" },
+                              { 200, "04adc8fefa59e7f3f7191fb6b7d4ccd9b6d8349a23d591b96b2f12809b92f0bd" } };
 static void testGoldens()
 {
     CHECK(render(0, 0) == render(0, 0) && pixels(snapshot(100)) == pixels(snapshot(100)));

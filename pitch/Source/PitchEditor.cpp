@@ -8,6 +8,7 @@
 #include "BinaryData.h"
 #include "Pitch.h"
 #include "PresetMenu.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -676,6 +677,7 @@ struct Editor : AudioProcessorEditor, Timer
 
     Grid work { COLS, ROWS };
     Sheet face { COLS, ROWS, { 0, 0, W, H } };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(PitchProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -1015,6 +1017,7 @@ struct Editor : AudioProcessorEditor, Timer
         g.setColour(primary);
         g.setFont(Font(FontOptions(titleFace()).withPointHeight(em)));
         g.drawText("Pitch", titleArea, Justification::centredLeft, false);
+        hummingbird.paint(g, brandRightCol, headerRow, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
 };
 } // namespace

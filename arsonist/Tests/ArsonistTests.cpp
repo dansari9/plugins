@@ -1511,14 +1511,14 @@ static void testEditor()
             check(!c->getBounds().intersects(find(*e, all[j])->getBounds()), all[i] + " and " + all[j] + " do not overlap");
     }
     check(layer->getNumChildComponents() == all.size() + 2 && layer->getBounds() == juce::Rectangle<int>(0, 0, editorWidth, editorHeight), "and nothing else is (but the two closed lists)");
-    // header: title "Arsonist" at x=24, blank cols 84..126 (no output dB readout or meter), daveydidit ending col 136
+    // header: title "Arsonist" at x=24, blank cols 84..124 (no output dB readout or meter), hummingbird + maxout.cc ending col 136
     check(lit(shot, { 24, 16, 80, 16 }) > 60, "the title Arsonist is drawn in Inter Medium on the header");
     check(lit(shot, { 108 * 8, 16, 8 * 8, 16 }) == 0, "the header has no output dB readout");
     check(lit(shot, { 117 * 8, 16, 7 * 8, 16 }) == 0, "the header has no meter");
-    check(lit(shot, { 84 * 8, 16, 43 * 8, 16 }) == 0, "the header span between preset stepper and daveydidit is blank");
-    check(lit(shot, { 127 * 8, 16, 10 * 8, 16 }) > 60, "daveydidit sits at the right edge of the header");
+    check(lit(shot, { 84 * 8, 16, 41 * 8, 16 }) == 0, "the header span between preset stepper and corner mark is blank");
+    check(lit(shot, { 125 * 8, 16, 3 * 8, 16 }) > 40 && lit(shot, { 128 * 8, 16, 9 * 8, 16 }) > 60, "hummingbird and maxout.cc sit at the right edge of the header");
     set(p, "output", 6.5f);
-    check(lit(frames(*e), { 84 * 8, 16, 43 * 8, 16 }) == 0, "changing output keeps the header dB cells blank");
+    check(lit(frames(*e), { 84 * 8, 16, 41 * 8, 16 }) == 0, "changing output keeps the header dB cells blank");
     set(p, "output", 0.0f);
     // the seven big dials, left to right as on the site: columns 26, 42, 58, 74, 90, 106, 122 (symmetric pitch 16 cells), hit 14 x 8 cells
     {

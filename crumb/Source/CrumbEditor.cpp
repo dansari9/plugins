@@ -14,6 +14,7 @@
 #include "PresetMenu.h"
 #include "Wave.h"
 #include "Depth.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <cstring>
 #include <optional>
 
@@ -333,6 +334,7 @@ struct Editor : AudioProcessorEditor, Timer
     std::vector<uint8> dotMasks[4]; // coverage of one cell's eight dots and the shade's four, per cell size (w, h each one of two)
     Font fonts[2] { mono(1, false), mono(1, true) };
     Font titleFont { titleFace(1) };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(CrumbProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -885,6 +887,7 @@ struct Editor : AudioProcessorEditor, Timer
             }
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
+        hummingbird.paint(g, C - 4, 1, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
     // The plates at this editor's size in points (inks by the nearest pixel, the 2x paper averaged), then in device pixels.
     void cutPlates(int iw, int ih)

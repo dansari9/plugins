@@ -7,6 +7,7 @@
 #include "BinaryData.h"
 #include "PresetMenu.h"
 #include "Rust.h"
+#include "../../shared/HummingbirdLogo.h"
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wshadow", "-Wconversion", "-Wfloat-conversion", "-Wimplicit-int-conversion", "-Wshorten-64-to-32")
 #include "Wagon.Paint.h"
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
@@ -459,6 +460,7 @@ struct Editor : AudioProcessorEditor, Timer
     // cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
     Sheet deck { deckCols, deckRows, { 0, VIZ_H, W, H - VIZ_H } };
+    maxout::HummingbirdLogo hummingbird;
 
     static constexpr int userId = 1000, saveId = 999;
     StringArray listed;
@@ -799,6 +801,7 @@ struct Editor : AudioProcessorEditor, Timer
             g.setColour(primary);
             glyphs.draw(g);
         }
+        hummingbird.paint(g, makerRightX, headerY, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
         deck.paint(g, deckArea());
     }
 };

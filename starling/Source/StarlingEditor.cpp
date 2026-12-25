@@ -7,6 +7,7 @@
 #include "Face.h"
 #include "PresetMenu.h"
 #include "Starling.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <map>
 #include <tuple>
 
@@ -447,6 +448,7 @@ public:
         const int wide = jmax(1, roundToInt((float) getWidth() * scale)), high = jmax(1, roundToInt((float) getHeight() * scale));
         g.setImageResamplingQuality(Graphics::lowResamplingQuality); // the picture has the display's own pixels
         g.drawImageTransformed(painter.draw(grid, wide, high), AffineTransform::scale((float) getWidth() / (float) wide, (float) getHeight() / (float) high));
+        hummingbird.paint(g, face::makerRightX, face::titleY, 8.0, 16.0, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
     void mouseDoubleClick(const MouseEvent& e) override // the sky
     {
@@ -584,6 +586,7 @@ private:
     face::State state;
     face::Grid grid, posted;
     Painter painter;
+    maxout::HummingbirdLogo hummingbird;
     String shownName;
     Motion now;
     double last = -1, heard = -1.0e9; // ms

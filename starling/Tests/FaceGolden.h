@@ -505,11 +505,11 @@ inline const Turn turns[] {
 
 struct Frame { int preset; double scatterTurn, voicesTurn; bool backwards, freeze; int active; double time, level, pulse, wet; unsigned hash; int dots; };
 inline const Frame frames[] {
-    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.0, 0.0, 0.0, 0x2babcb2au, 2870 }, // stopped
-    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.5, 0.5, 0.5, 0x111c0687u, 4541 }, // playing
-    { 12, 0.80000000000000004, 1.0, true, true, 3, 21.399999999999999, 0.29999999999999999, 1.0, 0.59999999999999998, 0x82c08cc8u, 5069 }, // mixed
-    { 21, -1.0, -1.0, false, false, -1, 5.5, 0.69999999999999996, 0.20000000000000001, 0.55000000000000004, 0x433dd976u, 5589 }, // feedback echoes
-    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.20000000000000001, 0.10000000000000001, 0.25, 0x0c3263e7u, 3811 }, // mid lift
-    { 9, -1.0, -1.0, false, false, -1, -4.25, 0.40000000000000002, 0.40000000000000002, 1.0, 0xd589daf1u, 4788 }, // negative time
+    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.0, 0.0, 0.0, 0x7612168au, 2870 }, // stopped
+    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.5, 0.5, 0.5, 0x2daf9aa7u, 4541 }, // playing
+    { 12, 0.80000000000000004, 1.0, true, true, 3, 21.399999999999999, 0.29999999999999999, 1.0, 0.59999999999999998, 0x76a064a8u, 5069 }, // mixed
+    { 21, -1.0, -1.0, false, false, -1, 5.5, 0.69999999999999996, 0.20000000000000001, 0.55000000000000004, 0xabc2e9d6u, 5589 }, // feedback echoes
+    { 20, -1.0, -1.0, false, false, -1, 8.0, 0.20000000000000001, 0.10000000000000001, 0.25, 0xd2e69847u, 3811 }, // mid lift
+    { 9, -1.0, -1.0, false, false, -1, -4.25, 0.40000000000000002, 0.40000000000000002, 1.0, 0xd28e0e91u, 4788 }, // negative time
 };
 } // namespace golden

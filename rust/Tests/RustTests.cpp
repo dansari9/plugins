@@ -1294,9 +1294,9 @@ static void testEditor()
         CHECK((int) get(p, id) == count - 1);
     }
 
-    // Header gap between preset stepper '>' (col 83) and "daveydidit" (col 127) — covering both the
+    // Header gap between preset stepper '>' (col 83) and corner hummingbird + "maxout.cc" (cols 125..136) — covering both the
     // former numeric output dB readout (cols 108..116) and former meter (cols 118..124) — stays pure
-    // #0d0d0d at rest, across output gain changes, and under loud audio; "daveydidit" and body output
+    // #0d0d0d at rest, across output gain changes, and under loud audio; hummingbird, "maxout.cc" and body output
     // knob readout stay drawn.
     {
         Proc mp;
@@ -1305,7 +1305,7 @@ static void testEditor()
         std::unique_ptr<juce::AudioProcessorEditor> me(mp.createEditor());
         auto& mt = dynamic_cast<juce::Timer&>(*me);
         mt.stopTimer();
-        const juce::Rectangle<int> headerGapBox(84 * 8, 16, (127 - 84) * 8, 16);
+        const juce::Rectangle<int> headerGapBox(84 * 8, 16, (125 - 84) * 8, 16);
         const auto allBg = [](const juce::Image& img) {
             for (int y = 0; y < img.getHeight(); ++y)
                 for (int x = 0; x < img.getWidth(); ++x)
@@ -1315,8 +1315,9 @@ static void testEditor()
         mt.timerCallback();
         const auto restShot = me->createComponentSnapshot(headerGapBox);
         CHECK(allBg(restShot));
-        CHECK(!allBg(me->createComponentSnapshot({ 3 * 8, 16, 6 * 8, 16 })));         // "Rust" title stays
-        CHECK(!allBg(me->createComponentSnapshot({ 127 * 8, 16, 10 * 8, 16 })));      // "daveydidit" stays
+        CHECK(!allBg(me->createComponentSnapshot({ 3 * 8, 16, 6 * 8, 16 })));          // "Rust" title stays
+        CHECK(!allBg(me->createComponentSnapshot({ 125 * 8, 16, 3 * 8, 16 })));        // hummingbird stays
+        CHECK(!allBg(me->createComponentSnapshot({ 128 * 8, 16, 9 * 8, 16 })));        // "maxout.cc" stays
         CHECK(!allBg(me->createComponentSnapshot({ 118 * 8, 40 * 16, 14 * 8, 16 }))); // body output dB stays
         for (float gainDb : { 2.6f, -4.0f, 12.0f, -24.0f, 0.0f })
         {
@@ -1362,7 +1363,7 @@ static void testEditor()
         std::unique_ptr<juce::AudioProcessorEditor> be(bp.createEditor());
         auto& bt = dynamic_cast<juce::Timer&>(*be);
         bt.stopTimer();
-        const juce::Rectangle<int> vizRect(0, 0, rust::editorDesignWidth, rust::vizDesignHeight);
+        const juce::Rectangle<int> vizRect(0, 32, rust::editorDesignWidth, rust::vizDesignHeight - 32);
         const juce::Rectangle<int> deckRect(0, rust::vizDesignHeight, rust::editorDesignWidth, rust::editorDesignHeight - rust::vizDesignHeight);
         const auto step = [&](int frames) {
             for (int k = 0; k < frames; ++k)
@@ -1392,9 +1393,10 @@ static void testEditor()
         const auto frozen1 = be->createComponentSnapshot(vizRect);
         const auto [frzMaxCh, frzMeanCh] = chromaStats(frozen1);
         CHECK(frzMaxCh == 0 && frzMeanCh == 0.0); // EVERY pixel in viz is exact R == G == B
-        // Deck stays colourful (not desaturated)
+        // Deck and header corner hummingbird stay colourful (not desaturated)
         const auto [deckMaxCh, deckMeanCh] = chromaStats(be->createComponentSnapshot(deckRect));
         CHECK(deckMaxCh > 100);
+        CHECK(chromaStats(be->createComponentSnapshot({ 125 * 8, 16, 3 * 8, 16 })).first > 100);
         // Advance 2.0 full seconds (60 frames at 30 Hz): must be 100% pixel-identical (frozen)
         step(60);
         const auto frozen2 = be->createComponentSnapshot(vizRect);

@@ -2338,7 +2338,7 @@ static void testGoldens(bool record=false)
     const bool ci=std::getenv("GITHUB_ACTIONS")!=nullptr;
     const char* expectedEnvironment="14.2.0/Release/07adb83962bd7f372226ea055bca705c159534fa4a19d3279488b12cd95eea5c", *expectedRenderer="506141d22f79fb1886eb4dec6e8e40da3c3c48e3df63f1f3d60e979dd78361b5";
     const char* expectedSound="1c538a6372713b32e64361e61c7182a966420154007f7c558d6e6038a7347c64"; // 0.5.2 (gauntlet r2+r3b)
-    const char* expectedShots[]{"b4def57cd9b339a0f56da9af0894dc0a3daa20544be30be7d34d80459df011d4","e5b019ae982904a476c483bfd5e7156b7f946c7ea4a11e18d9a52eaab3e2d3fb","92cdad34fdaae8bc7907cefcf2d6b5f12ee61172fd86bff6b0f2d8cdd2e18cf5"}; // the site's face, playing
+    const char* expectedShots[]{"4daa081a432066b633cf707e4f987b3857b8240d79ad6ea2b5d4f7a761608d25","d53f098d06d52c09532da441039c57d6bd6177675303735424143c2fce2a5601","8dfe794401387e2be1f073400c5466a755791d205a914269c5bb80ffd6798b65"}; // the site's face, playing
     std::cout<<"Golden environment: "<<environment<<"\nGolden renderer: "<<renderer<<"\n";
     if(record || (!ci && environment==expectedEnvironment))
     {

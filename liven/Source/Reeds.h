@@ -519,7 +519,7 @@ private:
 // The standard header, on row 1: the title (set in Inter Medium by the editor's painter, as the site sets its own
 // over the panel) and the maker's name on the right. Liven has no presets.
 constexpr const char* title = "Liven";
-constexpr int titleX = 3, headerY = 1;
+constexpr int titleX = 3, headerY = 1, makerRightX = 128;
 constexpr double titleSize = 18.72; // design px at 100% editor size (14.4 * 1.3)
 
 // One frame of the face, as the site panel composes it.
@@ -529,7 +529,7 @@ inline void compose(Grid& g, const Reeds& reeds, double amount, double time, con
     g.clear();
     reeds.draw(g, bloom(amount), time, feel, life);
     drawDial(g, master);
-    g.right(128, headerY, "maxout.cc", ink::dark);
+    g.right(makerRightX, headerY, "maxout.cc", ink::dark);
     g.rule(46);
 }
 } // namespace liven::face

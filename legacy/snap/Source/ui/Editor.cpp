@@ -14,6 +14,7 @@
 #include "PresetMenu.h"
 #include "Visualizers.h"
 #include "Widgets.h"
+#include "../../../../shared/HummingbirdLogo.h"
 
 using namespace juce;
 
@@ -106,6 +107,7 @@ struct Editor : AudioProcessorEditor, Timer
     SnapProcessor& proc;
     PresetStore store;
     GridSheet sheet { COLS, ROWS, { 0, 0, W, H } };
+    maxout::HummingbirdLogo hummingbird;
     Component layer; // 1120 x 704 logical coordinates, holds transparent hit widgets & overlays
     UnifiedVisualizer unifiedViz;
     std::array<std::unique_ptr<Visualizer>, 6> moduleVizs;
@@ -1169,6 +1171,7 @@ struct Editor : AudioProcessorEditor, Timer
         g.setColour(hot(titleKey) ? cream : primary);
         g.setFont(Font(FontOptions(titleFace()).withPointHeight(em)));
         g.drawText("snap", titleArea, Justification::centredLeft, false);
+        hummingbird.paint(g, brandRightCol, headerRow, (double) CW, (double) CH, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
 
     void resized() override

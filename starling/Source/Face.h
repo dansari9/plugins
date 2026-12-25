@@ -542,9 +542,9 @@ struct Rect // in cells
 };
 inline constexpr int centres[numKnobs] { 9, 21, 33, 48, 60, 72, 84, 99, 111, 123 }; // 3-4-3, an exact mirror around col 66
 inline constexpr Rect knobAt(int k) { return { centres[k] - 6, 38, 12, 8 }; }
-inline constexpr Rect prevAt { 51, 1, 3, 1 }, presetAt { 54, 1, 24, 1 }, nextAt { 78, 1, 3, 1 }, settingsAt { 109, 1, 8, 1 },
+inline constexpr Rect prevAt { 51, 1, 3, 1 }, presetAt { 54, 1, 24, 1 }, nextAt { 78, 1, 3, 1 }, settingsAt { 107, 1, 8, 1 },
                       backwardsAt { 110, 35, 11, 1 }, freezeAt { 121, 35, 9, 1 }, skyAt { 0, 2, cols, 34 }, // the sky: a double-click freezes
-                      presetRoom { 52, 2, 120, 33 }, settingsRoom { 109, 2, 19, 14 };
+                      presetRoom { 52, 2, 120, 33 }, settingsRoom { 107, 2, 19, 14 };
 struct Cycler
 {
     const char* name;
@@ -555,7 +555,7 @@ struct Cycler
 inline constexpr Cycler cyclers[] { { "trig", Trigger, 3, { "clock", "transient", "sidechain", nullptr } }, { "os", Oversample, 4, { "off", "2x", "4x", "8x" } } };
 // The title (set in Inter Medium by the editor's painter, as the site lays its own over the panel).
 inline constexpr const char* title = "Starling";
-inline constexpr int titleX = 3, titleY = 1;
+inline constexpr int titleX = 3, titleY = 1, settingsRightX = 114, makerRightX = 128;
 inline constexpr double titleSize = 18.72; // design px at 100% editor size
 
 inline void drawDial(Grid& g, int column, double master, Ink colour, bool bipolar)
@@ -582,8 +582,8 @@ inline void compose(Grid& g, const Flock& flock, const State& state, const std::
     g.put(52, 1, "<", ink::grey);
     g.centre(54, 24, 1, presetName, ink::out, true);
     g.put(79, 1, ">", ink::grey);
-    g.right(116, 1, "settings", ink::grey);
-    g.right(128, 1, "maxout.cc", ink::dark);
+    g.right(settingsRightX, 1, "settings", ink::grey);
+    g.right(makerRightX, 1, "maxout.cc", ink::dark);
     g.oy = 2;
     flock.draw(g, time, state, level, pulse, wet);
     g.oy = 0;

@@ -16,6 +16,7 @@
 #include "BinaryData.h"
 #include "Gulp.h"
 #include "PresetMenu.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <cstring>
 #include <numeric>
 
@@ -275,6 +276,7 @@ struct Editor : AudioProcessorEditor, Timer
     Image image; // the shown grid in device pixels, re-inked
     std::vector<uint8> plates; // per pixel of the image: see reink()
     Font fonts[2] { mono(1, false), mono(1, true) };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(GulpProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -632,6 +634,7 @@ struct Editor : AudioProcessorEditor, Timer
             g.setColour(white);
             title.draw(g);
         }
+        hummingbird.paint(g, makerX, 1, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
     // family.py's gulp() plates for this image size, in its pixels (the editor at 2x, 2048 x 1152): accents pink, the
     // plot's curve heating pink -> tang -> sun across the beat, the band row tang, the bottom row tang -> pink -> sun, the
