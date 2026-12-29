@@ -4,6 +4,7 @@ name: CI
 # Run all plugins manually: Actions > CI > Run workflow, with "all" checked.
 on:
   push:
+    branches: ["**"] # not tags: beta-release.yml builds those
   pull_request:
   workflow_dispatch:
     inputs:
