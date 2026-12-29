@@ -129,7 +129,7 @@ jobs:
 
       - name: Get pluginval
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           shasum -a 256 "$RUNNER_TEMP/pluginval.zip"
           ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP"
           echo "PLUGINVAL=$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" >> "$GITHUB_ENV"

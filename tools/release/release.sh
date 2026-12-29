@@ -153,7 +153,7 @@ try() {
         [ -d "$at" ] || die "nothing at $at"
         [ "$(plist "$at" CFBundleShortVersionString)" = "$version" ] || die "$at is another version"
         codesign --verify --deep --strict --verbose=2 "$at"
-        rehearsal || codesign --verify --test-requirement="=notarized" --verbose=2 "$at" || die "$at is not notarized"
+        rehearsal || codesign --verify --test-requirement="=notarized" --check-notarization --verbose=2 "$at" || die "$at is not notarized"
     done
     for _ in $(seq 20); do
         known="$(auval -a 2>/dev/null)"
@@ -183,7 +183,7 @@ publish() {
     start="$(ask "$(jq -nc --arg p "$id" --arg v "$version" --argjson s "$size" '{step:"start",plugin:$p,version:$v,size:$s}')")"
     url="$(printf '%s' "$start" | jq -r .url)"
     echo "::add-mask::$url"
-    curl -fsS --retry 3 -X PUT -T "$pkg" "$url" > /dev/null
+    curl -fsS --retry 3 -X PUT -H "Content-Type: application/octet-stream" --data-binary "@$pkg" "$url" > /dev/null
     ask "$(jq -nc --arg p "$id" --arg v "$version" --argjson s "$size" --arg h "$sha" '{step:"finish",plugin:$p,version:$v,size:$s,sha256:$h}')" > /dev/null
     echo "$name $version is up for testers ($size bytes, sha256 $sha)"
 }
