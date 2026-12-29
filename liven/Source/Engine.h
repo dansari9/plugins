@@ -452,15 +452,15 @@ public:
     // read 0.27 ms in the past (0.2.0: 1.25 times 0.1.0's 9 + 1 c, which sat around 2.3 ms).
     static constexpr double wanderCents = 11.25, flutterCents = 1.25, pitchCentre = 0.0028;
 
-    // 0.4.4: the five lanes' sum is 1.25 times as strong at every setting (the site's figure since 0.2.0).
-    static constexpr double intensity = 1.25;
-    // 0.4.4, internal only. Detune: one voice 4 cents up and one 4 cents down, each two grains crossfading over a
-    // 22 ms delay window (a grain lasts 22 ms / 0.00231 = 9.5 s), up minus down at 10 % of the centre.
-    static constexpr double detuneCents = 4.0, detuneWindow = 0.022, detuneLevel = 0.10;
+    // The five lanes' sum is 1.5625 times as strong at every setting (1.25 * 1.25: another 1.25x on top of 0.4.4's 1.25x).
+    static constexpr double intensity = 1.5625;
+    // 0.4.4, internal only (levels scaled 1.25x with intensity). Detune: one voice 4 cents up and one 4 cents down, each
+    // two grains crossfading over a 22 ms delay window (a grain lasts 22 ms / 0.00231 = 9.5 s), up minus down at 12.5 % of the centre.
+    static constexpr double detuneCents = 4.0, detuneWindow = 0.022, detuneLevel = 0.125;
     // Chorus: taps at 8.5 ± 1.7 ms (0.37 Hz sine) and 11.5 ± 2.1 ms (0.53 Hz cosine), first minus second through one
-    // 5.5 kHz low-pass pole, at 9 % of the centre.
+    // 5.5 kHz low-pass pole, at 11.25 % of the centre.
     static constexpr std::array<double, 2> chorusCentre { 0.0085, 0.0115 }, chorusDepth { 0.0017, 0.0021 }, chorusHz { 0.37, 0.53 };
-    static constexpr double chorusWarmHz = 5500.0, chorusLevel = 0.09, backgroundLowHz = 250.0;
+    static constexpr double chorusWarmHz = 5500.0, chorusLevel = 0.1125, backgroundLowHz = 250.0;
     // One over the five lane gains at 100 %: 0.20 + 0.21257 + 0.22 + 0.30 + 0.35.
     static constexpr double driveScale = 1.0 / 1.28257;
 

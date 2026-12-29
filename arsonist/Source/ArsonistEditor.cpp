@@ -14,6 +14,7 @@ JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wsha
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 #include "Curve.h"
 #include "PresetMenu.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <array>
 #include <cstring>
 #include <optional>
@@ -356,6 +357,7 @@ struct Editor : AudioProcessorEditor, Timer
     // the two cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
     Sheet dials { dialsCols, dialsRows, { dialsX * (int) cw, dialsY, dialsCols * (int) cw, dialsRows * (int) ch } };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(ArsonistProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -578,7 +580,7 @@ struct Editor : AudioProcessorEditor, Timer
         hg.put(prevX - headX, 0, "<", prev.isMouseOver() ? primary : muted);
         hg.centre(slotX - headX, slotW, 0, proc.presetName(), primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        hg.right(makerRightX - headX, 0, "daveydidit", dim);
+        hg.right(makerRightX - headX, 0, "maxout.cc", dim);
         head.show(hg, *this, designToLocal(head.design));
 
         // Strip (cols 5..134, 8 rows centred in the 9-row strip)
@@ -626,6 +628,7 @@ struct Editor : AudioProcessorEditor, Timer
             g.setColour(primary);
             glyphs.draw(g);
         }
+        hummingbird.paint(g, makerRightX, headerY, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
         dials.paint(g, designToLocal(dials.design));
     }
 };

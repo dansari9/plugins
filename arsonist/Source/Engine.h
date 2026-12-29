@@ -5,12 +5,13 @@
 #include <cmath>
 #include <cstdint>
 
-// arsonist 0.4.1: the distortion engine. No JUCE, no allocation after construction, plain doubles; the site's
+// arsonist 0.4.2: the distortion engine. No JUCE, no allocation after construction, plain doubles; the site's
 // public/dsp/arsonist-core.js is this file line for line, and both are held to the same reference vectors
 // (Tests/vectors*.json). The algorithm is described in DSP.md.
 //
 // Parameters (index order, frozen IDs):
-//   0 drive     0..100 %     how hard the signal drives the oversampled clipper (with subtle tube rail sag + dynamic cathode bias)
+//   0 drive     0..100 %     how hard the signal drives the oversampled clipper (with subtle tube rail sag, dynamic cathode bias,
+//                            and subtle drive-scaled zero-EQ-boost low-end & high-end analog harmonic saturation)
 //   1 tone      0..100 %     coupled pre-clipper voicing + post-clipper Baxandall tilt, dynamic cab/presence bell, damped speaker LPF
 //   2 output   -24..+12 dB   output trim
 //   3 feedback  0..100 %     closed-loop pitch-tracked resonant saturator feedback (hard-limited, input-excited bloom gate)
@@ -42,6 +43,9 @@ inline constexpr double fadeS = 0.03, fadePre = 0.15, mkMin = 0.125, mkMax = 8, 
 inline constexpr double triPos = 2.4, triNeg = 0.75, triDrive = 1.65, triMix = 0.76, triEven = 1.05;
 inline constexpr double triBiasL = 0.48, triBiasR = 0.52;
 inline constexpr double xfmrDrive = 1.75, xfmrBias = 0.42;
+// subtle analog band-edge saturation (0.4.2: zero-linear-gain harmonic residuals, 1x low-band flux hysteresis + 8x high-band sheen)
+inline constexpr double anaLoHz = 240.0, anaLoPostHz = 60.0, anaLoK = 1.55, anaLoOdd = 0.16, anaLoEven = 0.15, anaLoFlux = 0.30;
+inline constexpr double anaHiHz = 2200.0, anaHiLpHz = 16000.0, anaHiK = 1.45, anaHiOdd = 0.07, anaHiEven = 0.14;
 // safety ceiling (Stage 10)
 inline constexpr double ceilThresh = 0.88, ceilKnee = 0.26;
 // deterministic PRNG seed for Trash
@@ -96,6 +100,19 @@ inline double softCeil(double y)
         return y;
     const double s = ceilThresh + ceilKnee * std::tanh((a - ceilThresh) / ceilKnee);
     return y >= 0 ? s : -s;
+}
+// Zero-linear-gain (f(0)=0, f'(0)=0) odd + even harmonic residuals for subtle analog low/high saturation
+inline double anaLoSat(double u, double k, double odd, double even)
+{
+    if (exactly(u, 0.0))
+        return 0.0;
+    const double ku = k * u, th = std::tanh(ku);
+    return odd * ((th - ku) / k) - even * th * th;
+}
+inline double anaHiSat(double u, double k, double odd, double even)
+{
+    const double ku = k * u, q = ku * ku, inv = 1.0 / (1.0 + q);
+    return odd * u * (std::sqrt(inv) - 1.0) - even * q * inv;
 }
 // Fat 8x asymmetric Class-A Triode + pure even-order tanh^2 curve & closed-form continuous antiderivative
 inline double triCurve(double w) { return w >= 0 ? std::tanh(triPos * w) / triPos : std::tanh(triNeg * w) / triNeg; }
@@ -271,6 +288,16 @@ public:
         thumpG = pole(120);
         xfLpG[0] = pole(260), xfLpG[1] = pole(290);
         alphaHyst = std::exp(-1 / (0.0018 * fs));
+        // Stage 4b Subtle analog band-edge saturation (1x low-band flux hysteresis + 8x high-band sheen)
+        anaLoG = pole(anaLoHz), anaLoPostG = pole(anaLoPostHz);
+        alphaAnaFlux = std::exp(-1.0 / (0.0014 * fs));
+        {
+            const double fs8 = oversampling * fs;
+            const double gHi = std::tan(pi * std::min(anaHiHz, 0.45 * fs) / fs8);
+            anaHiG = gHi / (1.0 + gHi);
+            const double gHiLp = std::tan(pi * std::min(anaHiLpHz, 0.45 * fs) / fs8);
+            anaHiLpG = gHiLp / (1.0 + gHiLp);
+        }
         // Stage 5 Feedback
         fbCentHpG = pole(65), fbCentLpG = pole(360);
         kCent = 1 - std::exp(-1 / (0.180 * fs));
@@ -325,7 +352,7 @@ public:
         for (auto& c : ch)
             c = Channel();
         pos = 0, dpos = 0, clock = 0, dryAt = 0, fbPos = 0, wfPos = 0, first = true;
-        satEnv = 0;
+        satEnv = 0, anaT = 0, ana = 0;
         pIn = 0, pInHold = 0, pInHoldK = 0, pInK = 0, pWetK = 0, agc = 1;
         pFast = 0, pSlow = 0, pEnv = 0, ref = 0, hit = 0;
         // feedback state
@@ -361,7 +388,7 @@ public:
             trim += kGain * (trimT - trim), out += kGain * (outT - out);
             fuel += kGain * (fuelT - fuel), gDry += kGain * (dryT - gDry), gWet += kGain * (wetT - gWet);
             fbAmt += kGain * (b - fbAmt), trAmt += kGain * (tr - trAmt);
-            ngSm += kGain * (noiseGate - ngSm);
+            ngSm += kGain * (noiseGate - ngSm), ana += kGain * (anaT - ana);
             fbGate += (fbGateT > fbGate ? kFbGateAtt : kFbGateRel) * (fbGateT - fbGate);
             if (exactly(fbGateT, 0.0) && fbGate < 1e-6)
                 fbGate = 0;
@@ -370,6 +397,7 @@ public:
             const double fEff = fat ? fuel * (1.45 - 0.45 * fuel) : 0.0;
             const bool activeFb = fbOn;
             const bool activeTr = trAmt > 0;
+            const bool activeAna = ana > 0;
             const double m = blend;
             const bool plain = type == 0 && fade >= 1 && exactly(mk, 1), fading = fade < 1;
             const int ns = fading ? 2 : 1;
@@ -550,13 +578,42 @@ public:
                     }
                     else
                         c.fat = false;
-                    c.down[(size_t) ((dpos + ph) & (ringSize - 1))] = y - fbRest;
+                    double yOut = y - fbRest;
+                    if (activeAna)
+                    {
+                        // Stage 4b (high end): 8x phase-aligned 2.2-16 kHz zero-linear-gain harmonic sheen
+                        double vHi = (yOut - c.anaHi1) * anaHiG, lpHi = vHi + c.anaHi1;
+                        c.anaHi1 = lpHi + vHi;
+                        const double hiHp = yOut - lpHi;
+                        vHi = (hiHp - c.anaHi2) * anaHiLpG, lpHi = vHi + c.anaHi2;
+                        c.anaHi2 = lpHi + vHi;
+                        double hHi = anaHiSat(lpHi, anaHiK, anaHiOdd, anaHiEven);
+                        vHi = (hHi - c.anaHiPost) * anaHiG, lpHi = vHi + c.anaHiPost;
+                        c.anaHiPost = lpHi + vHi, hHi -= lpHi;
+                        yOut += ana * hHi;
+                    }
+                    else
+                        c.anaHi1 = 0, c.anaHi2 = 0, c.anaHiPost = 0;
+                    c.down[(size_t) ((dpos + ph) & (ringSize - 1))] = yOut;
                 }
                 double acc = 0;
                 const int top = dpos;
                 for (int k = 0; k < firSize; ++k)
                     acc += h[(size_t) k] * c.down[(size_t) ((top - k) & (ringSize - 1))];
                 double y = acc;
+                // Stage 4b (low end): 1x 240 Hz flux-memory zero-linear-gain harmonic warmth (zero EQ boost)
+                if (activeAna)
+                {
+                    double vLo = (y - c.anaLo1) * anaLoG, lpLo = vLo + c.anaLo1;
+                    c.anaLo1 = lpLo + vLo;
+                    c.anaFlux = alphaAnaFlux * c.anaFlux + (1.0 - alphaAnaFlux) * lpLo;
+                    double hLo = anaLoSat(lpLo + anaLoFlux * c.anaFlux, anaLoK, anaLoOdd, anaLoEven);
+                    vLo = (hLo - c.anaLoPost) * anaLoPostG, lpLo = vLo + c.anaLoPost;
+                    c.anaLoPost = lpLo + vLo, hLo -= lpLo;
+                    y += ana * hLo;
+                }
+                else
+                    c.anaLo1 = 0, c.anaFlux = 0, c.anaLoPost = 0;
                 // Stage 5a: 12 Hz DC block
                 double v = (y - c.dc) * dcG, lp = v + c.dc;
                 c.dc = lp + v, y -= lp;
@@ -950,6 +1007,8 @@ private:
         std::array<double, wfRingSize> wfRing {};
         double hp = 0, pe = 0, dc = 0, de = 0, tLo = 0, tHi = 0, cab1 = 0, cab2 = 0, pr1 = 0, pr2 = 0, ic1 = 0, ic2 = 0;
         double u0 = bias, l0 = lncosh(bias), c0 = clipInt(bias);
+        // subtle analog band-edge saturation (0.4.2)
+        double anaLo1 = 0, anaFlux = 0, anaLoPost = 0, anaHi1 = 0, anaHi2 = 0, anaHiPost = 0;
         // fat
         double fl = 0, xfLp = 0, flux = 0, u2 = 0, l2 = 0, subHp = 0, ch1 = 0, ch2 = 0, fatAir = 0, fatDc = 0;
         bool fat = false;
@@ -993,6 +1052,8 @@ private:
         {
             d += kParam * (dT - d), t += kParam * (tT - t), o += kParam * (oT - o);
             b += kParam * (bT - b), f += kParam * (fT - f), mx += kParam * (mT - mx), tr += kParam * (trT - tr);
+            if (std::abs(dT - d) < 1e-5)
+                d = dT;
             if (std::abs(bT - b) < 1e-5)
                 b = bT;
             if (std::abs(fT - f) < 1e-5)
@@ -1004,6 +1065,7 @@ private:
         }
         gainT = db(3 + 39 * std::pow(d, 1.3));
         blendT = 0.5 * d * d;
+        anaT = d;
         const double fEffC = f * (1.45 - 0.45 * f);
         const double toneComp = t < 0.5 ? -1.60 * (1.0 - 2.0 * t) : -3.00 * (2.0 * t - 1.0);
         trimT = db(-1.5 * d + 0.45 * fEffC + toneComp);
@@ -1039,7 +1101,7 @@ private:
         }
         if (first)
         {
-            gain = gainT, blend = blendT, trim = trimT, out = outT, first = false;
+            gain = gainT, blend = blendT, trim = trimT, out = outT, ana = anaT, first = false;
             fuel = fuelT, gDry = dryT, gWet = wetT, fbAmt = b, trAmt = tr;
             agc = 1.0 / (gain * ((1 - blend) * (1 - tanhBias * tanhBias) + blend));
             if (type != 0)
@@ -1065,6 +1127,8 @@ private:
                     c.su[1] = c.su[0], c.sf[1] = c.sf[0], c.sNew[1] = c.sNew[0], c.sNew[0] = true, c.new0 = kT == 0, c.sl[0] = 0, c.sl[1] = 0;
             }
         }
+        if (exactly(anaT, 0.0) && ana < 1e-7)
+            ana = 0;
         if (exactly(fuelT, 0.0) && fuel < 1e-7)
             fuel = 0;
         if (exactly(b, 0.0) && fbAmt < 1e-7)
@@ -1086,6 +1150,8 @@ private:
             c.hp = flush(c.hp), c.pe = flush(c.pe), c.dc = flush(c.dc), c.de = flush(c.de);
             c.tLo = flush(c.tLo), c.tHi = flush(c.tHi), c.cab1 = flush(c.cab1), c.cab2 = flush(c.cab2);
             c.pr1 = flush(c.pr1), c.pr2 = flush(c.pr2), c.ic1 = flush(c.ic1), c.ic2 = flush(c.ic2);
+            c.anaLo1 = flush(c.anaLo1), c.anaFlux = flush(c.anaFlux), c.anaLoPost = flush(c.anaLoPost);
+            c.anaHi1 = flush(c.anaHi1), c.anaHi2 = flush(c.anaHi2), c.anaHiPost = flush(c.anaHiPost);
             c.fl = flush(c.fl), c.xfLp = flush(c.xfLp), c.flux = flush(c.flux);
             c.subHp = flush(c.subHp), c.ch1 = flush(c.ch1), c.ch2 = flush(c.ch2), c.fatAir = flush(c.fatAir), c.fatDc = flush(c.fatDc);
             c.kwInHp = flush(c.kwInHp), c.kwWetHp = flush(c.kwWetHp);
@@ -1204,10 +1270,11 @@ private:
     double hitDecay = 0, refDecay = 0, holdDecay = 0, dcG = 0, dc14G = 0;
     double d = 0, t = 0, o = 0, b = 0, f = 0, mx = 1, tr = 0;
     double gainT = 1, blendT = 0, trimT = 1, outT = 1, gain = 1, blend = 0, trim = 1, out = 1;
-    double fuelT = 0, fuel = 0, dryT = 0, gDry = 0, wetT = 1, gWet = 1, fbAmt = 0, trAmt = 0;
-    // Stage 2 & 3
+    double fuelT = 0, fuel = 0, dryT = 0, gDry = 0, wetT = 1, gWet = 1, fbAmt = 0, trAmt = 0, anaT = 0, ana = 0;
+    // Stage 2, 3 & 4b
     double hpG = 0, peG = 0, peA = 1, deA = 1, thumpG = 0, thumpA = 0, xfLpG[2] {}, alphaHyst = 0;
     double kSatAtt = 0, kSatRel = 0, satEnv = 0;
+    double anaLoG = 0, anaLoPostG = 0, anaHiG = 0, anaHiLpG = 0, alphaAnaFlux = 0;
     // Stage 5 Feedback
     double fbCentHpG = 0, fbCentLpG = 0, kCent = 0, kEst = 0, kGlideUp = 0, kGlideDown = 0, fbLoopHpG = 0, fbLoopLpG = 0, fbDryLoG = 0;
     double kFbGateAtt = 0, kFbGateRel = 0, kFbEnv = 0;

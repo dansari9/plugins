@@ -2664,15 +2664,15 @@ struct Golden { int program, channels; const char* hash; };
 // Editor snapshots of the 0.7.2 UI (with 18.72 px title), same environment gate as the audio.
 struct Shot { Variant variant; int percent; const char* hash; };
 [[maybe_unused]] static const Shot shots[] = {
-    { mainPage, 100, "a956e998576b33d06c28c36dcdf5bff346440f6a5156c7404550521650410793" },
-    { mainPage, 50, "b4d93cb96b0b3e4db39eae4e48999702dbd0964f866540389557ff86d17a7cf4" },
-    { mainPage, 200, "65df30ec68a8021010ce7f485a4ade0ed6371537ca91010192d51701a9523342" },
-    { clipping, 100, "476b3dcfd1cc8e28c0ea98ea7f9008b06e02bfca048e843ffbd9aa96bf8cd28a" },
-    { quiet, 100, "ba5f8456b0b599fb33252f5988a3fbfe9dac0e384743c6d02c5dc0c9ea9f26f7" },
-    { spectrumOf, 100, "daeabb2b63dade161cde5e91aee5a5f5e19ff5d0c25f05030fd23e421ad2d7f1" },
-    { stepsOf, 100, "db8929e6c883f4966f007e300636bd26ba1476cdb605fa17af1ead86c8a77a82" },
-    { packetsOf, 100, "86ab8b96a0a50feb9816d1ac64979ef916c4fac2012c63605fcafda761ebac88" },
-    { crush, 100, "2b111552dd400a2646f1ca9b962c23afcbd45c13fa08f3bd9219c1e2dac6d80e" },
+    { mainPage, 100, "1237a557562efb101d18051f66c22214c874035d5cfe4d957109431d79b4d7e3" },
+    { mainPage, 50, "e109adb72121f176a72173edfd24571a24987ebb0cf32ec37b4e17000adbad72" },
+    { mainPage, 200, "3073139b8e56cd0b56c73d2a07dff4c6479506fa8992d54e28d307ef45afa85a" },
+    { clipping, 100, "48077f9cc712c8daea9432faa20cbd2c7fac943cd049bedeefd95b4655068a0e" },
+    { quiet, 100, "499cfc4a83ad3db0d26f6e8b897915be85f530268efe02cec04d072aed8736ff" },
+    { spectrumOf, 100, "7c001819eaa1508c3a14fdbc9218626935c9481c5a02dd32de21c435e523b30a" },
+    { stepsOf, 100, "df8f3adfc298599e2c2ea5f68f0467f0756868fec4152a630ddd27da16974811" },
+    { packetsOf, 100, "c4aadda657ed84e0d8c819351169917a3664415c9fcb07efc221491b49af0b41" },
+    { crush, 100, "d75307e6aca474fa7750495b93388ca1534f295bfbf17e9ee2c1080591d73378" },
 };
 static void testGoldens()
 {

@@ -272,7 +272,7 @@ void testLaneAndMix()
         double residual = 0, energy = 0;
         for (const auto& x : in)
         {
-            // 0.4.4: the lane arrives 1.25 times as strong, with the background detune and chorus beside it.
+            // The lane arrives Engine::intensity (1.5625) times as strong, with the background detune and chorus beside it.
             double own = 0, background = 0;
             const auto output = alone.process(x.left, x.right, [&](const liven::Sample& sample) {
                 own = sample.terms[i];
@@ -417,7 +417,7 @@ void testLevel()
         const double balance = db(left / right);
         const double corr = cross / std::sqrt(left * right);
         const bool init = preset == 0;
-        const bool within = loudness <= (init ? .30 : 1.50) && peakRise <= (init ? 1 : 5)
+        const bool within = loudness <= (init ? .45 : 2.10) && peakRise <= (init ? 1 : 5)
                          && std::abs(balance) <= .25 && corr >= (init ? .85 : .45);
         if (init || preset == liven::numPresets - 1 || !within)
             std::cout << liven::presets[preset].name << " pink mono: +" << loudness << " dB K, +"
@@ -888,7 +888,7 @@ void testFeed()
           "zero phase is blank; at zero mix the other lanes still move and the mix lane shows the signal all grey");
 }
 
-// 0.4.4: the lanes' sum is 1.25 times as strong, and a detune pair and a chorus ride on the master with no controls.
+// The lanes' sum is 1.5625 times as strong (1.25 * 1.25), and a detune pair and a chorus (also 1.25x stronger than 0.4.4) ride on the master with no controls.
 void testBackground()
 {
     // The host sees what it saw before: six depths and bypass, nothing for detune or chorus.
@@ -985,7 +985,8 @@ void testBackground()
         const auto at48 = measure(a, 48000), atRate = measure(b, rate);
         rates &= std::abs(atRate[0] / at48[0] - 1) < .05 && std::abs(atRate[1] / at48[1] - 1) < .05;
     }
-    bool fits = reference.formed && Engine::intensity == 1.25;
+    bool fits = reference.formed && Engine::intensity == 1.5625
+             && Engine::detuneLevel == 0.125 && Engine::chorusLevel == 0.1125;
     for (double rate : sampleRates)
     {
         int size = 4;
@@ -1363,10 +1364,10 @@ void testEditor()
                     return true;
             return false;
         };
-        bool header = has("daveydidit", 119, face::ink::dark) && !g.rules[1] && g.rules[46];
+        bool header = has("maxout.cc", 120, face::ink::dark) && !g.rules[1] && g.rules[46];
         for (const auto &t : g.text)
             header &= t.y != 0 && t.s != "Liven" && t.s.find("dB") == std::string::npos
-                   && (t.y != 1 || (t.s == "daveydidit" && t.x == 119));
+                   && (t.y != 1 || (t.s == "maxout.cc" && t.x == 120));
         check(header, "the header row holds only the maker on the right as the site's, with no dB readout or meter");
     }
     {
@@ -1403,13 +1404,13 @@ void testEditor()
     // Three fresh editors at full bloom over the same clock: fed noise, fed silence, and fed noise while bypassed.
     const auto signal = noise(8192);
     juce::String fed, silent, silentInitial, bypassed, bypassedInitial, again;
-    // The former header dB readout and meter cells (102..118 on row 1) must stay blank on audio, silence and bypass,
-    // while the maker mark (119..128) remains intact.
+    // The former header dB readout and meter cells (102..116 on row 1) must stay blank on audio, silence and bypass,
+    // while the maker mark (hummingbird + maxout.cc, 117..128) remains intact.
     const auto headerGapDots = [](const juce::Image &image)
     {
         int drawn = 0;
         for (int y = 16; y < 32; ++y)
-            for (int x = 816; x < 952; ++x)
+            for (int x = 816; x < 936; ++x)
                 drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
         return drawn;
     };
@@ -1417,7 +1418,7 @@ void testEditor()
     {
         int drawn = 0;
         for (int y = 16; y < 32; ++y)
-            for (int x = 952; x < 1032; ++x)
+            for (int x = 936; x < 1032; ++x)
                 drawn += image.getPixelAt(x, y) != juce::Colour(0xff0d0d0d);
         return drawn;
     };

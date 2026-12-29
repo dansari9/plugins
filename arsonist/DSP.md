@@ -1,26 +1,30 @@
 # arsonist: the sound
 
+**0.4.2 changelog:** Added subtle drive-scaled zero-EQ-boost analog harmonic saturation on both the low end (1x `240 Hz`
+flux-memory hysteresis residual with `60 Hz` post-HPF) and high end (8x phase-aligned `2.2–16 kHz` algebraic sheen residual
+with `2.2 kHz` post-HPF); renamed factory presets to fit the arson theme and capped the list at 15 presets (5 groups of 3).
+
 **0.4.0 changelog:** Rebuilt Feedback (closed-loop cabinet/harmonic roar), Fat (transformer hysteresis + 8x Class-A
 Triode ADAA + mono-safe low/chest/air weight + linear NY crush + stereo width), and Tone (coupled pre-voicing + damped
 speaker LPF + Baxandall tilt & cab/presence bells); added Trash (post-AGC analog degradation with Mulberry32 parity,
-index 7, ParameterID v4, `stateVersion = 4`); added live telemetry (`fbFreq`, `dropout`, `crackle`, `sag`), billowing
-chimney smoke/fire and Trash decay visuals, symmetric 8-slot strip with Trash dial, and 8 new factory presets (20 total
-in 5 groups).
+index 7, ParameterID v4, `stateVersion = 4`; 0.4.1 removed magnetic dropouts and lowered tape hiss to 1/4); added live
+telemetry (`fbFreq`, `dropout`, `crackle`, `sag`), billowing chimney smoke/fire and Trash decay visuals, and symmetric
+8-slot strip with Trash dial.
 
 One engine, twice: `Source/Engine.h` (the plug-in; header-only, no JUCE, plain doubles) and the site's
 `public/dsp/arsonist-core.js`, the same lines in the same order. Both are held to four reference vector sets by
-`ArsonistTests` and the site's `tools/arsonist/engine-test.mjs`, agreeing to `<= 1e-8` (measured `<= 4.04e-11` on x86_64):
+`ArsonistTests` and the site's `tools/arsonist/engine-test.mjs`, agreeing to `<= 1e-8`:
 
 - `Tests/vectors.json`: core drive / tone / output cases (written by the plug-in)
 - `Tests/vectors-v3/vectors-v3.json`: feedback, fuel (Fat) and mix cases
 - `Tests/vectors-type/vectors-type.json`: all seven clipper curves and live type crossfades
-- `Tests/vectors-v4/vectors-v4.json`: 0.4.0 feedback, fat, tone, trash (including deterministic Mulberry32 PRNG) and sweeps
+- `Tests/vectors-v4/vectors-v4.json`: 0.4.0+ feedback, fat, tone, trash (including deterministic Mulberry32 PRNG) and sweeps
 
 ## Parameters (frozen IDs)
 
 | id | index | version | range | default | what it does |
 | --- | --- | --- | --- | --- | --- |
-| `drive` | 0 | 1 | 0 .. 100 % | 25 | drive into the 8x oversampled clipper (`+3 dB` at 0, `+42 dB` at 100) with subtle tube rail sag & dynamic cathode bias |
+| `drive` | 0 | 1 | 0 .. 100 % | 25 | drive into the 8x oversampled clipper (`+3 dB` at 0, `+42 dB` at 100) with subtle tube rail sag, dynamic cathode bias & subtle zero-EQ-boost low/high analog saturation |
 | `tone` | 1 | 1 | 0 .. 100 % | 50 | coupled pre-clipper voicing, damped speaker LPF, post-AGC Baxandall complementary tilt and dynamic cab/presence bells |
 | `output` | 2 | 1 | -24 .. +12 dB | 0 | plain output trim after mix |
 | `feedback` | 3 | 2 | 0 .. 100 % | 0 | closed-loop pitch-tracked resonant saturator feedback with hard-limited loop and input-excited bloom gate |
@@ -34,12 +38,12 @@ preserve AU parameter ordering across releases. State is version `4` (`<ARSONIST
 migrate cleanly with `trash = 0`.
 
 Neutral stages are skipped by branch (never multiplied by zero): when `feedback == 0`, `fuel == 0`, `trash == 0` and
-`mix == 100`, only the core drive + tone + loudness-match + ceiling path runs. Smoothed control parameters (`b`, `f`,
+`mix == 100`, only the core drive + tone + loudness-match + ceiling path runs. Smoothed control parameters (`d`, `b`, `f`,
 `mx`, `tr`) glide over 30 ms on the engine's internal 16-sample control clock and snap within `1e-5` so inactive stages
 switch off cleanly. Filter states below `1e-30` are flushed every tick. Output is bit-identical across arbitrary host
 block sizes.
 
-## Signal path (0.4.0)
+## Signal path (0.4.2)
 
 Per channel, at the host sample rate unless noted. Normalized parameters `d = drive/100`, `t = tone/100`,
 `b = feedback/100`, `f = fuel/100`, `mx = mix/100`, `tr = trash/100`. Notation: `pole(hz) = g / (1 + g)` with
@@ -57,12 +61,16 @@ Per channel, at the host sample rate unless noted. Normalized parameters `d = dr
    `rail = 1 / (1 + 0.14 d^2 min(2.5, 0.5 satEnv * sqrt(gain)))` (`effGain = gain * rail`) and dynamic cathode bias shift
    `dynBias = 0.28 d tanh(0.65 satEnv * sqrt(gain))` applied to `soft`, `tube`, and `fuzz` (as well as scaling Fat's 8x
    Triode operating point).
-4. **8x oversampled clipper with ADAA & Feedback injection.**
+4. **8x oversampled clipper with ADAA, Feedback injection & Stage 4b subtle analog band-edge saturation.**
    - `pre[q] * effGain + fbInject * fbScale` is zero-stuffed and filtered by a 257-tap Kaiser-windowed sinc (`beta = 8.5`,
      cutoff at host Nyquist, run as eight 32-tap phases).
    - The active curve (`type 0..6`) evaluates via first-order antiderivative anti-aliasing (`(F(u1) - F(u0)) / (u1 - u0)`,
      midpoint fallback for `|du| <= 1e-6`).
    - When `fuel > 0`, Fat's asymmetric 8x Class-A Triode + pure even-order `-tanh^2` ADAA stage adds in parallel at 8x.
+   - **Stage 4b (0.4.2, skipped strictly when `drive == 0`):** zero-linear-gain (`f(0) = 0, f'(0) = 0`, zero EQ boost)
+     odd+even harmonic residuals scaled linearly by smoothed `ana = d`:
+     - *High end (8x, pre-decimation):* phase-aligned 1-pole `2.2–16 kHz` band-pass feeds `anaHiSat(u) = 0.07 u (1/sqrt(1 + (1.45 u)^2) - 1) - 0.14 (1.45 u)^2 / (1 + (1.45 u)^2)` followed by a 1-pole `2.2 kHz` post-HPF (preventing HF difference tones from bleeding into sub/bass) before decimation.
+     - *Low end (1x, post-decimation, pre-DC-block):* 1-pole `240 Hz` LPF with `1.4 ms` magnetic flux lag (`uLo = lo + 0.30 flux`) feeds `anaLoSat(u) = 0.16 (tanh(1.55 u) - 1.55 u) / 1.55 - 0.15 tanh(1.55 u)^2` followed by a 1-pole `60 Hz` post-HPF.
    - 8x decimation uses the same 257-tap FIR. Up + down latency is strictly **32 samples** at every sample rate.
 5. **12 Hz DC block & closed-loop Feedback tap.**
    A one-pole 12 Hz DC blocker removes clipper bias offset (`ydc[q]`). When `feedback > 0`, `ydc[q]` feeds the closed-loop

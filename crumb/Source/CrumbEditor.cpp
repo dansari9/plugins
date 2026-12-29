@@ -14,6 +14,7 @@
 #include "PresetMenu.h"
 #include "Wave.h"
 #include "Depth.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <cstring>
 #include <optional>
 
@@ -333,6 +334,7 @@ struct Editor : AudioProcessorEditor, Timer
     std::vector<uint8> dotMasks[4]; // coverage of one cell's eight dots and the shade's four, per cell size (w, h each one of two)
     Font fonts[2] { mono(1, false), mono(1, true) };
     Font titleFont { titleFace(1) };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(CrumbProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -780,7 +782,7 @@ struct Editor : AudioProcessorEditor, Timer
         g.clear();
         // Standard header: Crumb (drawn in drawCell in Inter Medium), centred < preset >, daveydidit (no meter, no dB readout).
         g.put(52, 1, "<", prev.isMouseOver() ? primary : muted), g.centre(54, 24, 1, proc.presetName(), primary, true), g.put(79, 1, ">", next.isMouseOver() ? primary : muted);
-        g.right(C - 4, 1, "daveydidit", dim);
+        g.right(C - 4, 1, "maxout.cc", dim);
 
         // What the picture shows, on its corner; the picture.
         g.put(AX, vizY, "<", vizPrev.isMouseOver() ? primary : muted), g.centre(AX + 1, vizSlot - 2, vizY, crumb::vizNames[drawnViz], primary, true), g.put(AX + vizSlot - 1, vizY, ">", vizNext.isMouseOver() ? primary : muted);
@@ -885,6 +887,7 @@ struct Editor : AudioProcessorEditor, Timer
             }
         }
         g.drawImageTransformed(image, AffineTransform::scale((float) getWidth() / (float) iw, (float) getHeight() / (float) ih));
+        hummingbird.paint(g, C - 4, 1, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
     // The plates at this editor's size in points (inks by the nearest pixel, the 2x paper averaged), then in device pixels.
     void cutPlates(int iw, int ih)

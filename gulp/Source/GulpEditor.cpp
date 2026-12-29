@@ -16,6 +16,7 @@
 #include "BinaryData.h"
 #include "Gulp.h"
 #include "PresetMenu.h"
+#include "../../shared/HummingbirdLogo.h"
 #include <cstring>
 #include <numeric>
 
@@ -275,6 +276,7 @@ struct Editor : AudioProcessorEditor, Timer
     Image image; // the shown grid in device pixels, re-inked
     std::vector<uint8> plates; // per pixel of the image: see reink()
     Font fonts[2] { mono(1, false), mono(1, true) };
+    maxout::HummingbirdLogo hummingbird;
 
     explicit Editor(GulpProcessor& p) : AudioProcessorEditor(p), proc(p)
     {
@@ -460,7 +462,7 @@ struct Editor : AudioProcessorEditor, Timer
         // Header (the title is drawn over the grid by paint()): settings v, daveydidit. No rule under it; no meter since
         // 0.5.1 and no output dB readout since 0.5.2 (their cells are left blank).
         g.put(settingsX, 1, "settings v", grey);
-        g.right(makerX, 1, "daveydidit", dark);
+        g.right(makerX, 1, "maxout.cc", dark);
         g.put(2, R - 2, String::repeatedString(u("─"), C - 4), rule);
         for (int j = 3; j < R - 2; ++j)
             g.put(L, j, u("│"), rule), g.put(RX - 1, j, u("│"), rule);
@@ -632,6 +634,7 @@ struct Editor : AudioProcessorEditor, Timer
             g.setColour(white);
             title.draw(g);
         }
+        hummingbird.paint(g, makerX, 1, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
     }
     // family.py's gulp() plates for this image size, in its pixels (the editor at 2x, 2048 x 1152): accents pink, the
     // plot's curve heating pink -> tang -> sun across the beat, the band row tang, the bottom row tang -> pink -> sun, the

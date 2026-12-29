@@ -2,12 +2,12 @@
 // 176 x 44 pure Geist Mono glyphs on #0d0d0d, zero halftone underlay), PB-31 standard header overlaid on row 1 (Inter Medium "Rust", centred < preset > with
 // grouped dropdown, daveydidit), 1120 x 192 single-row Murmur big-knob control deck
 // (scale 0.68, 6 equal knobs drive/crush/loss/filter/mix/output + 2 centred steppers, no section headers or dividers,
-// bottom hairline rule), and bottom name row (Rust 0.2.1 Bitcrusher with packet loss and filters.; no play/join-beta
-// buttons on native, no A/B, no randomize). Scaled 50-200 % with fixed aspect (1120 x 768 design px). Controls are
+// bottom hairline rule). Scaled 50-200 % with fixed aspect (1120 x 704 design px). Controls are
 // invisible Sliders and Buttons on their hit cells (drag, double-click = default, click value to type, wheel/arrows on steppers).
 #include "BinaryData.h"
 #include "PresetMenu.h"
 #include "Rust.h"
+#include "../../shared/HummingbirdLogo.h"
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE("-Wsign-conversion", "-Wfloat-equal", "-Wshadow", "-Wconversion", "-Wfloat-conversion", "-Wimplicit-int-conversion", "-Wshorten-64-to-32")
 #include "Wagon.Paint.h"
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
@@ -21,7 +21,7 @@ using namespace juce;
 namespace
 {
 constexpr int W = rust::editorDesignWidth;   // 1120
-constexpr int H = rust::editorDesignHeight;  // 768
+constexpr int H = rust::editorDesignHeight;  // 704
 constexpr int VIZ_H = rust::vizDesignHeight; // 512
 constexpr float cw = 8.0f, ch = 16.0f;
 constexpr double bypassTransitionSec = 0.5;  // 0.5 s calm ease to grayscale + freeze on bypass (mirrors site)
@@ -38,9 +38,9 @@ constexpr double titleSize = 18.72; // design px at 100% editor size, matching L
 constexpr int prevX = 56, slotX = 58, slotW = 24, nextX = 83;
 constexpr int makerRightX = 136;
 
-// Control deck + bottom name row sheet: rows 32..47 (y = 512..768), 140 cols x 16 rows.
-constexpr int deckTopRow = 32;
-constexpr int deckCols = 140, deckRows = 16, totalRows = H / (int) ch;
+// Control deck: rows 32..43 (y = 512..704), 140 cols x 12 rows.
+constexpr int deckTopRow = VIZ_H / (int) ch, totalRows = H / (int) ch;
+constexpr int deckCols = 140, deckRows = totalRows - deckTopRow;
 
 const Colour page         { 0xff0d0d0d };
 const Colour primary      { 0xffececec };
@@ -460,6 +460,7 @@ struct Editor : AudioProcessorEditor, Timer
     // cell sheets
     Sheet head { headCols, headRows, { headX * (int) cw, headY, headCols * (int) cw, headRows * (int) ch } };
     Sheet deck { deckCols, deckRows, { 0, VIZ_H, W, H - VIZ_H } };
+    maxout::HummingbirdLogo hummingbird;
 
     static constexpr int userId = 1000, saveId = 999;
     StringArray listed;
@@ -742,10 +743,10 @@ struct Editor : AudioProcessorEditor, Timer
         const String presetLabel = (held && holdState.customLabel.isNotEmpty()) ? holdState.customLabel : proc.presetName();
         hg.centre(slotX - headX, slotW, 0, presetLabel, primary, true);
         hg.put(nextX - headX, 0, ">", next.isMouseOver() ? primary : muted);
-        hg.right(makerRightX - headX, 0, "daveydidit", dim);
+        hg.right(makerRightX - headX, 0, "maxout.cc", dim);
         head.show(hg, *this, designToLocal(head.design));
 
-        // Deck + bottom name row (140 x 16): six equal big knobs in one symmetric row + 2 steppers
+        // Six equal big knobs in one symmetric row + 2 steppers
         Grid dg(deckCols, deckRows);
         constexpr int halfSpan = knobSpan / 2;
         for (int i = 0; i < numKnobs; ++i)
@@ -778,13 +779,7 @@ struct Editor : AudioProcessorEditor, Timer
         }
 
         // Bottom hairline rule (deck row 11 = editor row 43, matching site DECK_ROWS=12)
-        dg.hRule(3, 137, 11);
-
-        // Name row (deck row 13 = editor row 45): [Rust] [0.2.0] [Bitcrusher with packet loss and filters.]
-        dg.put(3, 13, "Rust", cream, true);
-        dg.put(8, 13, JucePlugin_VersionString, dim, false);
-        dg.put(15, 13, "Bitcrusher with packet loss and filters.", muted, false);
-
+        dg.hRule(3, 137, deckRows - 1);
         deck.show(dg, *this, deckArea());
     }
 
@@ -806,6 +801,7 @@ struct Editor : AudioProcessorEditor, Timer
             g.setColour(primary);
             glyphs.draw(g);
         }
+        hummingbird.paint(g, makerRightX, headerY, (double) cw, (double) ch, (double) getWidth() / (double) W, (double) getHeight() / (double) H);
         deck.paint(g, deckArea());
     }
 };

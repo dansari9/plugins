@@ -1,6 +1,7 @@
 #include "Liven.h"
 #include "BinaryData.h"
 #include "Reeds.h"
+#include "../../shared/HummingbirdLogo.h"
 
 using namespace juce;
 namespace
@@ -162,11 +163,13 @@ class Painter
             g.setColour(Colour(0xff000000u | face::ink::white));
             glyphs.draw(g);
         }
+        hummingbird.paint(g, face::makerRightX, face::headerY, 8.0, 16.0, double(wide) / W, double(high) / H);
         return image;
     }
 
   private:
     Image image;
+    maxout::HummingbirdLogo hummingbird;
 };
 
 class Editor final : public AudioProcessorEditor, public Timer
