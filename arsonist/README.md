@@ -1,6 +1,6 @@
 # arsonist
 
-Distortion, by daveydidit. Version 0.4.2. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
+Distortion, by daveydidit. Version 0.4.3. Mono or stereo, 32 samples of latency (reported), VST3 and Standalone on
 Linux, AU and VST3 on macOS.
 
 Eight controls: **type** (seven curves: soft, tube, hard, fuzz, fold, rectify, crush, grouped smooth / sharp / strange),
