@@ -1,0 +1,142 @@
+name: Beta release
+
+# Builds the five plug-ins for Mac, signs them with our Developer ID, has Apple check them, installs each one for real,
+# and puts the installers up at maxout.cc/beta. What each step does: tools/release/release.sh. Setting up: tools/release/README.md.
+#   A tag starts it:   beta-2027-01-04 (all five) or beta-arsonist-2 (one). The version comes from <plugin>/CMakeLists.txt.
+#   A change to the release files on any branch rehearses it: made-up certificates, nothing sent to Apple, nothing published.
+on:
+  push:
+    branches: ["**"]
+    tags: ["beta-*"]
+    paths:
+      - .github/workflows/beta-release.yml
+      - tools/release/**
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Which plug-in to release
+        type: choice
+        options: [all, arsonist, starling, liven, rust, pitch]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  plan:
+    name: What to release
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.pick.outputs.plugins }}
+      rehearsal: ${{ steps.pick.outputs.rehearsal }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          WANTED: ${{ github.event.inputs.plugin }}
+          READY: ${{ secrets.APPLE_CERTS_P12 != '' && secrets.APPLE_CERTS_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          all='["arsonist","starling","liven","rust","pitch"]' plugins="$all" rehearsal=1
+          case "$EVENT $REF" in
+            "push refs/tags/beta-"*)
+              rehearsal=0 one="${REF#refs/tags/beta-}"; one="${one%%-*}"
+              case "$one" in arsonist|starling|liven|rust|pitch) plugins="[\"$one\"]" ;; esac ;;
+            "workflow_dispatch refs/heads/monorepo")
+              rehearsal=0
+              if [ "$WANTED" != all ]; then plugins="[\"$WANTED\"]"; fi ;;
+            workflow_dispatch*)
+              echo "::error::Releases are made from monorepo. Pick that branch."; exit 1 ;;
+          esac
+          if [ "$rehearsal" = 0 ] && [ "$READY" != true ]; then
+            echo "::error::The Apple secrets are not set on this repository yet. Run tools/release/setup-signing.sh on your Mac first."; exit 1
+          fi
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
+          echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+          echo "plugins $plugins, rehearsal $rehearsal"
+
+  release:
+    needs: plan
+    name: ${{ matrix.plugin }}${{ needs.plan.outputs.rehearsal == '1' && ' (rehearsal)' || '' }}
+    runs-on: macos-latest
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      id-token: write # who this run is, for maxout.cc
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
+    env:
+      P: ${{ matrix.plugin }}
+      REHEARSAL: ${{ needs.plan.outputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build AU and VST3
+        run: |
+          cmake -S "$P" -B "$P/build" -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          name="$(sed -n 's/^project(\([A-Za-z]*\) VERSION.*/\1/p' "$P/CMakeLists.txt")"
+          cmake --build "$P/build" --config Release --parallel --target "${name}_AU" "${name}_VST3"
+
+      - name: Rehearse the setup script, and make certificates with it
+        if: env.REHEARSAL == '1'
+        run: |
+          tools/release/test-setup.sh "$RUNNER_TEMP/rehearsal"
+          cd "$RUNNER_TEMP/rehearsal"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain root.pem
+          sudo security add-certificates -k /Library/Keychains/System.keychain g2.pem
+
+      - name: Certificates
+        env:
+          CERTS_P12: ${{ secrets.APPLE_CERTS_P12 }}
+          CERTS_PASSWORD: ${{ secrets.APPLE_CERTS_PASSWORD }}
+        run: |
+          file="$RUNNER_TEMP/certs.p12"
+          if [ "$REHEARSAL" = 1 ]; then
+            cp "$RUNNER_TEMP/rehearsal/certs.p12" "$file"; CERTS_PASSWORD="$(cat "$RUNNER_TEMP/rehearsal/password")"
+          else
+            printf '%s' "$CERTS_P12" | base64 --decode > "$file"
+          fi
+          export CERTS_PASSWORD
+          tools/release/release.sh keychain "$file"
+          rm -f "$file"
+
+      - name: Sign
+        run: tools/release/release.sh sign "$P"
+
+      - name: Build the installer
+        run: tools/release/release.sh package "$P"
+
+      - name: Apple's check
+        if: env.REHEARSAL != '1'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: tools/release/release.sh notarize "$P"
+
+      - name: Forget the certificates
+        if: always()
+        run: tools/release/release.sh forget-keychain
+
+      - name: Get pluginval
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          shasum -a 256 "$RUNNER_TEMP/pluginval.zip"
+          ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP"
+          echo "PLUGINVAL=$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" >> "$GITHUB_ENV"
+
+      - name: Install it and open it
+        run: tools/release/release.sh try "$P"
+
+      - name: Put it up for testers
+        if: env.REHEARSAL != '1'
+        run: tools/release/release.sh publish "$P"

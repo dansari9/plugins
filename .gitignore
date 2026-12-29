@@ -11,3 +11,6 @@ cmake-build-*/
 compile_commands.json
 
 **/build*/
+
+# signed installers (tools/release)
+/dist/

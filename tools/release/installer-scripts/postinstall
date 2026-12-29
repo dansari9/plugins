@@ -1,0 +1,4 @@
+#!/bin/bash
+# macOS keeps a list of Audio Units; have it read again, so the new version shows up without a restart.
+/usr/bin/killall -9 AudioComponentRegistrar 2>/dev/null
+exit 0
