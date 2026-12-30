@@ -169,7 +169,7 @@ struct Rig // a processor, its host and, when asked for, its window
     }
     ~Rig() { editor.reset(), p.setPlayHead(nullptr); }
     void prepare(double rate) { fs = rate, p.setRateAndBufferSizeDetails(rate, 4096), p.prepareToPlay(rate, 4096); }
-    void open() { editor.reset(p.createEditor()), probe = dynamic_cast<Probe*>(editor.get()), CHECK(probe != nullptr); }
+    void open() { editor.reset(p.createEditor()), editor->setVisible(true), probe = dynamic_cast<Probe*>(editor.get()), CHECK(probe != nullptr); }
     const face::State& s() const { return probe->state(); }
     void clear(int pattern = 0) // nothing drawn
     {
@@ -616,6 +616,12 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         if (c == nullptr) std::cerr << "no " << id << "\n", std::exit(1);
         return *c;
     }
+    void reach(juce::Component& c, juce::Point<float> at) const // is it what lies under the pointer there?
+    {
+        const auto place = r.editor->getLocalPoint(&c, at);
+        auto* const under = r.editor->getComponentAt(place);
+        if (under != &c) ++failures, std::cerr << "FAIL at " << place.toString() << " lies " << (under == nullptr ? juce::String("nothing") : under->getComponentID().isEmpty() ? juce::String(typeid(*under).name()) : under->getComponentID()) << ", not " << c.getComponentID() << "\n";
+    }
     static juce::MouseEvent event(juce::Component& c, juce::Point<float> at, juce::Point<float> from, int count = 1, int keys = juce::ModifierKeys::leftButtonModifier)
     {
         const auto now = juce::Time::getCurrentTime();
@@ -624,12 +630,12 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
     void tap(const juce::String& id) const
     {
         auto& c = find(id);
-        CHECK(c.isVisible());
+        CHECK(c.isVisible()), reach(c, c.getLocalBounds().toFloat().getCentre());
         if (auto* const b = dynamic_cast<juce::Button*>(&c)) b->onClick();
         else press(id), release(id);
         r.probe->tick();
     }
-    void press(const juce::String& id) const { auto& c = find(id); c.mouseDown(event(c, { 9, 9 }, { 9, 9 })), r.probe->tick(); }
+    void press(const juce::String& id) const { auto& c = find(id); reach(c, { 9, 9 }), c.mouseDown(event(c, { 9, 9 }, { 9, 9 })), r.probe->tick(); }
     void release(const juce::String& id) const { auto& c = find(id); c.mouseUp(event(c, { 9, 9 }, { 9, 9 })), r.probe->tick(); }
     void turn(const juce::String& id, float up, bool shift = false) const // in px on the screen
     {
@@ -637,7 +643,7 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         const juce::Point<float> at { 20, 8 };
         const int keys = juce::ModifierKeys::leftButtonModifier | (shift ? juce::ModifierKeys::shiftModifier : 0);
         const float zoom = static_cast<float>(r.editor->getWidth()) / 1056;
-        c.mouseDown(event(c, at, at, 1, keys));
+        reach(c, at), c.mouseDown(event(c, at, at, 1, keys));
         for (int i = 1; i <= 5; ++i) c.mouseDrag(event(c, at.translated(0, -up * static_cast<float>(i) / 5 / zoom), at, 1, keys));
         c.mouseUp(event(c, at, at, 1, keys)), r.probe->tick();
     }
@@ -646,14 +652,14 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
     {
         auto& c = find("grid");
         const auto a = at(l, from, f), b = at(l, to, f);
-        c.mouseDown(event(c, a, a));
+        reach(c, a), c.mouseDown(event(c, a, a));
         for (int i = 1; i <= 5; ++i) c.mouseDrag(event(c, a + (b - a) * (static_cast<float>(i) / 5), a));
         c.mouseUp(event(c, b, a)), r.probe->tick();
     }
     void click(int l, int step) const
     {
         auto& c = find("grid");
-        c.mouseDown(event(c, at(l, step), at(l, step))), c.mouseUp(event(c, at(l, step), at(l, step))), r.probe->tick();
+        reach(c, at(l, step)), c.mouseDown(event(c, at(l, step), at(l, step))), c.mouseUp(event(c, at(l, step), at(l, step))), r.probe->tick();
     }
     bool key(const juce::String& id, int code, int keys = 0) const
     {
@@ -846,6 +852,15 @@ static void testWindow()
         c.mouseDown(Mouse::event(c, Mouse::at(Verb, 15), Mouse::at(Verb, 15))); // with a finger down
         t.p.setStateInformation(m.getData(), static_cast<int>(m.getSize())), t.probe->tick(), c.mouseDrag(Mouse::event(c, Mouse::at(Verb, 9), Mouse::at(Verb, 15))), c.mouseUp(Mouse::event(c, Mouse::at(Verb, 9), Mouse::at(Verb, 15)));
         CHECK(t.s().patterns == other.patterns() && t.s().playing == 1 && t.sent());
+    }
+    { // everything there is to press can be pressed, over all of it
+        Bench t;
+        for (const char* id : { "prev", "preset", "next", "rate-", "rate+", "roll", "clear", "undo", "redo", "rec", "latch", "mix", "swing", "grid", "knob0", "knob1", "knob2", "knob3", "knob4", "lane0", "lane9", "on0", "on9", "pad0", "pad7" })
+        {
+            auto& c = t.find(id);
+            for (const int x : { 0, c.getWidth() / 2, c.getWidth() - 1 })
+                for (const int y : { 0, c.getHeight() / 2, c.getHeight() - 1 }) t.reach(c, juce::Point<int>(x, y).toFloat());
+        }
     }
     { // the playhead: where the sound is, and gone when nothing moves
         Bench t;
