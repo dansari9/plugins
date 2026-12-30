@@ -1,6 +1,6 @@
 // mince's presets, and what a roll of the dice makes: the site's public/dsp/mince-presets.js. A preset is everything: patterns,
-// step, swing, mix. The table is written by Tests/tools/presets.mjs, but new ones only ever go at the end of their group on the
-// site and at the end of `order` here: a host remembers a program by its number.
+// step, swing, mix. The table is written by Tests/tools/presets.mjs. Once the plug-in is out, new ones only ever go at the end of it
+// (and of the site's): a host remembers a program by its number. The menu groups them by `group`, wherever they stand.
 #pragma once
 #include "Engine.h"
 
@@ -119,7 +119,7 @@ template <class Rand> Pattern roll(unsigned on, Rand&& rand)
     const auto pick = [&](List a) { return a.begin()[static_cast<std::size_t>(std::floor(rand() * static_cast<double>(a.size())))]; };
     const auto odds = [&](double p) { return rand() < p; };
     int lanesOn = 0;
-    for (int l = 0; l < numLanes; ++l) lanesOn += on >> l & 1;
+    for (int l = 0; l < numLanes; ++l) lanesOn += static_cast<int>(on >> l & 1);
     for (int go = 0;; ++go)
     {
         Pattern out;

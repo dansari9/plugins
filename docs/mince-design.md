@@ -35,9 +35,11 @@ what it does; neither draws the sound; playing effects live needs MIDI routing; 
 
 The engine itself, at full rate, on its own thread: the bar before (for what rings on), then the bar, over the last sound heard at
 each place. After every edit and at every bar line. Two bars take about 36 ms. Only the newest question waits. Checked in the
-browser: within 0.003 of what is then heard, column by column.
+browser: within 0.003 of what is then heard, column by column; in the plug-in, within 0.001.
 
-Before anything has been heard it has the demo loop on the site, and a plain beat (`beat()`) in the plug-in.
+Before anything has been heard it has the demo loop on the site, and a plain beat (`beat()`) in the plug-in. The plug-in keeps what
+it hears by its place in the song, in 1/32 quarters, thinned to about 48 kHz (`Capture`), so a jump does not misplace it; silence
+after the host stops does not wipe it. With the host stopped every chance is taken to come off, so every clip has a picture.
 
 ## The lanes
 
@@ -92,10 +94,11 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 - Each of those lanes has its own tape, of at least 10.5 s: a reverse hears what the repeat above it made.
 - Echo has two lines with whole-sample times, so a new time does not re-space what is ringing. Verb is eight lines in doubles.
   Every tail ends in silence on its own sample.
-- The same sound, to the bit, whatever the host's block size. About 0.75 % of a core.
-
-Still to be built, for the plug-in: the host's loop points, so a wrap inside a buffer lands on its sample; a bar is four beats from
-zero; the forecast's tape kept by bar, so a jump does not misplace it.
+- The same sound, to the bit, whatever the host's block size. About 0.75 % of a core; all ten lanes at once 1.6 %.
+- A restart (`reset`) is a new engine without the cost of one: tapes and tails are not wiped, they are marked as from before.
+- `mix` glides over 20 ms, as the bypass does in the plug-in.
+- A pattern asked for is taken over at the next bar line, or at once inside the first step of a bar: a host's automation at a bar
+  line comes up to a buffer late. A bar is four beats from zero.
 
 ## The plug-in
 
@@ -103,6 +106,12 @@ zero; the forecast's tape kept by bar, so a jump does not misplace it.
   the ten lanes, bypass. Append-only.
 - State is flat XML: `patA` to `patH`, plus the seed, preset, `editorWidth`, `stateVersion`. Not rec, latch or holds. The validator is
   Liven's with its own root tag.
+- What crosses to the sound and back holds no lock: one plain struct each way through `Latest` (the newest wins), an atomic for each
+  picture column and each held lane (its values packed in 64 bits), and a small queue for what was held (`Source/Feed.h`).
+- The host's loop: a buffer in which it comes round is cut there, so the wrap lands on its sample.
+- The playhead shows while the host plays, or while sound comes in with the host stopped. The first second and a half after a stop is
+  not taken for that, or every tail would keep it running.
+- No presets of the user's own: the browser version has none, and every host saves its own.
 - Every writer changes patterns under the state lock, inside a `Transaction`, and publishes one plain struct of all eight through a
   latest-wins buffer. Hosts restore state from other threads.
 - After a stroke, roll, undo or take: `updateHostDisplay(...withNonParameterStateChanged(true))`, or the project is not marked changed.
@@ -114,7 +123,7 @@ zero; the forecast's tape kept by bar, so a jump does not misplace it.
 
 1. **The whole of it in the browser** (done, for trying): `/mince/play.html` in the site repo, linked from nowhere. Out when it has
    been played and the gestures and presets have settled.
-2. **The plug-in**: C++ line for line, processor, editor, tests, CI jobs. Out when vectors match within 1e-8, pluginval 10 and auval
+2. **The plug-in** (built): C++ line for line, processor, editor, tests, CI jobs. Out when vectors match within 1e-8, pluginval 10 and auval
    pass, and a loop, a locate, a tempo ramp and two equal bounces are right in Logic and one VST3 host.
 3. **The home page**: `main.js` needs `LIVE`, `SHOWN`, `BACK_SPECS`, `PANEL_LOADERS`, the Logic preset menu, sizing, and its nav list
    taken from `LIVE` rather than the beta form's.
@@ -125,3 +134,6 @@ zero; the forecast's tape kept by bar, so a jump does not misplace it.
 In the site repo: `node --test tools/test/mince.test.mjs` (timing to the sample, each effect against its formula, levels, clicks,
 edits, jumps, holds, tails, chance, patterns, and that the pictures are what is played) and `node tools/qa/mince.mjs` (every gesture
 with a real mouse; `W=761` for the home page's size).
+
+In this repo: `MinceTests` (`mince/README.md`): the engine and the face against the site's own output, then the plug-in without a
+host, its projects, its forecast, and its window with the same gestures as the site's mouse test.

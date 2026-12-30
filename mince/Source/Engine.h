@@ -16,6 +16,10 @@
 #include <limits>
 #include <string>
 #include <vector>
+#if defined(__GNUC__) // clang too: the comparisons with == are meant to be exact, as the site's are
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
 
 namespace mince
 {
@@ -942,3 +946,6 @@ inline std::vector<float> beat(double fs, int count, double stepSamples)
     return out;
 }
 } // namespace mince
+#if defined(__GNUC__)
+ #pragma GCC diagnostic pop
+#endif

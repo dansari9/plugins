@@ -305,10 +305,13 @@ inline void draw(Grid& g, const State& s)
     // held: a clip that grows under the playhead
     if (running)
         for (int l = 0; l < numLanes; ++l)
-            if (const double a = s.since[static_cast<std::size_t>(l)]; (s.holds >> l & 1) != 0 && a != notHeld)
+            if (const double a = s.since[static_cast<std::size_t>(l)]; (s.holds >> l & 1) != 0 && a >= 0)
             {
                 const int c0 = static_cast<int>(std::floor(2 * P * a)), w = std::max(1, static_cast<int>(std::ceil((head - c0) / 2.0))), x = X + (c0 >> 1), y = Y + tall * l;
                 if (head < c0) continue;
+                for (const auto& b : blocks) // what it covers loses its name, not half of it
+                    if (b.l == l && X + P * b.at < x + w && X + P * (b.at + b.len) > x)
+                        for (int i = 0; i < P * b.len; ++i) g.text(X + P * b.at + i, y, " ", page);
                 g.box(x, y, w, tall, { lit(lane[l], 0.2), white, 0 });
                 for (int i = 0; i < w; ++i)
                     if (Grid::inside(x + i, y))

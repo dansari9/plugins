@@ -8,12 +8,13 @@ All native JUCE plugins live on this branch, one folder per plugin. The old per-
 | `crumb/` | Crumb (Legacy) | `crumb` @ 005a9b2 |
 | `gulp/` | gulp (Legacy) | `gulp` @ 25a5f19 |
 | `liven/` | Liven | `liven` @ 2d18a84 |
+| `mince/` | Mince | begun here |
 | `pitch/` | Pitch | `pitch-engine2` @ d2e1d84 |
 | `rust/` | Rust | `rust-0.2.1` @ f0c1591 |
 | `starling/` | Starling | `starling` @ b4516d9 |
 | `legacy/snap/` | Snap (Legacy) | `snap-gauntlet` @ d43a583 |
 
-Each plugin folder was imported with `git subtree`, so its history is kept (`git log -- pitch/`).
+Each imported folder came in with `git subtree`, so its history is kept (`git log -- pitch/`).
 JUCE 8.0.15 is not vendored: every plugin fetches it with CMake FetchContent, and the root build shares one download cache (`.juce-cache/`).
 
 ## Build
@@ -21,7 +22,7 @@ JUCE 8.0.15 is not vendored: every plugin fetches it with CMake FetchContent, an
 Linux needs: `build-essential cmake ninja-build libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libgtk-3-dev`. macOS needs Xcode.
 
 ```sh
-# one plugin (PLUGIN: arsonist crumb gulp liven pitch rust starling snap)
+# one plugin (PLUGIN: arsonist crumb gulp liven mince pitch rust starling snap)
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DPLUGIN=starling
 cmake --build build --parallel
 

@@ -1,7 +1,7 @@
 # Rules for AI agents (Antigravity, Claude Code, Codex)
 
 ## Layout
-- One folder per plugin: `arsonist/ crumb/ gulp/ liven/ pitch/ rust/ starling/ legacy/snap/`.
+- One folder per plugin: `arsonist/ crumb/ gulp/ liven/ mince/ pitch/ rust/ starling/ legacy/snap/`.
 - Website repo: `dansari9/plugins-site`, live branch `site-order-3`, static files in `public/`.
 
 ## Build and test
