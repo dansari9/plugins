@@ -817,6 +817,7 @@ static void testWindow()
     {
         Bench t(false); // presets, steps, swing and mix
         t.tap("next"), CHECK_IS(t.s().preset, std::string(presets()[1].name)), CHECK_IS(t.p.getCurrentProgram(), 1), t.tap("prev"), t.tap("prev"), CHECK_IS(t.p.getCurrentProgram(), 16);
+        t.tap("preset"), CHECK(t.find("presetMenu").isVisible()), t.press("presetMenu"), CHECK(!t.find("presetMenu").isVisible()); // a click beside it closes it
         t.tap("preset"), CHECK(t.find("presetMenu").isVisible());
         int seasick = 0;
         while (presets()[z(seasick)].name != std::string("seasick")) ++seasick;
@@ -969,7 +970,7 @@ static void shots(const juce::File& dir, float scale)
     Rig r;
     r.head.playing = false, r.open(), save(r, "stopped");
     Mouse m { r };
-    m.tap("preset"), save(r, "menu"), m.tap("preset");
+    m.tap("preset"), save(r, "menu"), m.press("presetMenu");
     r.head.playing = true, r.run(barLength + 60000, drums), m.press("lane1"), r.run(16000, drums), save(r, "playing");
 }
 
