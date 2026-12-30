@@ -121,19 +121,18 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 
 ## Milestones
 
-1. **The whole of it in the browser** (done, for trying): `/mince/play.html` in the site repo, linked from nowhere. Out when it has
-   been played and the gestures and presets have settled.
+1. **The whole of it in the browser** (done). Its test page, `/mince/play.html`, went when the home page got it.
 2. **The plug-in** (built): C++ line for line, processor, editor, tests, CI jobs. Out when vectors match within 1e-8, pluginval 10 and auval
    pass, and a loop, a locate, a tempo ramp and two equal bounces are right in Logic and one VST3 host.
-3. **The home page**: `main.js` needs `LIVE`, `SHOWN`, `BACK_SPECS`, `PANEL_LOADERS`, the Logic preset menu, sizing, and its nav list
-   taken from `LIVE` rather than the beta form's.
+3. **The home page** (built): the last plug-in, after Pitch; Starling's and Liven's window; no buy button, and nothing added to the
+   bundle, until it has a price.
 4. **Release**: the beta pipeline, the spec page, the price.
 
 ## Tests
 
 In the site repo: `node --test tools/test/mince.test.mjs` (timing to the sample, each effect against its formula, levels, clicks,
-edits, jumps, holds, tails, chance, patterns, and that the pictures are what is played) and `node tools/qa/mince.mjs` (every gesture
-with a real mouse; `W=761` for the home page's size).
+edits, jumps, holds, tails, chance, patterns, and that the pictures are what is played) and `node tools/qa/mince.mjs` (on the home
+page, with a real mouse: every gesture, its place there and the four DAW windows; `SIZE=1920x1200` for another window).
 
 In this repo: `MinceTests` (`mince/README.md`): the engine and the face against the site's own output, then the plug-in without a
 host, its projects, its forecast, and its window with the same gestures as the site's mouse test.
