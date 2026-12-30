@@ -1,6 +1,6 @@
 // MinceTests: the engine and the face against the site's own, then the real processor and its window without a host.
 // Exit code 1 on failure.
-//   MinceTests [engine face plugin state forecast window]   the parts named, or all of them
+//   MinceTests [engine face plugin state forecast window threads speed]   the parts named, or all of them
 //   MinceTests --shots <dir> [scale]                        pictures of the window, stopped, playing and with its menu open
 #include "EngineGolden.h"
 #include "FaceGolden.h"
@@ -17,7 +17,7 @@
 static thread_local bool onAudioThread = false;
 static std::atomic<int> audioAllocations { 0 };
 static void countAllocation() { audioAllocations += onAudioThread ? 1 : 0; }
-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
 extern "C" void* __libc_malloc(size_t);
 extern "C" void* __libc_calloc(size_t, size_t);
 extern "C" void* __libc_realloc(void*, size_t);
@@ -396,7 +396,7 @@ static void testPlugin()
             if (k % 11 == 0) r.p.reset();
             r.sizes = { 1 + random.nextInt(3000) }, r.run(3000, noise);
         }
-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
         CHECK_IS(audioAllocations.load(), 0);
 #endif
     }
@@ -501,7 +501,27 @@ static void testState()
             p.setStateInformation(broken.getData(), static_cast<int>(broken.getSize()));
         }
     }
-    { // a host that saves while a preset is going in gets the whole of the one or the whole of the other
+    { // a host that saves while a preset is going in, told of the first of its parameters, gets what was there before, whole
+        struct Asker final : juce::AudioProcessorParameter::Listener
+        {
+            Proc& p;
+            juce::MemoryBlock got;
+            int times = 0;
+            explicit Asker(Proc& q) : p(q) {}
+            void parameterValueChanged(int, float) override { got = stateOf(p), ++times; }
+            void parameterGestureChanged(int, bool) override {}
+        };
+        Proc p;
+        p.set(Proc::Mix, 31), p.set(Proc::Rate, 2), p.set(Proc::PatternParam, 4);
+        const auto was = stateOf(p);
+        Asker asker(p);
+        for (auto* q : p.getParameters()) q->addListener(&asker);
+        p.setCurrentProgram(8), CHECK(asker.times >= 3 && asker.got == was), CHECK(stateOf(p) != was);
+        const auto now = stateOf(p);
+        p.setStateInformation(was.getData(), static_cast<int>(was.getSize())), CHECK(asker.got == now), CHECK(stateOf(p) == was);
+        for (auto* q : p.getParameters()) q->removeListener(&asker);
+    }
+    { // and one that saves from another thread gets the whole of the one or the whole of the other
         Proc p;
         std::array<juce::MemoryBlock, 2> whole;
         for (int i = 0; i < 2; ++i) p.setCurrentProgram(3 + i), whole[z(i)] = stateOf(p);
@@ -557,9 +577,10 @@ static void testForecast()
         CHECK(in > 0.5f), CHECK(r.s().now < 0), CHECK(std::abs(r.s().gain * static_cast<double>(in) - 1) < 1e-3);
         r.head.playing = false, r.run(96000, [](int, int) { return 0.0f; }), CHECK(settle(r) && r.s().guess[0] > 0.3f); // silence does not wipe it
     }
-    { // what was heard stays on show once the host has stopped, though silence follows
+    for (const bool live : { false, true }) // what was heard stays on show once the host has stopped, or the player has, though silence follows
+    {
         Rig r;
-        r.clear(), r.open(), r.run(2 * barLength, drums), r.head.playing = false, r.run(96000, [](int, int) { return 0.0f; }), CHECK(settle(r));
+        r.head.playing = !live, r.clear(), r.open(), r.run(2 * barLength, drums), r.head.playing = false, r.run(96000, [](int, int) { return 0.0f; }), CHECK(settle(r));
         double sum = 0;
         for (std::size_t c = 0; c < wide; ++c)
             sum += std::abs(static_cast<double>(r.s().guess[c]) - [&] {
@@ -729,8 +750,8 @@ static void testWindow()
         for (int i = 0; i < 5; ++i) t.tap("redo");
         CHECK_IS(t.count(), 2), CHECK_IS(t.clips(Gate), "6+1"), CHECK_IS(t.s().on, 1023u & ~(1u << Gate)), CHECK_IS(t.p.lanesOn(), t.s().on), CHECK(t.sent());
         t.editor.reset(), t.open(), CHECK_IS(t.clips(Gate), "6+1"), t.tap("undo"), CHECK_IS(t.s().on, 1023u); // closing the window forgets nothing
-        for (int i = 0; i < 90; ++i) t.wait(500), t.click(Filter, i % 16);
-        CHECK(t.p.back.size() <= 64);
+        for (int i = 0; i < 90; ++i) t.tap(i % 2 == 0 ? "rate-" : "rate+");
+        CHECK_IS(t.p.back.size(), std::size_t { 64 });
     }
     {
         Bench t; // a held lane plays at once and in time, and stops when let go
@@ -765,6 +786,14 @@ static void testWindow()
         t.tap("pad1"), CHECK_IS(t.s().playing, 1), CHECK(t.count() != a), t.tap("pad0"), t.play(5), t.tap("pad3"), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, 3);
         t.play(10), CHECK_IS(t.s().playing, 0), t.play(1.5), CHECK_IS(t.s().playing, 3), CHECK_IS(t.s().queued, -1), CHECK_IS(t.count(), a), CHECK(t.sent());
         t.tap("pad1"), t.tap("pad3"), CHECK_IS(t.s().queued, -1), t.tap("pad1"), t.stop(), CHECK_IS(t.s().playing, 1), CHECK_IS(t.s().queued, -1); // changed its mind; stopped while one waits
+        t.play(3), CHECK_IS(t.s().playing, 1), t.tap("next"), CHECK_IS(t.s().playing, 0), t.play(0.1), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, -1); // a preset: at once
+    }
+    {
+        Bench t(false); // the engine goes over within a buffer that has not been heard yet: the picture waits for the bar line
+        t.play(3), t.tap("pad1"), t.play(12.8), CHECK_IS(t.s().playing, 0);
+        juce::AudioBuffer<float> b(2, 4800);
+        juce::MidiBuffer m;
+        b.clear(), t.p.processBlock(b, m), t.head.ppq += 4800 / 28800.0, t.probe->tick(), CHECK_IS(t.p.frames.front().pattern, 1), CHECK_IS(t.s().playing, 0), t.wait(100), CHECK_IS(t.s().playing, 1);
     }
     {
         Bench t; // roll makes a new pattern, leaves lanes that are off, and can be undone
@@ -789,6 +818,21 @@ static void testWindow()
         CHECK(t.s().patterns == bankOf(presets()[z(seasick)]) && t.sent());
         t.tap("rate-"), CHECK_IS(t.s().rate, 0), t.tap("rate-"), CHECK_IS(t.p.value(Proc::Rate), 0), t.turn("swing", 60), CHECK_IS(t.s().swing, 58), t.turn("mix", -80), CHECK_IS(t.p.value(Proc::Mix), 60), t.tap("undo"), CHECK_IS(t.s().mix, 100), CHECK_IS(t.p.value(Proc::Mix), 100), CHECK_IS(t.s().swing, 58);
         t.play(3), t.tap("next"), t.play(0.1), CHECK_IS(t.s().playing, 0), t.play(20), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, -1); // while it plays: at once, and it stays
+    }
+    { // a dial that is a parameter: one gesture from press to release, however far it went, and one step of undo
+        struct Count final : juce::AudioProcessorParameter::Listener
+        {
+            int begun = 0, ended = 0, moved = 0;
+            void parameterValueChanged(int, float) override { ++moved; }
+            void parameterGestureChanged(int, bool on) override { ++(on ? begun : ended); }
+        } mix, swing;
+        Bench t;
+        const auto steps = t.p.back.size();
+        t.p.apvts.getParameter("mix")->addListener(&mix), t.p.apvts.getParameter("swing")->addListener(&swing);
+        t.turn("mix", -100), CHECK(mix.begun == 1 && mix.ended == 1 && mix.moved == 5), CHECK_IS(t.p.back.size(), steps + 1);
+        t.turn("mix", 0), CHECK_IS(mix.begun, 1), CHECK_IS(t.p.back.size(), steps + 1); // a press that turns nothing is nothing
+        t.key("swing", juce::KeyPress::upKey), CHECK(swing.begun == 1 && swing.ended == 1 && t.s().swing == 51), CHECK_IS(swing.moved, 1);
+        t.p.apvts.getParameter("mix")->removeListener(&mix), t.p.apvts.getParameter("swing")->removeListener(&swing);
     }
     { // what the host moves is seen: parameters, a program, a project
         Bench t;
@@ -822,6 +866,81 @@ static void testWindow()
         }
     }
 }
+// As in a host: the sound on its own thread, somebody at the window, and a host that saves and restores from a third.
+// (What goes wrong here is mostly for the thread checker to see: -fsanitize=thread.)
+static void testThreads()
+{
+    Bench t(false);
+    std::atomic<bool> stop { false }, sound { true };
+    std::atomic<int> blocks { 0 };
+    t.head.playing = true;
+    const auto was = stateOf(t.p);
+    std::thread audio([&] {
+        juce::Random random(4);
+        int at = 0;
+        for (; !stop; ++blocks)
+        {
+            juce::AudioBuffer<float> b(2, 64 + random.nextInt(900));
+            juce::MidiBuffer m;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < b.getNumSamples(); ++i) b.setSample(c, i, drums(c, at + i));
+            if (blocks % 97 == 0) t.head.playing = !t.head.playing;
+            onAudioThread = true, t.p.processBlock(b, m), onAudioThread = false;
+            at += b.getNumSamples(), testMs = testMs + b.getNumSamples() / 48.0;
+            if (t.head.playing) t.head.ppq += b.getNumSamples() / 28800.0;
+            for (int i = 0; i < b.getNumSamples(); ++i) sound = sound && std::isfinite(b.getSample(0, i));
+        }
+    });
+    std::thread host([&] {
+        for (int k = 0; !stop; ++k)
+        {
+            const auto m = stateOf(t.p);
+            if (k % 40 == 39) t.p.setStateInformation(was.getData(), static_cast<int>(was.getSize()));
+            if (k % 60 == 59) t.p.reset();
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            if (m.getSize() < 100) sound = false;
+        }
+    });
+    audioAllocations = 0;
+    juce::Random random(6);
+    const juce::StringArray words { "next", "prev", "pad0", "pad1", "pad2", "roll", "clear", "undo", "redo", "rec", "latch", "rate+", "rate-", "on3", "on7" };
+    for (const auto from = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - from < std::chrono::milliseconds(2500);)
+    {
+        const int what = random.nextInt(8), l = random.nextInt(numLanes);
+        if (what < 3) t.tap(words[random.nextInt(words.size())]);
+        else if (what == 3) t.press("lane" + juce::String(l)), std::this_thread::sleep_for(std::chrono::milliseconds(random.nextInt(20))), t.probe->tick(), t.release("lane" + juce::String(l));
+        else if (what == 4) t.turn("mix", static_cast<float>(random.nextInt(200) - 100));
+        else if (what == 5) t.turn("knob0", static_cast<float>(random.nextInt(200) - 100));
+        else t.drag(l, random.nextInt(16), random.nextInt(16));
+        if (random.nextInt(60) == 0) t.editor.reset(), t.open();
+        std::this_thread::sleep_for(std::chrono::milliseconds(random.nextInt(4)));
+    }
+    stop = true, audio.join(), host.join();
+    CHECK(sound), CHECK(blocks > 50);
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    CHECK_IS(audioAllocations.load(), 0);
+#endif
+    t.sizes = { 256 }, t.head.playing = false, t.run(48000, [](int, int) { return 0.0f; });
+    CHECK(t.sent()), CHECK_IS(t.s().mix, t.p.value(Proc::Mix)), CHECK_IS(t.s().on, t.p.lanesOn()), CHECK_IS(t.s().playing, t.p.value(Proc::PatternParam)); // and what is seen is what is so
+}
+static void testSpeed() // what the window asks of the message thread while it plays, at twice the pixels
+{
+    Rig r;
+    r.sizes = { 800 }, r.open(), r.run(barLength, drums);
+    juce::Image screen(juce::Image::ARGB, 2112, 1504, true, juce::SoftwareImageType());
+    std::vector<double> ms;
+    for (int k = 0; k < 150; ++k)
+    {
+        r.run(800, drums);
+        const auto from = std::chrono::steady_clock::now();
+        r.probe->tick();
+        juce::Graphics g(screen);
+        g.addTransform(juce::AffineTransform::scale(2)), r.editor->paintEntireComponent(g, false);
+        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+    }
+    std::sort(ms.begin(), ms.end());
+    std::cout << "a frame of the whole window: " << ms[75] << " ms, " << ms[148] << " at worst\n";
+}
 static void shots(const juce::File& dir, float scale)
 {
     dir.createDirectory();
@@ -844,7 +963,7 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::StringArray args(argv + 1, argc - 1);
     if (args[0] == "--shots") return shots(juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args.size() > 2 ? args[2].getFloatValue() : 2.0f), failures != 0 ? 1 : 0;
-    const std::pair<const char*, void (*)()> parts[] { { "engine", testEngine }, { "face", testFace }, { "plugin", testPlugin }, { "state", testState }, { "forecast", testForecast }, { "window", testWindow } };
+    const std::pair<const char*, void (*)()> parts[] { { "engine", testEngine }, { "face", testFace }, { "plugin", testPlugin }, { "state", testState }, { "forecast", testForecast }, { "window", testWindow }, { "threads", testThreads }, { "speed", testSpeed } };
     for (const auto& [name, test] : parts)
     {
         if (!args.isEmpty() && !args.contains(name)) continue;

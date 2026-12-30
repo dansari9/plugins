@@ -34,7 +34,7 @@ cmake --build build --parallel
 ./build/MinceTests
 ```
 
-`MinceTests engine face plugin state forecast window` runs the parts named. `MinceTests --shots <dir> 2` draws the window.
+`MinceTests engine face plugin state forecast window threads speed` runs the parts named. `MinceTests --shots <dir> 2` draws the window.
 
 After a change to the engine or the face, change the site's first, then:
 
