@@ -60,3 +60,26 @@ export function abuse(core, c) {
   }
   return finish(e, tally);
 }
+
+// A screen: a preset or a pattern of random blocks, with everything else on it random too.
+export const SCREENS = 48;
+export function screen(core, presets, c) {
+  const { lanes, LANES, STAGES, WIDE } = core, r = new Rand(5000 + c), flag = (n) => r.below(n) === 0;
+  const values = (l) => lanes[l].knobs.map((k) => k.min + r.below(k.max - k.min + 1));
+  const patterns = Array.from({ length: 8 }, (_, k) => (presets[c % presets.length].patterns[k] || []).slice());
+  if (c % 3 === 2) { patterns[0] = []; for (let l = 0; l < LANES; ++l) for (let at = r.below(6); at < 16;) { const len = Math.min(16 - at, 1 + r.below(6)); patterns[0].push({ l, at, len, v: values(l) }); at += len + r.below(6); } }
+  const playing = flag(4) ? r.below(8) : 0, list = patterns[playing], brush = lanes.map((_, l) => values(l)), now = flag(4) ? -1 : r.unit();
+  const s = {
+    patterns, playing, brush, now, queued: flag(3) ? r.below(8) : -1, rate: r.below(3), swing: 50 + r.below(26), mix: r.below(101), on: lanes.map(() => (flag(6) ? 0 : 1)), seed: r.below(1000), preset: presets[c % presets.length].name,
+    lane: r.below(LANES), sel: list.length && flag(2) ? r.below(list.length) : -1, ghost: null, rec: flag(2), latch: flag(2), canUndo: flag(2), canRedo: flag(2), bar: r.below(50), loop: r.below(4),
+  };
+  if (s.sel >= 0) s.lane = list[s.sel].l;
+  if (flag(3)) { const l = r.below(LANES); s.ghost = { l, at: r.below(16), len: 1, v: brush[l] }; }
+  s.holds = lanes.map((_, l) => (flag(6) ? brush[l] : null)); s.since = lanes.map(() => (flag(3) ? null : flag(3) ? 0 : 16 * r.unit() * Math.max(0, now)));
+  const ids = ['prev', 'next', 'swing', 'mix', 'roll', 'clear', 'undo', 'redo', 'rec', 'latch', 'rate-', 'rate+', 'knob' + r.below(5), 'pad' + r.below(8), 'lane' + r.below(LANES), 'on' + r.below(LANES)], hot = [ids[r.below(ids.length)], ids[r.below(ids.length)]];
+  s.marked = (id) => hot.includes(id);
+  s.heard = new Float32Array(STAGES * WIDE); s.guess = new Float32Array(STAGES * WIDE); s.stale = new Uint8Array(WIDE);
+  for (const p of [s.heard, s.guess]) for (let i = 0; i < p.length; ++i) { const v = r.unit(); p[i] = flag(5) ? 0 : v * v * v; }
+  for (let i = 0; i < WIDE; ++i) s.stale[i] = flag(3) ? 1 : 0; s.gain = 0.8 + r.unit();
+  return s;
+}

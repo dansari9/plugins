@@ -1,5 +1,6 @@
 // Tests/tools/script.mjs, number for number: what the browser's engine and the plug-in's are both put through.
 #pragma once
+#include "../Source/Face.h"
 #include "../Source/Presets.h"
 
 namespace script
@@ -136,5 +137,91 @@ inline std::vector<double> abuse(int c)
         n += count, ppq += count * bpm / (60 * fs);
     }
     return finish(e, tally);
+}
+
+// A screen: a preset or a pattern of random blocks, with everything else on it random too.
+inline mince::face::State screen(int c)
+{
+    using namespace mince;
+    Rand r { static_cast<std::uint32_t>(5000 + c) };
+    const auto flag = [&](int n) { return r.below(n) == 0; };
+    const auto values = [&](int l) {
+        Values v {};
+        const auto& knobs = lanes()[static_cast<std::size_t>(l)].knobs;
+        for (std::size_t i = 0; i < knobs.size(); ++i) v[i] = static_cast<std::int8_t>(knobs[i].min + r.below(knobs[i].max - knobs[i].min + 1));
+        return v;
+    };
+    face::State s;
+    const auto& preset = presets()[static_cast<std::size_t>(c) % presets().size()];
+    s.patterns = bankOf(preset);
+    if (c % 3 == 2)
+    {
+        s.patterns[0] = {};
+        for (int l = 0; l < numLanes; ++l)
+            for (int at = r.below(6); at < 16;)
+            {
+                const int len = std::min(16 - at, 1 + r.below(6));
+                auto b = block(l, at, len);
+                b.v = values(l), s.patterns[0].push(b);
+                at += len + r.below(6);
+            }
+    }
+    s.playing = flag(4) ? r.below(8) : 0;
+    const auto& list = s.blocks();
+    for (int l = 0; l < numLanes; ++l) s.brush[static_cast<std::size_t>(l)] = values(l);
+    s.now = flag(4) ? -1 : r.unit(), s.queued = flag(3) ? r.below(8) : -1, s.rate = r.below(3), s.swing = 50 + r.below(26), s.mix = r.below(101), s.on = 0;
+    for (int l = 0; l < numLanes; ++l) s.on |= flag(6) ? 0u : 1u << l;
+    s.seed = r.below(1000), s.preset = preset.name, s.lane = r.below(numLanes), s.sel = list.count > 0 && flag(2) ? r.below(list.count) : -1;
+    s.rec = flag(2), s.latch = flag(2), s.canUndo = flag(2), s.canRedo = flag(2), s.bar = r.below(50), s.loop = r.below(4);
+    if (s.sel >= 0) s.lane = list[s.sel].l;
+    if (flag(3))
+    {
+        const int l = r.below(numLanes);
+        s.ghosted = true, s.ghost = block(l, r.below(16), 1), s.ghost.v = s.brush[static_cast<std::size_t>(l)];
+    }
+    for (int l = 0; l < numLanes; ++l) s.holds |= flag(6) ? 1u << l : 0u;
+    for (auto& since : s.since) since = flag(3) ? face::notHeld : flag(3) ? 0 : 16 * r.unit() * std::max(0.0, s.now);
+    std::vector<std::string> ids { "prev", "next", "swing", "mix", "roll", "clear", "undo", "redo", "rec", "latch", "rate-", "rate+" };
+    ids.push_back("knob" + std::to_string(r.below(5))), ids.push_back("pad" + std::to_string(r.below(8)));
+    ids.push_back("lane" + std::to_string(r.below(numLanes))), ids.push_back("on" + std::to_string(r.below(numLanes)));
+    for (auto& id : s.hot) id = ids[static_cast<std::size_t>(r.below(static_cast<int>(ids.size())))];
+    for (auto* p : { &s.heard, &s.guess })
+        for (auto& to : *p)
+        {
+            const double v = r.unit();
+            to = flag(5) ? 0.0f : static_cast<float>(v * v * v);
+        }
+    for (auto& old : s.stale) old = flag(3) ? 1 : 0;
+    s.gain = 0.8 + r.unit();
+    return s;
+}
+struct Hash // FNV-1a 32 over little-endian words, or over text
+{
+    std::uint32_t h = 0x811c9dc5;
+    void byte(unsigned b) { h = (h ^ (b & 255)) * 0x01000193u; }
+    void word(std::uint32_t w)
+    {
+        for (int i = 0; i < 4; ++i) byte(w >> (8 * i));
+    }
+    void text(const std::string& s)
+    {
+        for (const char c : s) byte(static_cast<unsigned char>(c));
+        byte(0);
+    }
+};
+inline std::uint32_t rowHash(const mince::face::Grid& g, int y)
+{
+    Hash h;
+    for (int x = 0; x < mince::face::columns; ++x)
+    {
+        const auto& c = g.at(x, y);
+        const bool seen = c.c != U' ' || c.left > U' ';
+        for (const auto w : { seen ? static_cast<std::uint32_t>(c.c) : 32u, seen ? static_cast<std::uint32_t>(c.left) : 0u, seen ? c.ink : 0u, seen && c.bold ? 1u : 0u }) h.word(w);
+        h.word(c.bg), h.word(c.line);
+        const bool edged = c.edge.sides != 0;
+        for (const auto w : { std::uint32_t { c.edge.sides }, std::uint32_t { c.edge.gap }, edged ? c.edge.line : 0u, std::uint32_t { c.edge.halves } }) h.word(w);
+        for (const auto& d : c.dots) h.word(d.ink), h.word(d.radius);
+    }
+    return h.h;
 }
 } // namespace script
