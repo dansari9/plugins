@@ -124,9 +124,8 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 1. **The whole of it in the browser** (done). Its test page, `/mince/play.html`, went when the home page got it.
 2. **The plug-in** (built): C++ line for line, processor, editor, tests, CI jobs. Out when vectors match within 1e-8, pluginval 10 and auval
    pass, and a loop, a locate, a tempo ramp and two equal bounces are right in Logic and one VST3 host.
-3. **The home page** (built): the last plug-in, after Pitch; Starling's and Liven's window; no buy button, and nothing added to the
-   bundle, until it has a price.
-4. **Release**: the beta pipeline, the spec page, the price.
+3. **The home page** (built): the last plug-in, after Pitch; Starling's and Liven's window; $19 on its own, not in the bundle.
+4. **Release**: the beta pipeline, the spec page, a product in the store.
 
 ## Tests
 
