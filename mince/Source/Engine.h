@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 #if defined(__GNUC__) // clang too: the comparisons with == are meant to be exact, as the site's are
  #pragma GCC diagnostic push
@@ -207,6 +208,45 @@ inline std::string label(const Block& b, int rate)
     auto s = l == Duck ? k[1].say(b.v[1]) : k[0].say(b.v[0]);
     if (const auto at = s.find('%'); at != std::string::npos) s.erase(at, 1);
     return s;
+}
+
+// What a drag up or down on a clip turns: what its label says, the filter's two ends together.
+constexpr int mainKnob[numLanes] { 0, 0, 0, 1, 0, 1, 0, 0, 0, 0 };
+// The clip `by` notches further up, with `room` steps from where it begins to the next one in its lane. A size that would not be
+// heard in the clip as it is makes the clip longer, as far as there is room: a repeat until it plays twice. A reverse only grows
+// if all it has is the whole.
+inline Block turned(Block b, int rate, int room, int by)
+{
+    const int l = b.l, k = mainKnob[l], unit = unitsInStep[rate];
+    auto &main = b.v[static_cast<std::size_t>(k)], &other = b.v[1];
+    if (l == Repeat || l == Reverse || l == Gate)
+    {
+        std::array<std::pair<int, int>, 6> all {}; // the sizes it can be dragged to, the longest first, and the steps it then takes
+        int n = 0, from = 0;
+        const int now = fit(l, main, b.len * unit);
+        for (int i = 0; i < numUnits[l]; ++i)
+        {
+            int len = b.len;
+            if (fit(l, i, len * unit) != i)
+            {
+                if (l == Reverse && (i < numUnits[l] - 1 || n > 1)) continue;
+                const int need = unitsOf[l][i] * (l == Gate ? 1 : 2);
+                len = std::min(room, (need + unit - 1) / unit);
+                if (fit(l, i, len * unit) != i) continue;
+            }
+            if (i == now) from = n;
+            all[static_cast<std::size_t>(n++)] = { i, len };
+        }
+        const int to = std::min(n - 1, std::max(0, from + by));
+        if (to != from) main = static_cast<std::int8_t>(all[static_cast<std::size_t>(to)].first), b.len = static_cast<std::int8_t>(all[static_cast<std::size_t>(to)].second);
+        return b; // unturned, what it says may be more than it has room for: that is kept
+    }
+    const auto& knob = lanes()[static_cast<std::size_t>(l)].knobs[static_cast<std::size_t>(k)];
+    const int low = l == Filter ? std::min(main, other) : main, high = l == Filter ? std::max(main, other) : main;
+    by = std::min(knob.max - high, std::max(knob.min - low, by));
+    main = static_cast<std::int8_t>(main + by);
+    if (l == Filter) other = static_cast<std::int8_t>(other + by);
+    return b;
 }
 
 // Swing: of every two steps the first takes its share. Quarters to steps, and back.

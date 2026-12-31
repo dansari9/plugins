@@ -1,6 +1,7 @@
 // mince's window: the site's face, cell for cell, and the site's gestures (public/js/mince-panel.js). Face.h lays the grid out,
 // Painter turns it into pixels as the site's canvas does, Editor is the panel.
-//   the steps: click or drag an empty stretch to paint, drag a clip to move it, drag either end to resize it, click it twice
+//   the steps: click or drag an empty stretch to paint, drag a clip sideways to move it or by either end to resize it, click it
+//   twice to remove it; dragged up or down, from the very press that paints it, a clip turns what its label says
 //   to remove it. The knobs turn the clip that is outlined; after a click on a lane's name they turn the whole lane.
 //   a lane's name plays its effect for as long as it is held; its dot switches the lane off and on
 #include "BinaryData.h"
@@ -475,7 +476,7 @@ public:
 private:
     using Shot = MinceProcessor::Shot;
     static constexpr double heldLong = 150, again = 350; // ms before a hold is kept, between clicks
-    static constexpr float farEnough = 4;                // px before a press is a drag
+    static constexpr double farEnough = 4, sure = 10, notch = 20; // px before a press is a drag, and before a slanted one is; px to a notch
 
     // ================================ The state, and its way back ================================
     mince::Pattern& list() { return s.patterns[static_cast<std::size_t>(s.playing)]; }
@@ -504,7 +505,7 @@ private:
     }
     void switchTo(int pattern) // seen at once; a block that began before this knows nothing of it
     {
-        s.playing = pattern, s.queued = -1, s.sel = -1, drag = nullptr, due.pattern = -1, switched = proc.clockMs();
+        s.playing = pattern, s.queued = -1, s.sel = -1, drag = nullptr, s.turning = false, due.pattern = -1, switched = proc.clockMs();
     }
     void adopt(const Shot& to) // what the processor has just been given, all of it at once
     {
@@ -581,6 +582,22 @@ private:
         if (any) send();
         if ((s.holds >> l & 1) != 0) press(l);
         wanted = true;
+    }
+
+    static double each(int l) // px: a hundred values take what a dial takes
+    {
+        const auto& k = mince::lanes()[static_cast<std::size_t>(l)].knobs[static_cast<std::size_t>(mince::mainKnob[l])];
+        return k.max - k.min > 10 ? 2 : notch;
+    }
+    void lift(mince::Block b, int by) // the clip that is outlined, `by` notches up from what it was, b
+    {
+        int room = b.len;
+        while (b.at + room < mince::steps && over(b.l, b.at + room, s.sel) < 0) ++room;
+        const auto to = mince::turned(b, s.rate, room, by);
+        auto& now = list()[s.sel];
+        if (now == to) return;
+        now = to, s.brush[static_cast<std::size_t>(b.l)] = to.v, send();
+        if ((s.holds >> b.l & 1) != 0) press(b.l);
     }
 
     // ================================ Playing a lane by hand ================================
@@ -756,6 +773,7 @@ private:
         Part part = Part::Empty;
         int l = 0, step = 0, i = -1;
     };
+    juce::Point<double> onScreen(const MouseEvent& e) const { return e.position.toDouble() * getWidth() / W; } // in px as they are seen
     static double across(const MouseEvent& e) { return static_cast<double>(e.position.x) / 8; } // in cells
     Found find(const MouseEvent& e) const
     {
@@ -767,14 +785,15 @@ private:
         f.part = x - b.at * face::P < 1.6 ? Part::From : (b.at + b.len) * face::P - x < 1.6 ? Part::To : Part::Body;
         return f;
     }
-    void look(const Found& f) { stepsArea.setMouseCursor(f.part == Part::Empty ? MouseCursor::CrosshairCursor : f.part == Part::Body ? MouseCursor::DraggingHandCursor : MouseCursor::LeftRightResizeCursor); }
+    void look(const Found& f) { stepsArea.setMouseCursor(f.part == Part::Empty ? MouseCursor::CrosshairCursor : f.part == Part::Body ? MouseCursor::UpDownLeftRightResizeCursor : MouseCursor::LeftRightResizeCursor); }
     struct Drag
     {
         Found h;
         Shot was;
         mince::Block orig;
-        float x = 0;
-        bool moved = false;
+        juce::Point<double> from, last; // on the screen
+        double up = 0;
+        enum { Unsure, Along, Up } way = Unsure;
     };
     struct Click
     {
@@ -808,7 +827,7 @@ private:
                 }
                 click = { t, b, same ? click.brush : s.brush[static_cast<std::size_t>(b.l)] }, select(h.i);
             }
-            drag = std::make_unique<Drag>(Drag { h, was, list()[s.sel], e.position.x, false });
+            drag = std::make_unique<Drag>(Drag { h, was, list()[s.sel], onScreen(e), onScreen(e) });
         };
         stepsArea.onMove = [this](const MouseEvent& e) {
             if (drag) return;
@@ -822,10 +841,23 @@ private:
         };
         stepsArea.onDrag = [this](const MouseEvent& e) {
             if (!drag) return;
-            if (s.sel < 0 || s.sel >= list().count || list()[s.sel].l != drag->h.l) return drag.reset(); // the host changed it under the pointer
+            if (s.sel < 0 || s.sel >= list().count || list()[s.sel].l != drag->h.l) return s.turning = false, drag.reset(); // the host changed it under the pointer
             const auto& h = drag->h;
             const auto& o = drag->orig;
-            const int i = s.sel, by = whole((e.position.x - drag->x) / (8.0 * face::P));
+            const auto at = onScreen(e), gone = at - drag->from;
+            if (drag->way == Drag::Unsure) // the way it sets off is the way it goes on, until it is let go
+            {
+                const double a = std::abs(gone.x), b = std::abs(gone.y), most = jmax(a, b);
+                if (most < farEnough || (most < sure && most < 1.5 * jmin(a, b))) return;
+                drag->way = b > a ? Drag::Up : Drag::Along, click = {};
+                if (b > a) s.turning = wanted = true, stepsArea.setMouseCursor(MouseCursor::UpDownResizeCursor);
+            }
+            if (drag->way == Drag::Up)
+            {
+                drag->up += (drag->last.y - at.y) * (e.mods.isShiftDown() ? 0.1 : 1), drag->last = at;
+                return lift(o, whole(drag->up / each(o.l)));
+            }
+            const int i = s.sel, by = whole(gone.x * W / getWidth() / (8.0 * face::P));
             if (h.part == Part::Empty)
             {
                 const int to = jlimit(0, steps - 1, static_cast<int>(std::floor(across(e) / face::P))), dir = to < h.step ? -1 : 1;
@@ -833,11 +865,6 @@ private:
                 while (end != to && over(h.l, end + dir, i) < 0) end += dir; // up to the next clip, never through it
                 change(jmin(h.step, end), std::abs(end - h.step) + 1);
                 return;
-            }
-            if (!drag->moved)
-            {
-                if (std::abs(e.position.x - drag->x) * static_cast<float>(getWidth()) / W < farEnough) return;
-                drag->moved = true, click = {};
             }
             int a = o.at, z = o.at + o.len;
             if (h.part == Part::Body) a = jlimit(0, steps - o.len, a + by), z = a + o.len;
@@ -848,17 +875,18 @@ private:
         stepsArea.onUp = [this](const MouseEvent& e) {
             if (!drag) return;
             const auto was = std::move(drag);
-            keep(was->was), look(find(e)), wanted = true;
+            s.turning = false, keep(was->was), look(find(e)), wanted = true;
         };
         stepsArea.onLeave = [this] {
             if (!drag && s.ghosted) s.ghosted = false, wanted = true;
         };
         stepsArea.onKey = [this](const KeyPress& k) {
-            const int code = k.getKeyCode(), d = code == KeyPress::leftKey ? -1 : code == KeyPress::rightKey ? 1 : 0;
+            const int code = k.getKeyCode(), up = code == KeyPress::downKey ? -1 : code == KeyPress::upKey ? 1 : 0, d = code == KeyPress::leftKey ? -1 : code == KeyPress::rightKey ? 1 : 0;
             const auto* const b = chosen();
             if (b == nullptr) return false;
             const auto was = shot();
             if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey) list().remove(s.sel), s.sel = -1, send();
+            else if (up != 0) lift(*b, up);
             else if (d == 0) return false;
             else if (isFree(list(), b->l, b->at + d, b->len, s.sel)) change(b->at + d, b->len);
             keep(was);

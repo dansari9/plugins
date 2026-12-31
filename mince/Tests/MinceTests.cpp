@@ -99,6 +99,19 @@ static void testEngine()
                             h.text(label(x, rate));
                         }
         CHECK_IS(h.h, golden::labels[l]);
+        script::Hash t; // dragged up or down
+        const auto by = [](const Knob& k) { return k.max - k.min > 10 ? 9 : 1; };
+        for (int rate = 0; rate < 3; ++rate)
+            for (int len = 1; len <= 16; ++len)
+                for (const int room : { len, (len + 16) / 2, 16 })
+                    for (int a = knobs[0].min; a <= knobs[0].max; a += by(knobs[0]))
+                        for (int b = knobs[1].min; b <= knobs[1].max; b += by(knobs[1]))
+                            for (const int up : { -101, -50, -3, -2, -1, 0, 1, 2, 3, 50, 101 })
+                            {
+                                const auto x = turned(block(l, 0, len, a, b), rate, room, up);
+                                for (const int v : { +x.len, +x.v[0], +x.v[1] }) t.word(static_cast<std::uint32_t>(v));
+                            }
+        CHECK_IS(t.h, golden::turns[l]);
     }
     for (std::uint32_t k = 0; k < 4; ++k)
     {
@@ -656,6 +669,16 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         for (int i = 1; i <= 5; ++i) c.mouseDrag(event(c, a + (b - a) * (static_cast<float>(i) / 5), a));
         c.mouseUp(event(c, b, a)), r.probe->tick();
     }
+    void lift(int l, int step, float up, float aside = 0, double f = 0.5, bool shift = false) const // in px on the screen
+    {
+        auto& c = find("grid");
+        const int keys = juce::ModifierKeys::leftButtonModifier | (shift ? juce::ModifierKeys::shiftModifier : 0);
+        const float zoom = static_cast<float>(r.editor->getWidth()) / 1056;
+        const auto a = at(l, step, f), by = juce::Point<float>(aside, -up) / zoom;
+        reach(c, a), c.mouseDown(event(c, a, a, 1, keys));
+        for (int i = 1; i <= 10; ++i) c.mouseDrag(event(c, a + by * (static_cast<float>(i) / 10), a, 1, keys));
+        c.mouseUp(event(c, a + by, a, 1, keys)), r.probe->tick();
+    }
     void click(int l, int step) const
     {
         auto& c = find("grid");
@@ -725,6 +748,25 @@ static void testWindow()
         t.wait(450), t.click(Duck, 5), t.wait(400), t.click(Duck, 5), CHECK_IS(t.count(), 1); // slowly: only chosen
         CHECK(t.key("grid", juce::KeyPress::rightKey)), CHECK_IS(t.clips(Duck), "6+1"), CHECK(t.key("grid", juce::KeyPress::deleteKey)), CHECK_IS(t.count(), 0), CHECK(!t.key("grid", juce::KeyPress::spaceKey)); // the space bar is the host's
         CHECK(t.key("grid", 'Z', juce::ModifierKeys::commandModifier)), CHECK_IS(t.clips(Duck), "6+1"), CHECK(t.key("grid", 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier)), CHECK_IS(t.count(), 0);
+    }
+    {
+        Bench t; // dragged up or down, a clip says another value, from the very press that paints it
+        t.lift(Repeat, 0, 20), CHECK_IS(t.clips(Repeat), "0+1"), CHECK_IS(t.knob(Repeat, 0)[0], 4), CHECK(t.sent()), CHECK(!t.s().turning), t.tap("undo"), CHECK_IS(t.count(), 0);
+        t.click(Repeat, 0), t.lift(Repeat, 0, -40), CHECK_IS(t.clips(Repeat), "0+2"), CHECK_IS(t.knob(Repeat, 0)[0], 2); // 1/16, and the room to repeat it
+        t.lift(Repeat, 0, -20), CHECK_IS(t.clips(Repeat), "0+4"), CHECK_IS(t.knob(Repeat, 0)[0], 1), t.tap("undo"), CHECK_IS(t.clips(Repeat), "0+2");
+        t.click(Repeat, 3), t.lift(Repeat, 0, -300), CHECK_IS(t.clips(Repeat), "0+3 3+1"), t.lift(Repeat, 0, 40, 0, 0.1), CHECK_IS(t.clips(Repeat), "0+3 3+1"), CHECK_IS(t.knob(Repeat, 0)[0], 3); // up to the next clip; by its end too
+        auto& c = t.find("grid"); // away and back: what it was
+        const auto a = Mouse::at(Repeat, 8), low = a.translated(0, 45);
+        t.click(Repeat, 8), t.wait(500), c.mouseDown(Mouse::event(c, a, a)), c.mouseDrag(Mouse::event(c, low, a)), CHECK_IS(t.clips(Repeat), "0+3 3+1 8+4"), CHECK(t.s().turning);
+        c.mouseDrag(Mouse::event(c, a, a)), c.mouseUp(Mouse::event(c, a, a)), CHECK_IS(t.clips(Repeat), "0+3 3+1 8+1"), CHECK(t.sent());
+    }
+    {
+        Bench t; // in every lane, what the clip says
+        t.lift(Half, 8, 20), CHECK_IS(t.knob(Half, 1)[0], 3), t.lift(Duck, 8, -40), CHECK_IS(t.knob(Duck, 1)[0], 70), t.lift(Echo, 8, 20), CHECK_IS(t.knob(Echo, 0)[0], 4), t.lift(Stop, 8, -20), CHECK_IS(t.knob(Stop, 0)[0], 2);
+        t.lift(Filter, 8, -40), CHECK_IS(t.knob(Filter, 0)[0], 10), CHECK_IS(t.knob(Filter, 1)[0], 68), t.lift(Duck, 8, 40, 0, 0.5, true), CHECK_IS(t.knob(Duck, 1)[0], 72), t.click(Duck, 12), CHECK_IS(t.knob(Duck, 1)[1], 72);
+        CHECK(t.key("grid", juce::KeyPress::upKey)), CHECK_IS(t.knob(Duck, 1)[1], 73), CHECK(t.sent());
+        t.click(Gate, 4), t.lift(Gate, 4, 20, 12), CHECK_IS(t.clips(Gate), "4+1"), CHECK_IS(t.knob(Gate, 0)[0], 4), t.lift(Gate, 4, 60, 168), CHECK_IS(t.clips(Gate), "7+1"), CHECK_IS(t.knob(Gate, 0)[0], 4); // it keeps the way it set off
+        t.editor->setSize(528, 376), t.lift(Duck, 8, -40), CHECK_IS(t.knob(Duck, 1)[0], 52); // px as they are seen, at any size
     }
     {
         Bench t; // the knobs turn the clip that is outlined; after a click on the name, the whole lane

@@ -66,7 +66,14 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 ## The gestures
 
 - Click or drag an empty stretch to paint, either way, up to the next clip. Hovering shows the clip a click would paint.
-- Drag a clip to move it, only to where there is room; drag either end to resize it. A clip's body never changes a value.
+- Drag a clip sideways to move it, only to where there is room; drag either end to resize it.
+- Drag it up or down, from anywhere on it, to turn what its label says: size on repeat, reverse and gate, speed on half, time on
+  stop and echo, depth on duck, both ends of the filter together, rate on crush, length on verb. Up is what turns its dial up. The
+  press that paints a clip can go on to turn it. 20 px a notch, 2 px for each of a hundred, shift ten times finer. The arrow keys do
+  the same. This is meant to make the first dial unnecessary (asked for December 31, 2026).
+- A size that would not be heard in the clip as it is makes the clip longer, up to the next clip: one step at 1/16 has room for 1/32
+  and 1/64, so 1/16 takes two steps and 1/8 takes four. Dragged back within the same press, the clip is as long as it was.
+- The way a drag sets off, sideways or up, is the way it goes on until it is let go.
 - Two clicks on a clip that was already there remove it. A clip just painted is safe from the second click.
 - The dials turn the clip that is outlined. After a click on a lane's name they turn the whole lane, and all its clips are outlined.
   A new clip starts from the lane's dials.

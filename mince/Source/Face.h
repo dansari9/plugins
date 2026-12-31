@@ -206,7 +206,7 @@ struct State
     std::string preset;
     int lane = Repeat, sel = -1; // whose knobs are out; the block they turn, or -1: the lane's all
     std::array<Values, numLanes> brush {};
-    bool ghosted = false;
+    bool ghosted = false, turning = false; // turning: the outlined clip is being dragged up or down
     Block ghost;
     unsigned holds = 0;
     std::array<double, numLanes> since {}; // the step a held lane was placed on, or notHeld
@@ -286,7 +286,7 @@ inline void draw(Grid& g, const State& s)
         g.box(x, y, w, tall, { off ? 0x141414 : lit(own, 0.2), chosen ? white : lit(own, off ? 0.35 : 0.75), 1, chosen ? 1.5 : 1.0 });
         if (!off)
             for (int i = 0; i < w; ++i) g.at(x + i, y).bg = onNow ? white : own;
-        const auto full = label(b, s.rate), text = static_cast<int>(full.size()) <= w - 2 ? full : full.substr(0, full.find('>'));
+        const auto full = s.turning && chosen && b.l == Stop ? lanes()[Stop].knobs[0].say(b.v[0]) : label(b, s.rate), text = static_cast<int>(full.size()) <= w - 2 ? full : full.substr(0, full.find('>'));
         g.text(x + 1, y, text, off ? lit(own, 0.6) : page, true);
         if (b.chance() < 100 && static_cast<int>(text.size()) <= w - 3) g.text(x + w - 2, y, "?", off ? lit(own, 0.6) : page, true);
         if (!off) shape(laneSound, b.l + 1, y + 1, 2, b.at + 0.1, b.at + b.len - 0.1, [&](int c) { return onNow && c < head ? white : own; }, 23);

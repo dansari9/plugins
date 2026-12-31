@@ -80,6 +80,7 @@ export function screen(core, presets, c) {
   s.marked = (id) => hot.includes(id);
   s.heard = new Float32Array(STAGES * WIDE); s.guess = new Float32Array(STAGES * WIDE); s.stale = new Uint8Array(WIDE);
   for (const p of [s.heard, s.guess]) for (let i = 0; i < p.length; ++i) { const v = r.unit(); p[i] = flag(5) ? 0 : v * v * v; }
-  for (let i = 0; i < WIDE; ++i) s.stale[i] = flag(3) ? 1 : 0; s.gain = 0.8 + r.unit();
+  for (let i = 0; i < WIDE; ++i) s.stale[i] = flag(3) ? 1 : 0; s.gain = 0.8 + r.unit(); s.turning = flag(2);
+  if (c === SCREENS - 1) { s.sel = list.findIndex((b) => b.l === core.STOP && b.v[3]); s.lane = core.STOP; s.turning = true; } // a stop that is dragged says its time, not its way
   return s;
 }

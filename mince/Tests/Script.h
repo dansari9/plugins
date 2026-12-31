@@ -192,7 +192,13 @@ inline mince::face::State screen(int c)
             to = flag(5) ? 0.0f : static_cast<float>(v * v * v);
         }
     for (auto& old : s.stale) old = flag(3) ? 1 : 0;
-    s.gain = 0.8 + r.unit();
+    s.gain = 0.8 + r.unit(), s.turning = flag(2);
+    if (c == 47) // a stop that is dragged says its time, not its way
+    {
+        const auto& p = s.patterns[static_cast<std::size_t>(s.playing)];
+        for (s.sel = 0; s.sel < p.count - 1 && (p[s.sel].l != Stop || p[s.sel].v[3] == 0); ++s.sel) {}
+        s.lane = Stop, s.turning = true;
+    }
     return s;
 }
 struct Hash // FNV-1a 32 over little-endian words, or over text
