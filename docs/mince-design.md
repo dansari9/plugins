@@ -1,21 +1,21 @@
 # mince: design
 
-An effect sequencer. One lane per effect, sixteen steps, and every block is a clip with its own sound in it: you see what each
-effect does to the sound, before it happens and as it happens.
+An effect sequencer. One lane per effect, sixteen steps, and every block says what it does and when: you see it before it happens
+and as it happens.
 
-Decided and not open: the abacus face (chosen January 2, 2027 from ten on a straight grid; before it came a four-lane face, turned
-down, and the Clips face of December 30, which was live first), true ASCII and nothing curved about the grid, the name, no MIDI (a
-plain insert effect in every host, permanent), zero added latency, browser version first and then a line-for-line C++ port.
+Decided and not open: a conventional grid of blocks, close to Effectrix, with the time each block works in written on it (asked for
+January 2, 2027, about the abacus face: "way too unconventional", "not functional enough"; before that came a four-lane face and the
+Clips face, which was live first), true ASCII and nothing curved about the grid, the gold, the name, no MIDI (a plain insert effect
+in every host, permanent), zero added latency, browser version first and then a line-for-line C++ port.
 
 What it answers in Effectrix 2 and Glitch 2 (both manuals were read in full): their grids show which effect is on when, never
 what it does; neither draws the sound; playing effects live needs MIDI routing; people lean on Randomize and throw most of it away.
 
 ## The face
 
-An abacus, 1056 x 752 px. Ten rods, one to an effect, sixteen steps along each. A clip is the beads on its rod, and their size and
-spacing are what it does. The title is proper case, "Mince", as on every editor; the file name is lowercase.
-`public/js/mince-face.js` in the site repo is the reference: a pure drawing of the state it is given, on the sheet of
-`mince-sheet.js`.
+A grid, 1056 x 752 px: thirteen lanes, one to an effect, over sixteen steps. A block is as long as the effect lasts, and says the
+time it works in. The title is proper case, "Mince", as on every editor; the file name is lowercase. `public/js/mince-face.js` in the
+site repo is the reference: a pure drawing of the state it is given, on the sheet of `mince-sheet.js`.
 
 Everything but the title, the corner bird and the dials is one of the 95 characters of a keyboard. The picture is typed small, in
 a grid of 189 x 94 characters of 5.6 x 8 px; words are 8 px wide as on every editor and stand where they look right. Lines below
@@ -24,21 +24,26 @@ are of 8 px.
 | Lines | What |
 |---|---|
 | 2 | header |
-| 8-61 | the frame; lane l has the five lines from 10 + 5 l, a step is ten characters, the first at column 21 |
-| 63-68 | what comes out, hanging under the frame |
+| 6 | the steps, 1 to 16 |
+| 7-59 | the grid: lane l has the three lines from 8 + 4 l and a line to part it from the next, a step is ten characters, the first at column 21 |
+| 63-67 | what comes out |
 | 71-72 | what the pointer is on, or what is chosen: its effect, its value, what it does; roll, undo, clear |
 | 76-92 | the deck: four dials, swing, pattern, step, mix |
 
-- repeat: a bead for every repeat, as wide as it lasts. reverse: arrows the other way. stop: beads that get thinner. half: wide
-  ones. gate: a bead where it is open. duck and filter: taller where more gets through. crush: bits. echo: the bead and its
-  answers, smaller and fainter each time. verb: a cloud, with what still rings after it from the forecast.
-- White: what is playing, and the box of the clip the dials turn. Gold: everything else a clip is. Brown: the frame.
-- A clip that will sit out this time round, or whose lane the host has switched off, is dimmed before it is reached.
-- Behind the playhead the strings are what was heard this time round. Ahead of it they are the forecast, dimmer. The loudest moment
-  of the bar coming in makes the longest string.
-- What dragging a clip up or down turns has no dial. The other knobs of the lane have, at most four.
-- Not on this face, on purpose: switches for the lanes (the host still has them), recording what is held, latch, a redo button (the
-  key is still there), a button for each pattern.
+- A block says one thing, in bold: a time wherever there is one (`1/32`, `1/32>1/64` for a run, `3/16`, `2.3s`), or else what it is
+  known by: where the filter goes (`200>5.4k`), the pitch of the ring (`440>880`), the bits of crush. What does not fit is said shorter
+  (`label(b, rate, room)`), or not at all. It says what really plays, not what was asked for.
+- It is divided wherever its time comes round: each repeat, each answer of the echo, each dip of the duck, each turn of the phaser. A
+  gate is filled only where it lets sound through.
+- White: what is playing, and the box of the block the dials turn. Gold: every other block. Brown: the grid.
+- A block that will sit out this time round, or whose lane is off, is dimmed before it is reached.
+- A lane's name plays it while it is held; the `o` beside it switches the lane, and is a `-` when it is off. A lane that is held shows
+  a block growing under the playhead, in place of its own.
+- What comes out is drawn about a middle line. Behind the playhead it is what was heard this time round, ahead of it the forecast,
+  dimmer. The loudest moment of the bar coming in is the tallest.
+- What a block says has no dial. The other knobs of the lane have, at most four.
+- The pattern's letter and the step are the same size.
+- Not on this face, on purpose: recording what is held, latch, a redo button (the key is still there), a button for each pattern.
 
 ## The forecast
 
@@ -48,7 +53,7 @@ browser: within 0.003 of what is then heard, column by column; in the plug-in, w
 
 Before anything has been heard it has the demo loop on the site, and a plain beat (`beat()`) in the plug-in. The plug-in keeps what
 it hears by its place in the song, in 1/32 quarters, thinned to about 48 kHz (`Capture`), so a jump does not misplace it; silence
-after the host stops does not wipe it. With the host stopped every chance is taken to come off, so every clip has a picture.
+after the host stops does not wipe it. With the host stopped every chance is taken to come off, so every block has a picture.
 
 ## The lanes
 
@@ -60,10 +65,13 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 | reverse | size whole 1/4 1/8 1/16 (whole), speed up, pitch, fade (it swells), chance |
 | stop | time quick short mid long (long), depth, curve, way stop start dip, chance |
 | half | size 1 bar to 1/8 (1/4), speed 1/4 1/3 1/2 2/3 3/4 (1/2), fade, chance |
-| gate | size 1/4 to 1/64 (1/32), speed up, open, soft, chance |
+| gate | size 1/4 to 1/64 (1/32), speed up, open (0 is shut: silence), soft, chance |
 | duck | every 1/2 to 1/16 (1/4), depth, length, chance |
 | filter | from, to (40 Hz to 15 kHz), reso, type low band high, chance |
 | crush | rate, bits, drive, chance |
+| ring | from, to (semitones, 8 Hz to 4.2 kHz, said in Hz; 440 to start), mix, type sine square trem, chance |
+| phaser | rate (a turn in 4 bars to 1/16; 1/2), depth, centre, feedback, chance |
+| mod | rate (as the phaser; 1/4), depth, delay 0.5 to 32 ms, feedback -90 to 90, chance: a flanger when short, a chorus when long |
 | echo | time 1/32 to 3/8 (3/16), repeats, tone, level, chance |
 | verb | length 0.3 to 7.8 s, then hold; tone, level, chance |
 
@@ -73,23 +81,39 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 - Chance is `hash(seed, bar, loop pass, lane, start step)`: it varies inside a looped bar, and two bounces are the same.
 - `hold` takes 80 ms of sound, freezes it for the length of its block, then lets it decay over 3 s.
 
+- ring multiplies by a wave that is tuned to a note and glides to another; `trem` is the same at a speed you can count.
+- phaser and mod keep to the song, not to the block: two blocks a bar apart are at the same point of the same turn.
+
+## The presets
+
+44 of them in nine groups, in `public/dsp/mince-presets.js`. What they are made by, from what producers say about this kind of plug-in
+(their main complaint is presets too busy for a song):
+
+- A preset is one idea in four patterns: A can play all day, B answers it, C does more, D is for the last bar before something new. E
+  to H are left empty.
+- Most leave the first beat alone, and put what is loudest late in the bar. Repeats roll the snare's beats; a reverse is a swell into
+  the next one.
+- None jumps in level: on a beat each pattern stays within 4.5 dB over what goes in (6.5 for the last bar of a build) and 14 under,
+  by test. Drums, a pad and a full loop were measured by hand as well.
+- The first one is a strong gesture that is clear at once.
+
 ## The gestures
 
-- Click or drag an empty stretch to paint, either way, up to the next clip. Hovering shows the clip a click would paint.
-- Drag a clip sideways to move it, only to where there is room; drag either end to resize it.
-- Drag it up or down, from anywhere on it, to turn what it is best known by: size on repeat, reverse and gate, speed on half, time
-  on stop and echo, depth on duck, both ends of the filter together, rate on crush, length on verb. Up is what turns its dial up.
-  The press that paints a clip can go on to turn it. 20 px a notch, 2 px for each of a hundred, shift ten times finer. The arrow
-  keys do the same. It is the only way to turn it: it has no dial (asked for December 31, 2026).
-- A size that would not be heard in the clip as it is makes the clip longer, up to the next clip: one step at 1/16 has room for 1/32
-  and 1/64, so 1/16 takes two steps and 1/8 takes four. Dragged back within the same press, the clip is as long as it was.
+- Click or drag an empty stretch to paint, either way, up to the next block. Hovering shows the block a click would paint.
+- Drag a block sideways to move it, only to where there is room; drag either end to resize it.
+- Drag it up or down, from anywhere on it, to turn what is written on it: the time on repeat, reverse, stop, half, gate, duck, phaser,
+  mod and echo (up is shorter), both ends of the filter and of the ring together (up is higher), rate on crush, length on verb. The
+  press that paints a block can go on to turn it. 20 px a notch, 2 px for each of a hundred, shift ten times finer. The arrow keys do
+  the same. It is the only way to turn it: it has no dial (asked for December 31, 2026).
+- A size that would not be heard in the block as it is makes the block longer, up to the next block: one step at 1/16 has room for 1/32
+  and 1/64, so 1/16 takes two steps and 1/8 takes four. Dragged back within the same press, the block is as long as it was.
 - The way a drag sets off, sideways or up, is the way it goes on until it is let go.
-- Two clicks on a clip that was already there remove it. A clip just painted is safe from the second click.
-- The dials turn the clip in the white box. After a click on a lane's name they turn the whole lane. A new clip starts from the
+- Two clicks on a block that was already there remove it. A block just painted is safe from the second click.
+- The dials turn the block in the white box. After a click on a lane's name they turn the whole lane. A new block starts from the
   lane's dials.
-- With the pointer on a clip, the line under the strings says what it is and that it can be dragged.
+- With the pointer on a block, the line under the picture says what it is and that it can be dragged.
 - Hold a lane's name and it plays: at once, placed on the beat's grid and picked up part-way, so a loose press lands in time.
-- `<` and `>` step through the patterns, a to h and round. A pattern takes over at the next bar line while it plays, at once when
+- `<` and `>` step through the patterns, A to H and round. A pattern takes over at the next bar line while it plays, at once when
   stopped, and is shown when it is heard; until then its letter is gold, over `next bar`. An empty one starts as a copy of the one
   that plays.
 - `roll` writes a new pattern by musical rules (`roll()` in `mince-presets.js`): time bends late in the bar and never on the one, a
@@ -110,7 +134,7 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 - Each of those lanes has its own tape, of at least 10.5 s: a reverse hears what the repeat above it made.
 - Echo has two lines with whole-sample times, so a new time does not re-space what is ringing. Verb is eight lines in doubles.
   Every tail ends in silence on its own sample.
-- The same sound, to the bit, whatever the host's block size. About 0.75 % of a core; all ten lanes at once 1.6 %.
+- The same sound, to the bit, whatever the host's block size. All thirteen lanes at once take about 2 % of a core.
 - A restart (`reset`) is a new engine without the cost of one: tapes and tails are not wiped, they are marked as from before.
 - `mix` glides over 20 ms, as the bypass does in the plug-in.
 - A pattern asked for is taken over at the next bar line, or at once inside the first step of a bar: a host's automation at a bar
@@ -119,7 +143,7 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 ## The plug-in
 
 - `Mince`, code `Minc`, `Dwks`, `com.dripworks.mince`, `aufx`, no MIDI. Parameters: mix, swing, rate, pattern, one switch for each
-  of the ten lanes, bypass. Append-only.
+  lane, bypass. Append-only: ring, phaser and mod came later and stand after the bypass (`switchOf()`).
 - State is flat XML: `patA` to `patH`, plus the seed, preset, `editorWidth`, `stateVersion`. Not what is held. The validator is
   Liven's with its own root tag.
 - What crosses to the sound and back holds no lock: one plain struct each way through `Latest` (the newest wins), an atomic for
@@ -141,7 +165,7 @@ The order is fixed, top to bottom. Each block carries a value for every knob of 
 1. **The whole of it in the browser** (done). Its test page, `/mince/play.html`, went when the home page got it.
 2. **The plug-in** (built): C++ line for line, processor, editor, tests, CI jobs. Out when vectors match within 1e-8, pluginval 10
    and auval pass, and a loop, a locate, a tempo ramp and two equal bounces are right in Logic and one VST3 host.
-3. **The home page** (built): the last plug-in, after Pitch; Starling's and Liven's window; $19, and one of the six in the bundle.
+3. **The home page** (built): the second plug-in, after Arsonist; Starling's and Liven's window; $19, and one of the six in the bundle.
 4. **Release**: the beta pipeline, the spec page, a product in the store.
 
 ## Tests

@@ -4,7 +4,7 @@
 using namespace juce;
 
 // FROZEN: a project finds its parameters by these.
-const std::array<const char*, MinceProcessor::numParams> MinceProcessor::ids { "mix", "swing", "rate", "pattern", "repeat", "reverse", "stop", "half", "gate", "duck", "filter", "crush", "echo", "verb", "bypass" };
+const std::array<const char*, MinceProcessor::numParams> MinceProcessor::ids { "mix", "swing", "rate", "pattern", "repeat", "reverse", "stop", "half", "gate", "duck", "filter", "crush", "echo", "verb", "bypass", "ring", "phaser", "mod" };
 
 namespace
 {
@@ -17,13 +17,12 @@ AudioProcessorValueTreeState::ParameterLayout layout()
     };
     whole(MinceProcessor::Mix, "Mix", 0, 100, 100, "%"), whole(MinceProcessor::Swing, "Swing", 50, 75, 50, "%");
     all.add(std::make_unique<AudioParameterChoice>(ParameterID(MinceProcessor::ids[MinceProcessor::Rate], 1), "Step", StringArray(mince::rates, mince::numRates), 1));
-    all.add(std::make_unique<AudioParameterChoice>(ParameterID(MinceProcessor::ids[MinceProcessor::PatternParam], 1), "Pattern", StringArray { "a", "b", "c", "d", "e", "f", "g", "h" }, 0));
-    for (int l = 0; l < mince::numLanes; ++l)
+    all.add(std::make_unique<AudioParameterChoice>(ParameterID(MinceProcessor::ids[MinceProcessor::PatternParam], 1), "Pattern", StringArray { "A", "B", "C", "D", "E", "F", "G", "H" }, 0));
+    for (int p = MinceProcessor::FirstLane; p < MinceProcessor::numParams; ++p) // the lanes' switches, and among them the bypass
     {
-        const String id = mince::lanes()[static_cast<std::size_t>(l)].id;
-        all.add(std::make_unique<AudioParameterBool>(ParameterID(id, 1), id.substring(0, 1).toUpperCase() + id.substring(1), true));
+        const String id = MinceProcessor::ids[static_cast<std::size_t>(p)];
+        all.add(std::make_unique<AudioParameterBool>(ParameterID(id, 1), id.substring(0, 1).toUpperCase() + id.substring(1), p != MinceProcessor::Bypass));
     }
-    all.add(std::make_unique<AudioParameterBool>(ParameterID("bypass", 1), "Bypass", false));
     return all;
 }
 constexpr float audible = 1.0e-4f; // -80 dB
@@ -40,7 +39,7 @@ MinceProcessor::MinceProcessor()
 unsigned MinceProcessor::lanesOn() const
 {
     unsigned on = 0;
-    for (int l = 0; l < mince::numLanes; ++l) on |= value(FirstLane + l) != 0 ? 1u << l : 0u;
+    for (int l = 0; l < mince::numLanes; ++l) on |= value(switchOf(l)) != 0 ? 1u << l : 0u;
     return on;
 }
 void MinceProcessor::set(int p, int v)
@@ -75,7 +74,7 @@ void MinceProcessor::recall(const Shot& s)
 {
     const Transaction transaction(*this);
     set(Rate, s.rate), set(Swing, s.swing), set(Mix, s.mix), set(PatternParam, s.pattern);
-    for (int l = 0; l < mince::numLanes; ++l) set(FirstLane + l, static_cast<int>(s.on >> l & 1));
+    for (int l = 0; l < mince::numLanes; ++l) set(switchOf(l), static_cast<int>(s.on >> l & 1));
     const ScopedLock lock(stateLock);
     preset = s.preset, score.patterns = s.patterns, ++score.jumps, send(), ++revisions;
 }

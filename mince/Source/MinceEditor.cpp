@@ -1,8 +1,9 @@
 // mince's window: the site's face, letter for letter, and the site's gestures (public/js/mince-panel.js). Face.h lays the sheet out,
 // Painter turns it into pixels as the site's canvas does, Editor is the panel.
-//   the steps: click or drag an empty stretch to paint, drag a clip sideways to move it or by either end to resize it, click it
-//   twice to remove it; dragged up or down, from the very press that paints it, a clip turns what it is best known by. The knobs turn the clip that is outlined; after a click on a lane's name they turn the whole lane.
-//   a lane's name plays its effect for as long as it is held
+//   the steps: click or drag an empty stretch to paint, drag a block sideways to move it or by either end to resize it, click it
+//   twice to remove it. Dragged up or down, from the very press that paints it, a block turns what is written on it: a time
+//   wherever there is one. The knobs turn the block that is outlined; after a click on a lane's name they turn the whole lane.
+//   a lane's name plays its effect for as long as it is held; the dot beside it switches the lane on and off
 #include "BinaryData.h"
 #include "Face.h"
 #include "Forecast.h"
@@ -445,7 +446,7 @@ public:
         };
         layer.setInterceptsMouseClicks(false, true), layer.setBounds(0, 0, W, H), addAndMakeVisible(layer);
         for (int l = 0; l < mince::numLanes; ++l) s.brush[static_cast<std::size_t>(l)] = mince::startsOf(l);
-        s.since.fill(face::notHeld), s.stale.fill(1);
+        s.since.fill(face::notHeld);
         s.patterns = proc.patterns(), s.seed = proc.seed(), revision = proc.revision(), s.playing = proc.value(MinceProcessor::PatternParam);
         build(), sync();
         if (list().count > 0) select(list().count - 1);
@@ -497,8 +498,8 @@ private:
     // ================================ The state, and its way back ================================
     mince::Pattern& list() { return s.patterns[static_cast<std::size_t>(s.playing)]; }
     int total(const mince::Block& b) const { return b.len * mince::unitsInStep[s.rate]; }
-    void send() { proc.write(s.patterns), heardIsOld(), dirty = true; }
-    void heardIsOld() { s.stale.fill(1), foresee(), wanted = true; }
+    void send() { proc.write(s.patterns), foreseeNow(), dirty = true; }
+    void foreseeNow() { foresee(), wanted = true; }
     Shot shot() const
     {
         Shot now;
@@ -526,7 +527,7 @@ private:
     void adopt(const Shot& to) // what the processor has just been given, all of it at once
     {
         s.patterns = to.patterns, revision = proc.revision(), dirty = true;
-        switchTo(to.pattern), sync(), heardIsOld();
+        switchTo(to.pattern), sync(), foreseeNow();
     }
     void travel(std::vector<Shot>& from, std::vector<Shot>& to)
     {
@@ -573,7 +574,7 @@ private:
         b.at = static_cast<std::int8_t>(at), b.len = static_cast<std::int8_t>(len), send();
     }
 
-    // ================================ The knobs: of the clip that is outlined, or of all the lane's ================================
+    // ================================ The knobs: of the block that is outlined, or of all the lane's ================================
     const mince::Block* chosen() const { return s.sel >= 0 && s.sel < s.blocks().count ? &s.blocks()[s.sel] : nullptr; }
     const mince::Values& value() const { return chosen() != nullptr ? chosen()->v : s.brush[static_cast<std::size_t>(s.lane)]; }
     const mince::Knob* knobAt(int place) const
@@ -602,10 +603,10 @@ private:
 
     static double each(int l) // px: a hundred values take what a dial takes
     {
-        const auto& k = mince::lanes()[static_cast<std::size_t>(l)].knobs[static_cast<std::size_t>(mince::mainKnob[l])];
+        const auto& k = mince::lanes()[static_cast<std::size_t>(l)].knobs[0];
         return k.max - k.min > 10 ? 2 : notch;
     }
-    void lift(mince::Block b, int by) // the clip that is outlined, `by` notches up from what it was, b
+    void lift(mince::Block b, int by) // the block that is outlined, `by` notches up from what it was, b
     {
         int room = b.len;
         while (b.at + room < mince::steps && over(b.l, b.at + room, s.sel) < 0) ++room;
@@ -704,6 +705,7 @@ private:
                 if (running) hold(l), holding = l;
             };
             name.onUp = [this, l] { if (holding == l) letGo(l); };
+            button("on" + n, id + " on or off", face::dotAt(l), [this, l] { edit([&] { proc.set(MinceProcessor::switchOf(l), (s.on >> l & 1) != 0 ? 0 : 1), sync(); }); });
         }
         place(stepsArea, { face::X, face::Y, steps * face::P, face::tall * numLanes }), gestures();
         for (int i = 0; i < face::numDials; ++i)
@@ -798,7 +800,7 @@ private:
                 const auto b = list()[h.i];
                 const double t = proc.clockMs();
                 const bool same = click.block == b;
-                if (same && t - click.t < again) // twice, on a clip that was already there
+                if (same && t - click.t < again) // twice, on a block that was already there
                 {
                     s.brush[static_cast<std::size_t>(b.l)] = click.brush, list().remove(h.i), s.sel = s.over = -1, send(), keep(was), drag = nullptr, click = {};
                     return;
@@ -815,7 +817,7 @@ private:
             const bool shown = s.ghosted, moved = s.over != h.i;
             s.over = h.i;
             s.ghosted = h.part == Part::Empty;
-            if (s.ghosted) s.ghost = {}, s.ghost.l = static_cast<std::int8_t>(h.l), s.ghost.at = static_cast<std::int8_t>(h.step), s.ghost.v = s.brush[static_cast<std::size_t>(h.l)]; // the clip a click would paint
+            if (s.ghosted) s.ghost = {}, s.ghost.l = static_cast<std::int8_t>(h.l), s.ghost.at = static_cast<std::int8_t>(h.step), s.ghost.v = s.brush[static_cast<std::size_t>(h.l)]; // the block a click would paint
             wanted = wanted || moved || shown != s.ghosted || was != s.ghost;
         };
         stepsArea.onDrag = [this](const MouseEvent& e) {
@@ -841,7 +843,7 @@ private:
             {
                 const int to = jlimit(0, steps - 1, static_cast<int>(std::floor(across(e) / face::P))), dir = to < h.step ? -1 : 1;
                 int end = h.step;
-                while (end != to && over(h.l, end + dir, i) < 0) end += dir; // up to the next clip, never through it
+                while (end != to && over(h.l, end + dir, i) < 0) end += dir; // up to the next block, never through it
                 change(jmin(h.step, end), std::abs(end - h.step) + 1);
                 return;
             }
@@ -889,10 +891,10 @@ private:
     {
         const int rate = proc.value(MinceProcessor::Rate), swing = proc.value(MinceProcessor::Swing), mix = proc.value(MinceProcessor::Mix), pattern = proc.value(MinceProcessor::PatternParam);
         const unsigned on = proc.lanesOn();
-        if (rate != s.rate || swing != s.swing || mix != s.mix || on != s.on) s.rate = rate, s.swing = swing, s.mix = mix, s.on = on, heardIsOld();
+        if (rate != s.rate || swing != s.swing || mix != s.mix || on != s.on) s.rate = rate, s.swing = swing, s.mix = mix, s.on = on, foreseeNow();
         if (revision != proc.revision())
-            revision = proc.revision(), s.patterns = proc.patterns(), s.seed = proc.seed(), stroke = nullptr, switchTo(pattern), heardIsOld();
-        if (!running && s.playing != pattern) switchTo(pattern), heardIsOld();
+            revision = proc.revision(), s.patterns = proc.patterns(), s.seed = proc.seed(), stroke = nullptr, switchTo(pattern), foreseeNow();
+        if (!running && s.playing != pattern) switchTo(pattern), foreseeNow();
         if (const int queued = pattern == s.playing ? -1 : pattern; queued != s.queued) s.queued = queued, wanted = true;
         if (const auto& name = mince::presets()[static_cast<std::size_t>(proc.preset.load())].name; s.preset != name) s.preset = name, wanted = true;
     }
@@ -902,17 +904,14 @@ private:
         const bool now = f.active && t - f.ms < jmax(250.0, 3 * f.block);
         if (now != running)
         {
-            running = now, s.bar = s.loop = 0, due.pattern = -1, s.stale.fill(1), wanted = true;
+            running = now, s.bar = s.loop = 0, due.pattern = -1, wanted = true;
             if (now) s.heard.fill(0), s.now = 0;
             else quiet(), s.now = -1, sync();
             foresee();
         }
         for (std::size_t c = 0; c < mince::wide; ++c)
             if (proc.columns.fresh[c].exchange(false, std::memory_order_acquire) && running)
-            {
                 for (std::size_t k = 0; k < mince::numStages; ++k) s.heard[k * mince::wide + c] = proc.columns.pic[k * mince::wide + c].load(std::memory_order_relaxed);
-                s.stale[c] = 0;
-            }
         if (!running) return;
         wanted = true;
         const auto barOf = [this](double q) { return static_cast<std::int64_t>(std::floor(mince::toSteps(q, s.rate, s.swing) / mince::steps)); };
@@ -923,7 +922,7 @@ private:
         for (std::size_t l = 0; l < s.since.size(); ++l)
             s.since[l] = f.held[l] >= mince::nowhere || (s.holds >> l & 1) == 0 ? face::notHeld : jlimit(0.0, static_cast<double>(mince::steps), f.held[l] - first);
         if (due.pattern < 0 && f.pattern != s.playing && f.ms > switched) due = { f.pattern, barOf(f.end) };
-        if (due.pattern >= 0 && bar >= due.bar) switchTo(due.pattern), s.stale.fill(1), sync(), s.bar = bar - 1;
+        if (due.pattern >= 0 && bar >= due.bar) switchTo(due.pattern), sync(), s.bar = bar - 1;
         if (bar != s.bar || f.loop != s.loop || std::abs(f.bpm - bpm) > 0.01) s.bar = bar, s.loop = f.loop, bpm = f.bpm, foresee();
     }
     void timerCallback() override { tick(); }

@@ -1,4 +1,4 @@
-// mince: the engine. Ten effects one after another, each with its own lane of blocks on sixteen steps, played over the
+// mince: the engine. Thirteen effects one after another, each with its own lane of blocks on sixteen steps, played over the
 // host's beat. No latency: it can only play what it has already heard, so a repeat's first slice is the live sound, and a
 // reverse plays the sound that came just before it.
 //
@@ -27,8 +27,8 @@ namespace mince
 constexpr int steps = 16, unitsInStep[] { 8, 4, 2 }, numRates = 3;
 constexpr const char* rates[] { "1/8", "1/16", "1/32" };
 constexpr int cols = 14, wide = steps * cols; // the pictures: columns in a step, in a pattern
-enum Lane { Repeat, Reverse, Stop, Half, Gate, Duck, Filter, Crush, Echo, Verb, numLanes };
-constexpr int stageIn = 0, stageOut = 11, stageWet = 12, numStages = 14; // the sound coming in, after each lane, going out; what echo and verb add
+enum Lane { Repeat, Reverse, Stop, Half, Gate, Duck, Filter, Crush, Ring, Phaser, Mod, Echo, Verb, numLanes };
+constexpr int stageIn = 0, stageOut = 14, stageWet = 15, numStages = 17; // the sound coming in, after each lane, going out; what echo and verb add
 constexpr int numKnobs = 5, numPatterns = 8, mostSlices = steps * 8 + 1;
 constexpr double pi = 3.141592653589793;
 
@@ -52,38 +52,40 @@ struct Knob
 struct LaneSpec
 {
     const char* id;
-    std::vector<Knob> knobs; // a block carries a value for each, the chance always last
+    std::vector<Knob> knobs; // a block carries a value for each, the chance always last. The first is the one a block says and a drag up or down turns: a length of time wherever there is one
 };
-constexpr int unitsOf[numLanes][6] { { 16, 8, 4, 2, 1 }, { 0, 16, 8, 4 }, { 1, 2, 3, 4 }, { 64, 32, 16, 8 }, { 16, 8, 4, 2, 1 }, { 32, 16, 8, 4 }, {}, {}, { 2, 4, 8, 12, 16, 24 }, {} };
-constexpr int numUnits[numLanes] { 5, 4, 4, 4, 5, 4, 0, 0, 6, 0 };
-constexpr int knobsOf[numLanes] { 5, 5, 5, 4, 5, 4, 5, 4, 5, 4 };
+constexpr int unitsOf[numLanes][7] { { 16, 8, 4, 2, 1 }, { 0, 16, 8, 4 }, { 1, 2, 3, 4 }, { 64, 32, 16, 8 }, { 16, 8, 4, 2, 1 }, { 32, 16, 8, 4 }, {}, {}, {}, { 256, 128, 64, 32, 16, 8, 4 }, { 256, 128, 64, 32, 16, 8, 4 }, { 2, 4, 8, 12, 16, 24 }, {} };
+constexpr int numUnits[numLanes] { 5, 4, 4, 4, 5, 4, 0, 0, 0, 7, 7, 6, 0 };
+constexpr int knobsOf[numLanes] { 5, 5, 5, 4, 5, 4, 5, 4, 5, 5, 5, 5, 4 };
 
 inline double seconds(double v) { return 0.3 * std::pow(2.0, v * 0.047); } // 0.3 to 7.8
 inline std::string percent(int v) { return std::to_string(v) + "%"; }
 inline std::string plain(int v) { return std::to_string(v); }
 inline std::string withSign(int v) { return (v > 0 ? "+" : "") + std::to_string(v); }
-inline std::string hertz(int v)
+inline std::string fixed(double v, int places, bool bare = false) // toFixed; bare: without its first ".0"
 {
-    const double f = 40 * std::pow(2.0, v * 0.086);
-    if (f < 1000) return std::to_string(static_cast<int>(nearest(f / 10) * 10));
-    char s[16];
-    std::snprintf(s, sizeof s, "%.*f", f < 9950 ? 1 : 0, f / 1000);
+    char s[24];
+    std::snprintf(s, sizeof s, "%.*f", places, v);
     std::string t = s;
-    if (const auto at = t.find(".0"); at != std::string::npos) t.erase(at, 2);
-    return t + "k";
+    if (const auto at = t.find(".0"); bare && at != std::string::npos) t.erase(at, 2);
+    return t;
 }
-inline std::string length(int v)
+inline std::string rounded(double f) { return f < 1000 ? std::to_string(static_cast<int>(nearest(f / 10) * 10)) : fixed(f / 1000, f < 9950 ? 1 : 0, true) + "k"; }
+inline std::string hertz(int v) { return rounded(40 * std::pow(2.0, v * 0.086)); }
+inline double swept(double v) { return 100 * std::pow(2.0, v * 0.06); }          // where the phaser sweeps about: 100 to 6400
+inline double tuned(double v) { return 440 * std::pow(2.0, (v - 69) / 12); }     // a carrier, by the number of its note
+inline std::string pitchOf(int v)
 {
-    if (v == 100) return "hold";
-    char s[16];
-    std::snprintf(s, sizeof s, "%.1f s", seconds(v));
-    return s;
+    const double f = tuned(v);
+    return f < 999.5 ? std::to_string(static_cast<int>(nearest(f))) : fixed(f / 1000, 1, true) + "k";
 }
+inline double wait(double v) { return 0.5 * std::pow(2.0, v * 0.06); } // ms: 0.5 to 32
+inline std::string length(int v) { return v == 100 ? "hold" : fixed(seconds(v), 1) + " s"; }
 inline const std::array<LaneSpec, numLanes>& lanes()
 {
     static constexpr const char *notes[] { "1/4", "1/8", "1/16", "1/32", "1/64" }, *chunks[] { "whole", "1/4", "1/8", "1/16" }, *times[] { "quick", "short", "mid", "long" },
                          *ways[] { "stop", "start", "dip" }, *windows[] { "1 bar", "1/2", "1/4", "1/8" }, *slows[] { "1/4", "1/3", "1/2", "2/3", "3/4" }, *everys[] { "1/2", "1/4", "1/8", "1/16" },
-                         *types[] { "low", "band", "high" }, *echoes[] { "1/32", "1/16", "1/8", "3/16", "1/4", "3/8" };
+                         *types[] { "low", "band", "high" }, *tones[] { "sine", "square", "trem" }, *paces[] { "4 bar", "2 bar", "1 bar", "1/2", "1/4", "1/8", "1/16" }, *echoes[] { "1/32", "1/16", "1/8", "3/16", "1/4", "3/8" };
     static const Knob chance { "chance", "chance", 0, 100, 100, percent },
         speed { "speed", "speed up", -2, 2, 0, [](int v) { return v == 0 ? std::string("off") : (v > 0 ? "x" : "/") + std::to_string(1 << std::abs(v)); }, nullptr, true },
         pitch { "pitch", "pitch", -12, 12, 0, [](int v) { return withSign(v) + " st"; }, nullptr, true }, fade { "fade", "fade", 0, 100, 0, percent };
@@ -92,10 +94,13 @@ inline const std::array<LaneSpec, numLanes>& lanes()
         { "reverse", { { "size", "size", 0, 3, 0, nullptr, chunks }, speed, pitch, fade, chance } },
         { "stop", { { "time", "time", 0, 3, 3, nullptr, times }, { "depth", "depth", 10, 100, 100, percent }, { "curve", "curve", -100, 100, 0, withSign, nullptr, true }, { "way", "way", 0, 2, 0, nullptr, ways }, chance } },
         { "half", { { "size", "size", 0, 3, 2, nullptr, windows }, { "speed", "speed", 0, 4, 2, nullptr, slows }, fade, chance } },
-        { "gate", { { "size", "size", 0, 4, 3, nullptr, notes }, speed, { "open", "open", 10, 90, 50, percent }, { "soft", "soft", 0, 100, 0, percent }, chance } },
+        { "gate", { { "size", "size", 0, 4, 3, nullptr, notes }, speed, { "open", "open", 0, 90, 50, [](int v) { return v == 0 ? std::string("shut") : percent(v); } }, { "soft", "soft", 0, 100, 0, percent }, chance } },
         { "duck", { { "every", "every", 0, 3, 1, nullptr, everys }, { "depth", "depth", 0, 100, 90, percent }, { "length", "length", 10, 100, 70, percent }, chance } },
         { "filter", { { "from", "from", 0, 100, 30, hertz }, { "to", "to", 0, 100, 88, hertz }, { "reso", "reso", 0, 100, 35, percent }, { "type", "type", 0, 2, 0, nullptr, types }, chance } },
         { "crush", { { "rate", "rate", 0, 100, 60, percent }, { "bits", "bits", 1, 16, 8, plain }, { "drive", "drive", 0, 100, 20, percent }, chance } },
+        { "ring", { { "from", "from", 0, 108, 69, pitchOf }, { "to", "to", 0, 108, 69, pitchOf }, { "mix", "mix", 0, 100, 80, percent }, { "type", "type", 0, 2, 0, nullptr, tones }, chance } },
+        { "phaser", { { "rate", "rate", 0, 6, 3, nullptr, paces }, { "depth", "depth", 0, 100, 70, percent }, { "centre", "centre", 0, 100, 52, [](int v) { return rounded(swept(v)); } }, { "again", "feedback", 0, 90, 55, percent }, chance } },
+        { "mod", { { "rate", "rate", 0, 6, 4, nullptr, paces }, { "depth", "depth", 0, 100, 60, percent }, { "delay", "delay", 0, 100, 35, [](int v) { return fixed(wait(v), v < 73 ? 1 : 0) + " ms"; } }, { "again", "feedback", -90, 90, 50, withSign, nullptr, true }, chance } },
         { "echo", { { "time", "time", 0, 5, 3, nullptr, echoes }, { "again", "repeats", 0, 95, 55, percent }, { "tone", "tone", 0, 100, 70, percent }, { "level", "level", 0, 100, 80, percent }, chance } },
         { "verb", { { "length", "length", 0, 100, 55, length }, { "tone", "tone", 0, 100, 60, percent }, { "level", "level", 0, 100, 70, percent }, chance } },
     } };
@@ -194,60 +199,111 @@ inline bool plays(std::int32_t seed, std::int64_t bar, std::int64_t loop, int la
     h ^= h >> 16;
     return static_cast<int>(h % 100) < odds;
 }
-// What a clip says it is.
-inline std::string label(const Block& b, int rate)
+// A length as a note: 4 units is 1/16.
+inline std::string note(double units)
 {
-    const int l = b.l, total = b.len * unitsInStep[rate];
+    if (units >= 64 && std::fmod(units, 64) == 0) return std::to_string(static_cast<int>(units / 64)) + " bar";
+    int over = 64;
+    while (std::fmod(units, 1) != 0) units *= 2, over *= 2;
+    while (std::fmod(units, 2) == 0) units /= 2, over /= 2;
+    return std::to_string(static_cast<int>(units)) + "/" + std::to_string(over);
+}
+// What a block says it is: the time it works in, or what it does if it has none. room: how many characters fit on it. One that is
+// held has no end to fit into: it plays its own size, and a stop takes a beat.
+template <class B> std::string label(const B& b, int rate, int room = 99, bool isHeld = false)
+{
+    const int l = b.l;
+    const auto total = b.len * unitsInStep[rate];
+    const auto& v = b.v;
     const auto& k = lanes()[static_cast<std::size_t>(l)].knobs;
-    if (l == Repeat || l == Reverse || l == Gate)
+    const auto say = [room](std::initializer_list<std::string> all) {
+        for (const auto& t : all)
+            if (static_cast<int>(t.size()) <= room) return t;
+        return std::string();
+    };
+    const auto run = [&](const std::string& a, const std::string& z, const std::string& unit) { return a == z ? say({ a + unit, a }) : say({ a + ">" + z + unit, a + ">" + z, a + ">", a }); };
+    if (l == Gate && v[2] == 0) return "cut"; // shut from end to end: a silence
+    if (isHeld && (l == Repeat || l == Reverse || l == Gate)) return say({ note(unitsOf[l][v[0]] != 0 ? unitsOf[l][v[0]] : 16) });
+    if (l == Repeat || l == Reverse || l == Gate) return run(k[0].say(fit(l, v[0], total)), k[0].say(fit(l, ending(l, v), total)), "");
+    if (l == Stop) // how long it takes to
     {
-        const auto a = k[0].say(fit(l, b.v[0], total)), z = k[0].say(fit(l, ending(l, b.v), total));
-        return a == z ? a : a + ">" + z;
+        const auto t = note(isHeld ? 16 : unitsOf[Stop][v[0]] / 4.0 * total);
+        return v[3] == 0 ? say({ t }) : say({ k[3].say(v[3]) + " " + t, k[3].say(v[3]) });
     }
-    if (l == Stop) return b.v[3] == 0 ? k[0].say(b.v[0]) : k[3].say(b.v[3]);
-    if (l == Half) return k[1].say(b.v[1]);
-    if (l == Filter) return b.v[0] == b.v[1] ? hertz(b.v[0]) : hertz(b.v[0]) + ">" + hertz(b.v[1]);
-    auto s = l == Duck ? k[1].say(b.v[1]) : k[0].say(b.v[0]);
-    if (const auto at = s.find('%'); at != std::string::npos) s.erase(at, 1);
-    return s;
+    if (l == Half)
+    {
+        const double size = unitsOf[Half][v[0]];
+        const auto t = note(isHeld ? size : std::min(size, static_cast<double>(total)));
+        return v[1] == 2 ? say({ t }) : say({ t + " x" + k[1].say(v[1]), t });
+    }
+    if (l == Filter || l == Ring) return run(k[0].say(v[0]), k[1].say(v[1]), l == Ring ? "Hz" : "");
+    auto s = k[0].say(v[0]);
+    if (const auto at = s.find(" s"); at != std::string::npos) s.erase(at, 1);
+    return say({ s });
 }
 
-// What a drag up or down on a clip turns: what its label says, the filter's two ends together.
-constexpr int mainKnob[numLanes] { 0, 0, 0, 1, 0, 1, 0, 0, 0, 0 };
-// The clip `by` notches further up, with `room` steps from where it begins to the next one in its lane. A size that would not be
-// heard in the clip as it is makes the clip longer, as far as there is room: a repeat until it plays twice. A reverse only grows
-// if all it has is the whole.
+// The lengths a block can be dragged to, the longest first, and the steps it then takes. One that would not be heard in the block
+// as it is makes it longer, up to `room` steps: a repeat until it plays twice. A reverse only grows if all it has is the whole.
+struct Sizes
+{
+    int count = 0;
+    std::array<std::pair<int, int>, 6> all {}; // the notch, the steps
+    void push(int notch, int len) { all[static_cast<std::size_t>(count++)] = { notch, len }; }
+};
+inline Sizes sizes(const Block& b, int rate, int room)
+{
+    const int l = b.l, unit = unitsInStep[rate], total = b.len * unit, now = std::min(unitsOf[l][b.v[0]], total);
+    const auto fits = [&](int k, int len) { return fit(l, k, len * unit) == k; };
+    const auto stepsFor = [unit](int units) { return (units + unit - 1) / unit; };
+    Sizes out;
+    bool at = false;
+    for (int k = 0; k < numUnits[l]; ++k)
+    {
+        int len = b.len;
+        if (l == Half) // one that is longer than the block plays all of it, so that is what it is now
+        {
+            const int size = unitsOf[Half][k];
+            if (size <= now && !at) at = true, out.push(b.v[0], len); // the one it has
+            if (size == now) continue;
+            if (size > now)
+            {
+                len = std::max(len, stepsFor(size));
+                if (len > room) continue;
+            }
+        }
+        else if (!fits(k, len))
+        {
+            if (l == Reverse && (k < numUnits[l] - 1 || out.count > 1)) continue;
+            len = std::min(room, stepsFor(unitsOf[l][k] * (l == Gate ? 1 : 2)));
+            if (!fits(k, len)) continue;
+        }
+        out.push(k, len);
+    }
+    if (l == Half && !at) out.push(b.v[0], b.len);
+    return out;
+}
+// The block `by` notches further up, with `room` steps from where it begins to the next one in its lane. Up is always the shorter time.
 inline Block turned(Block b, int rate, int room, int by)
 {
-    const int l = b.l, k = mainKnob[l], unit = unitsInStep[rate];
-    auto &main = b.v[static_cast<std::size_t>(k)], &other = b.v[1];
-    if (l == Repeat || l == Reverse || l == Gate)
+    const int l = b.l;
+    auto &main = b.v[0], &other = b.v[1];
+    if (l == Repeat || l == Reverse || l == Gate || l == Half)
     {
-        std::array<std::pair<int, int>, 6> all {}; // the sizes it can be dragged to, the longest first, and the steps it then takes
-        int n = 0, from = 0;
-        const int now = fit(l, main, b.len * unit);
-        for (int i = 0; i < numUnits[l]; ++i)
-        {
-            int len = b.len;
-            if (fit(l, i, len * unit) != i)
-            {
-                if (l == Reverse && (i < numUnits[l] - 1 || n > 1)) continue;
-                const int need = unitsOf[l][i] * (l == Gate ? 1 : 2);
-                len = std::min(room, (need + unit - 1) / unit);
-                if (fit(l, i, len * unit) != i) continue;
-            }
-            if (i == now) from = n;
-            all[static_cast<std::size_t>(n++)] = { i, len };
-        }
-        const int to = std::min(n - 1, std::max(0, from + by));
-        if (to != from) main = static_cast<std::int8_t>(all[static_cast<std::size_t>(to)].first), b.len = static_cast<std::int8_t>(all[static_cast<std::size_t>(to)].second);
+        const auto all = sizes(b, rate, room);
+        const int now = fit(l, main, b.len * unitsInStep[rate]);
+        int from = 0;
+        while (from < all.count - 1 && all.all[static_cast<std::size_t>(from)] != std::pair<int, int> { now, b.len }) ++from;
+        const int to = std::min(all.count - 1, std::max(0, from + by));
+        if (to != from) main = static_cast<std::int8_t>(all.all[static_cast<std::size_t>(to)].first), b.len = static_cast<std::int8_t>(all.all[static_cast<std::size_t>(to)].second);
         return b; // unturned, what it says may be more than it has room for: that is kept
     }
-    const auto& knob = lanes()[static_cast<std::size_t>(l)].knobs[static_cast<std::size_t>(k)];
-    const int low = l == Filter ? std::min(main, other) : main, high = l == Filter ? std::max(main, other) : main;
+    if (l == Stop || l == Echo) by = -by;
+    const bool two = l == Filter || l == Ring; // those keep their shape: both ends move
+    const auto& knob = lanes()[static_cast<std::size_t>(l)].knobs[0];
+    const int low = two ? std::min(main, other) : main, high = two ? std::max(main, other) : main;
     by = std::min(knob.max - high, std::max(knob.min - low, by));
     main = static_cast<std::int8_t>(main + by);
-    if (l == Filter) other = static_cast<std::int8_t>(other + by);
+    if (two) other = static_cast<std::int8_t>(other + by);
     return b;
 }
 
@@ -269,6 +325,7 @@ constexpr double edge = 1e-3; // samples: a line this close behind a sample belo
 constexpr double forever = std::numeric_limits<double>::infinity();
 constexpr std::int64_t never = std::int64_t { 1 } << 60; // a sample that does not come
 inline double smooth(double x) { return x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x); }
+inline double blunt(double z) { return z / std::sqrt(1 + 2 * z * z); } // what is fed back bends before it can howl
 
 struct Host
 {
@@ -299,7 +356,7 @@ public:
         int handing = 0;
         bool dirty = false;
         Hold hold;
-        double gain = 1, wet = 0, a = 0, b = 0, c = 0, d = 0, g = -1;
+        double gain = 1, wet = 0, a = 0, b = 0, c = 0, d = 0, g = -1, turn = 0;
         double step = -1;
     };
 
@@ -321,13 +378,16 @@ public:
         for (std::size_t i = 0; i < room.size(); ++i) room[i].buf.resize(static_cast<std::size_t>(nearest(rooms[i] * fs)));
         for (std::size_t i = 0; i < spread.size(); ++i) spread[i].buf.resize(static_cast<std::size_t>(nearest(spreads[i] * fs)));
         for (auto& p : map) p.fill(-1);
+        std::int64_t c = 1;
+        while (static_cast<double>(c) < 0.07 * fs) c *= 2;
+        for (auto& q : comb) q.resize(static_cast<std::size_t>(c));
         reset();
     }
 
     void reset()
     {
         n = 0, pos = 0, per = 0, clock = false, wet = mix, loop = 0, K = 0, col = -1, acted = 0;
-        for (auto& t : tracks) t.now.on = t.was.on = false, t.handing = 0, t.dirty = false, t.gain = 1, t.wet = 0, t.a = t.b = t.c = t.d = 0, t.step = -1;
+        for (auto& t : tracks) t.now.on = t.was.on = false, t.handing = 0, t.dirty = false, t.gain = 1, t.wet = 0, t.a = t.b = t.c = t.d = t.turn = 0, t.step = -1;
         for (auto& e : echoes) e.live = 0, e.send = e.a = e.b = 0; // the tapes and the echoes' lines keep what is on them: nothing from before a restart is ever read
         quietRoom();
         peaks.fill(0), pic.fill(0), fresh.fill(0), acts.fill(0);
@@ -509,8 +569,8 @@ private:
             // Held: placed on the beat's grid, not from the press, and picked up part-way, so a loose press lands in time. A
             // press in the last quarter of a slice means the next one.
             const bool mine = v.on && v.held;
-            const int size = l == Filter || l == Crush || l == Verb ? 0 : units[I(h.v[0])];
-            const double len0 = l == Repeat || l == Reverse || l == Half || l == Gate || l == Duck ? (size != 0 ? size : 16) / 16.0 : stepLength(rate);
+            const bool sized = l == Repeat || l == Reverse || l == Half || l == Gate || l == Duck;
+            const double len0 = sized ? (units[I(h.v[0])] != 0 ? units[I(h.v[0])] : 16) / 16.0 : stepLength(rate);
             if (mine && !force && v.v[0] == h.v[0])
             {
                 if (l > Half && l < Echo)
@@ -522,7 +582,7 @@ private:
             }
             const double g = (at0 + slack) / len0, k = std::floor(g);
             active = true, at = -1, values = h.v, end = forever;
-            begin = l >= Echo || l == Filter || l == Crush ? at0 : (k + (g - k > 0.75 && !mine ? 1 : 0)) * len0;
+            begin = l >= Filter ? at0 : (k + (g - k > 0.75 && !mine ? 1 : 0)) * len0;
             auto& placed = held[static_cast<std::size_t>(l)];
             if (mine && !force && (l == Stop || l >= Filter)) begin = placed;
             placed = begin;
@@ -567,7 +627,13 @@ private:
         }
         else if (l == Stop) v.unit = h.on ? 16 * unit : units[I(v.v[0])] / 4.0 * static_cast<double>(v.size);
         else if (l == Duck) v.unit = units[I(v.v[0])] * unit;
-        else if (l == Filter) v.unit = h.on ? 64 * unit : static_cast<double>(v.size);
+        else if (l == Filter || l == Ring) v.unit = h.on ? 64 * unit : static_cast<double>(v.size);
+        else if (l == Phaser || l == Mod) // its swing keeps to the song, not to the block
+        {
+            const double w = 16.0 / units[I(v.v[0])];
+            t.turn = begin * w + static_cast<double>(n - v.origin) * per * w;
+            t.turn -= std::floor(t.turn);
+        }
         else if (l == Echo) throwEcho(v.v, static_cast<std::int64_t>(nearest(units[I(v.v[0])] * unit)));
         else if (l == Verb)
         {
@@ -596,18 +662,19 @@ private:
 
     // The tape between its samples, into l1 and r1: a cubic, but no closer to `now` than there are samples for one.
     static double heard(const float* t, std::int64_t i, std::int64_t m) { return i < 0 ? 0.0 : static_cast<double>(t[i & m]); } // before the first sample there was silence
-    void tap(int lane, double p, double now)
+    using Tape = std::array<std::vector<float>, 2>;
+    void tap(const Tape& from, double p, double now, std::int64_t m)
     {
         const double floorP = std::floor(p), f = p - floorP, d = now - p, c = std::min(1.0, std::max(0.0, d - 1));
         const auto i = static_cast<std::int64_t>(floorP);
         for (int k = 0; k < 2; ++k)
         {
-            const float* t = tape[J(lane)][J(k)].data();
-            const double y1 = heard(t, i, mask), y2 = d <= 0 ? y1 : heard(t, i + 1, mask), straight = y1 + f * (y2 - y1);
+            const float* t = from[J(k)].data();
+            const double y1 = heard(t, i, m), y2 = d <= 0 ? y1 : heard(t, i + 1, m), straight = y1 + f * (y2 - y1);
             double v = straight;
             if (c > 0)
             {
-                const double y0 = heard(t, i - 1, mask), y3 = heard(t, i + 2, mask), c1 = (y2 - y0) / 2, c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3, c3 = (y3 - y0) / 2 + 1.5 * (y1 - y2);
+                const double y0 = heard(t, i - 1, m), y3 = heard(t, i + 2, m), c1 = (y2 - y0) / 2, c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3, c3 = (y3 - y0) / 2 + 1.5 * (y1 - y2);
                 v = straight + c * (((c3 * f + c2) * f + c1) * f + y1 - straight);
             }
             (k == 0 ? l1 : r1) = v;
@@ -624,7 +691,8 @@ private:
     // One sample of an effect that moves time, both channels, into l1 and r1.
     void read(int l, Voice& v, std::int64_t now)
     {
-        const float *a = tape[J(l)][0].data(), *b = tape[J(l)][1].data();
+        const Tape& whole = tape[J(l)];
+        const float *a = whole[0].data(), *b = whole[1].data();
         const double L = static_cast<double>(a[now & mask]), R = static_cast<double>(b[now & mask]), nowD = static_cast<double>(now);
         const std::int64_t left = v.last - now, t = now - v.origin;
         l1 = L, r1 = R;
@@ -653,13 +721,13 @@ private:
             const auto up = [&](int j) { return bend == 0 || j == 0 ? 1.0 : std::pow(2.0, bend / 12 * (v.count > 1 ? std::min(1.0, static_cast<double>(j) / (v.count - 1)) : 1.0)); };
             const double r = up(k);
             if (r == 1) p1 = heard(a, v.origin + t - from, mask), q1 = heard(b, v.origin + t - from, mask);
-            else tap(l, std::min(nowD, originD + r * (tD - fromD)), nowD), p1 = l1, q1 = r1; // never past now
+            else tap(whole, std::min(nowD, originD + r * (tD - fromD)), nowD, mask), p1 = l1, q1 = r1; // never past now
             if (near <= f) // into the sound just before it, so the hit itself is untouched
             {
                 const double w = smooth(1 - nearD / fD), q = up(k + 1);
                 double c, d;
                 if (q == 1) c = heard(a, v.origin - near, mask), d = heard(b, v.origin - near, mask);
-                else tap(l, originD - q * nearD, nowD), c = l1, d = r1;
+                else tap(whole, originD - q * nearD, nowD, mask), c = l1, d = r1;
                 p1 += w * (c - p1), q1 += w * (d - q1);
             }
             if (v.v[3] > 0)
@@ -674,7 +742,7 @@ private:
             l1 = L, r1 = R;
             if (p < 2 || nowD - p > static_cast<double>(mask - 4)) return; // not heard yet, or no longer on the tape
             if (r == 1) p1 = heard(a, v.origin + from - 1 - (t - from), mask), q1 = heard(b, v.origin + from - 1 - (t - from), mask);
-            else tap(l, p, nowD), p1 = l1, q1 = r1;
+            else tap(whole, p, nowD, mask), p1 = l1, q1 = r1;
             if (near <= f)
             {
                 const double w = smooth(1 - nearD / fD);
@@ -710,7 +778,7 @@ private:
             if (speed <= 0) p1 = q1 = 0;
             else
             {
-                tap(l, originD + p, nowD), p1 = l1, q1 = r1;
+                tap(whole, originD + p, nowD, mask), p1 = l1, q1 = r1;
                 if (speed < 0.25)
                 {
                     const double w = std::sin(2 * pi * speed);
@@ -726,7 +794,7 @@ private:
         else // half: every window plays its own beginning, slowly
         {
             constexpr double slow[] { 1.0 / 4, 1.0 / 3, 1.0 / 2, 2.0 / 3, 3.0 / 4 };
-            tap(l, originD + fromD + slow[I(v.v[1])] * (tD - fromD), nowD), p1 = l1, q1 = r1;
+            tap(whole, originD + fromD + slow[I(v.v[1])] * (tD - fromD), nowD, mask), p1 = l1, q1 = r1;
             if (near <= f)
             {
                 const double w = smooth(1 - nearD / fD);
@@ -802,10 +870,10 @@ private:
             if (!v.on && t.wet <= 0) return;
             const double ramp = 1.0 / fade;
             if (t.wet <= 0) t.a = t.c = 0, t.b = x[0], t.d = y[0], t.step = -1, t.g = -1;
-            const double reso = v.v[2] / 100, k = 1 / (0.6 * std::pow(2.0, reso * 4)), tame = 1 / (1 + 1.3 * reso * reso);
+            const double reso = v.v[2] / 100, k = 1 / (0.6 * std::pow(2.0, reso * 4)), tame = (v.v[3] == 1 ? 1.7 : 1.0) / (1 + 1.3 * reso * reso); // a band is less of the sound, so it is given more
             const int type = I(v.v[3]);
             const double h = std::max(1.0, fs / (24000 * std::pow(2.0, -v.v[0] * 0.063))), levels = l == Crush ? static_cast<double>(1 << (I(v.v[1]) - 1)) : 1;
-            const double drive = 1 + v.v[2] * 0.2, bite = drive - 1, even = std::pow(drive, -0.37); // as loud driven as not
+            const double drive = 1 + v.v[2] * 0.2, bite = drive - 1, even = std::pow(drive, -0.48); // as loud driven as not
             for (int j = 0; j < m; ++j)
             {
                 const double at = static_cast<double>(n0 + j - v.origin);
@@ -842,6 +910,104 @@ private:
                     p = t.a, q = t.b;
                 }
                 x[J(j)] += t.wet * (p - in1), y[J(j)] += t.wet * (q - in2);
+            }
+            return;
+        }
+        if (l == Ring) // times a tone that can glide; the third type only dips it
+        {
+            if (!v.on && t.wet <= 0) return;
+            const double ramp = 1.0 / fade, mixed = v.v[2] / 100;
+            const int type = I(v.v[3]);
+            if (t.wet <= 0) t.a = 0, t.g = -1;
+            for (int j = 0; j < m; ++j)
+            {
+                const double at = static_cast<double>(n0 + j - v.origin);
+                const bool want = v.on && v.last - n0 - j > fade;
+                t.wet = std::max(0.0, std::min(1.0, t.wet + (want ? ramp : -ramp)));
+                if (t.wet <= 0) continue;
+                if (((n0 + j) & 15) == 0 || t.g < 0)
+                {
+                    const double u = std::min(1.0, std::max(0.0, at / v.unit));
+                    t.g = std::min(0.45, tuned(v.v[0] + (v.v[1] - v.v[0]) * u) / fs);
+                }
+                const double c = std::sin(2 * pi * t.a), g = type == 0 ? 1.3 * c : type == 1 ? std::max(-1.0, std::min(1.0, 5 * c)) : 0.65 + 0.65 * c;
+                t.a += t.g;
+                if (t.a >= 1) t.a -= 1;
+                const double w = t.wet * mixed * (g - 1);
+                x[J(j)] += w * x[J(j)], y[J(j)] += w * y[J(j)];
+            }
+            return;
+        }
+        if (l == Phaser) // six stages a side, the right a quarter of a turn behind, over the dry sound
+        {
+            if (!v.on && t.wet <= 0) return;
+            auto& s = stages;
+            const double ramp = 1.0 / fade, span = v.v[1] * 0.024, base = swept(v.v[2]), again = v.v[3] / 100, level = 0.68 * (1 - 0.2 * again), inc = per * 16 / unitsOf[Phaser][I(v.v[0])];
+            const auto place = [&](double turn) {
+                const double g = std::tan(pi * std::max(20.0, std::min(0.45 * fs, base * std::pow(2.0, -span * std::cos(2 * pi * turn)))) / fs);
+                return (g - 1) / (g + 1);
+            };
+            if (t.wet <= 0) s.fill(0), t.g = -1;
+            for (int j = 0; j < m; ++j)
+            {
+                const bool want = v.on && v.last - n0 - j > fade;
+                t.wet = std::max(0.0, std::min(1.0, t.wet + (want ? ramp : -ramp)));
+                if (((n0 + j) & 15) == 0 || t.g < 0)
+                {
+                    const double a = place(t.turn), b = place(t.turn - 0.25);
+                    if (t.g < 0) t.a = a, t.b = b;
+                    t.g = 1, t.c = (a - t.a) / 16, t.d = (b - t.b) / 16;
+                }
+                t.turn += inc;
+                if (t.turn >= 1) t.turn -= 1;
+                t.a += t.c, t.b += t.d;
+                if (t.wet <= 0) continue;
+                const double in1 = x[J(j)], in2 = y[J(j)];
+                double p = in1 + again * blunt(s[12]), q = in2 + again * blunt(s[13]);
+                for (std::size_t i = 0; i < 6; ++i)
+                {
+                    const double o = t.a * p + s[i], r = t.b * q + s[6 + i];
+                    s[i] = p - t.a * o, s[6 + i] = q - t.b * r, p = o, q = r;
+                }
+                s[12] = p, s[13] = q;
+                x[J(j)] += t.wet * (level * (in1 + p) - in1), y[J(j)] += t.wet * (level * (in2 + q) - in2);
+            }
+            return;
+        }
+        if (l == Mod) // a short delay that swings: a flanger when it is shortest, a chorus when it is long, and the longer the less, or it would sing out of tune
+        {
+            float *A = comb[0].data(), *B = comb[1].data();
+            const auto k = static_cast<std::int64_t>(comb[0].size()) - 1;
+            if (!v.on && t.wet <= 0) // it is never empty when it starts
+            {
+                for (int j = 0; j < m; ++j) A[(n0 + j) & k] = static_cast<float>(x[J(j)]), B[(n0 + j) & k] = static_cast<float>(y[J(j)]);
+                return;
+            }
+            const double ramp = 1.0 / fade, late = wait(v.v[2]), base = late * fs / 1000, span = v.v[1] / 100 * 0.9 * 6 / (6 + late), again = v.v[3] / 100, level = 0.7 * (1 - 0.2 * std::abs(again)), inc = per * 16 / unitsOf[Mod][I(v.v[0])];
+            constexpr double most = 0.7; // samples a sample: how fast it may run to another place
+            const auto place = [&](double turn) { return std::max(2.0, base * (1 - span * std::cos(2 * pi * turn))); };
+            if (t.wet <= 0) t.g = -1;
+            for (int j = 0; j < m; ++j)
+            {
+                const std::int64_t at = n0 + j;
+                const double atD = static_cast<double>(at), in1 = x[J(j)], in2 = y[J(j)];
+                const bool want = v.on && v.last - at > fade;
+                t.wet = std::max(0.0, std::min(1.0, t.wet + (want ? ramp : -ramp)));
+                if ((at & 15) == 0 || t.g < 0)
+                {
+                    const double a = place(t.turn), b = place(t.turn - 0.25);
+                    if (t.g < 0) t.a = a, t.b = b;
+                    t.g = 1, t.c = std::max(-most, std::min(most, (a - t.a) / 16)), t.d = std::max(-most, std::min(most, (b - t.b) / 16));
+                }
+                t.turn += inc;
+                if (t.turn >= 1) t.turn -= 1;
+                t.a = std::max(2.0, t.a + t.c), t.b = std::max(2.0, t.b + t.d);
+                tap(comb, atD - t.b, atD - 1, k);
+                const double q = r1;
+                tap(comb, atD - t.a, atD - 1, k);
+                const double p = l1, f = again * t.wet;
+                A[at & k] = static_cast<float>(in1 + f * blunt(p)), B[at & k] = static_cast<float>(in2 + f * blunt(q));
+                x[J(j)] += t.wet * (level * (in1 + p) - in1), y[J(j)] += t.wet * (level * (in2 + q) - in2);
             }
             return;
         }
@@ -899,7 +1065,7 @@ private:
             for (auto& c : room)
             {
                 const double z = c.buf[c.at];
-                if (frozen) c.out = z;
+                if (frozen) c.out = at - v.origin < static_cast<std::int64_t>(c.buf.size()) ? z * (1 - 0.8 * smooth(static_cast<double>(at - v.origin) * ramp)) : z; // what it held before makes way for what it takes now
                 else c.low += r.tone * (z - c.low), c.out = c.gain * c.low;
                 sum += c.out;
             }
@@ -963,7 +1129,9 @@ private:
     unsigned acted = 0;
     double bpm = 120, per = 0, l1 = 0, r1 = 0;
     std::int64_t n = 0, K = 0, mask = 0;
-    std::array<std::array<std::vector<float>, 2>, 4> tape;
+    std::array<Tape, 4> tape;
+    Tape comb;                       // mod's line
+    std::array<double, 14> stages {}; // the phaser's six a side, and what it feeds back
     std::array<int, mostSlices> ends {};
     Stretch x {}, y {}, dx {}, dy {}, ex {}, ey {};
     std::array<double, numStages> peaks {};

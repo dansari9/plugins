@@ -2,7 +2,7 @@
 // pattern for four seconds, then stretches of random but repeatable abuse. Tests/MinceTests.cpp runs the same script, number for
 // number (its Rand, Sound, abuse and presetRun are these). A result is one number for every WINDOW samples: both channels, each
 // sample times a weight, summed; then one for the pictures.
-export const WINDOW = 2048, SECONDS = 4, ABUSES = 36;
+export const WINDOW = 8192, SECONDS = 4, ABUSES = 36;
 
 export class Rand {
   constructor(seed) { this.s = seed >>> 0; }
@@ -76,11 +76,10 @@ export function screen(core, presets, c) {
   if (s.sel >= 0) s.lane = list[s.sel].l;
   if (flag(3)) { const l = r.below(LANES); s.ghost = { l, at: r.below(16), len: 1, v: brush[l] }; }
   s.holds = lanes.map((_, l) => (flag(6) ? brush[l] : null)); s.since = lanes.map(() => (flag(3) ? null : flag(3) ? 0 : 16 * r.unit() * Math.max(0, now)));
-  const ids = ['prev', 'next', 'swing', 'mix', 'roll', 'clear', 'undo', 'pattern-', 'pattern+', 'rate-', 'rate+', 'knob' + r.below(4), 'lane' + r.below(LANES)], hot = [ids[r.below(ids.length)], ids[r.below(ids.length)]];
+  const ids = ['prev', 'next', 'swing', 'mix', 'roll', 'clear', 'undo', 'pattern-', 'pattern+', 'rate-', 'rate+', 'knob' + r.below(4), 'lane' + r.below(LANES), 'on' + r.below(LANES)], hot = [ids[r.below(ids.length)], ids[r.below(ids.length)]];
   s.marked = (id) => hot.includes(id);
-  s.heard = new Float32Array(STAGES * WIDE); s.guess = new Float32Array(STAGES * WIDE); s.stale = new Uint8Array(WIDE);
+  s.heard = new Float32Array(STAGES * WIDE); s.guess = new Float32Array(STAGES * WIDE);
   for (const p of [s.heard, s.guess]) for (let i = 0; i < p.length; ++i) { const v = r.unit(); p[i] = flag(5) ? 0 : v * v * v; }
-  for (let i = 0; i < WIDE; ++i) s.stale[i] = flag(3) ? 1 : 0; s.gain = 0.8 + r.unit(); s.turning = flag(2);
-  if (c === SCREENS - 1) { s.sel = list.findIndex((b) => b.l === core.STOP && b.v[3]); s.lane = core.STOP; s.turning = true; } // a stop that is dragged says its time, not its way
+  s.gain = 0.8 + r.unit(); s.turning = flag(2);
   return s;
 }

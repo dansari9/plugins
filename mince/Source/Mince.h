@@ -1,4 +1,4 @@
-// mince: ten effects one after another, each on its own lane of sixteen steps. Engine.h is the sound (a line-for-line port of the
+// mince: thirteen effects one after another, each on its own lane of sixteen steps. Engine.h is the sound (a line-for-line port of the
 // site's), Face.h the picture, MinceEditor.cpp the gestures; this is the plug-in around them.
 //
 // Who owns what. The host owns the parameters: mix, swing, step length, which pattern, which lanes are on. The project owns the
@@ -38,8 +38,10 @@ public:
     void setStateInformation(const void*, int) override;
 
     // FROZEN: the parameters' order, for hosts that count them; new ones only ever go at the end.
-    enum Param { Mix, Swing, Rate, PatternParam, FirstLane, Bypass = FirstLane + mince::numLanes, numParams };
+    enum Param { Mix, Swing, Rate, PatternParam, FirstLane, Bypass = FirstLane + 10, LaterLanes, numParams = LaterLanes + 3 };
     static const std::array<const char*, numParams> ids;
+    // The switch of a lane. Ring, phaser and mod came later than the lanes they sit between.
+    static constexpr int switchOf(int lane) { return lane < mince::Ring ? FirstLane + lane : lane <= mince::Mod ? LaterLanes + lane - mince::Ring : FirstLane + lane - 3; }
     int value(int p) const { return juce::roundToInt(raw[static_cast<std::size_t>(p)]->load(std::memory_order_relaxed)); }
     unsigned lanesOn() const;
     void set(int p, int v); // one gesture, if it changes anything

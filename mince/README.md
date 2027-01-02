@@ -1,14 +1,14 @@
 # Mince
 
-Effect sequencer (version `0.1.0`): an abacus of ten effects, one rod each, over sixteen steps; the beads are what each clip does. The design and
-its reasons are in `docs/mince-design.md`.
+Effect sequencer (version `0.1.0`): thirteen effects, one lane each, over sixteen steps; a block is as long as the effect lasts
+and says the time it works in. The design and its reasons are in `docs/mince-design.md`.
 
 The browser version in `dansari9/plugins-site` is the reference, and this is its port, line for line:
 
 | Here | There |
 |---|---|
 | `Source/Engine.h` | `public/dsp/mince-core.js` |
-| `Source/Presets.h` (table by `Tests/tools/presets.mjs`) | `public/js/mince-presets.js` |
+| `Source/Presets.h` (table by `Tests/tools/presets.mjs`) | `public/dsp/mince-presets.js` |
 | `Source/Sheet.h` | `public/js/mince-sheet.js`, `bigknob.js` |
 | `Source/Face.h` | `public/js/mince-face.js` |
 | `Source/MinceEditor.cpp` | `public/js/mince-panel.js`, and how `mince-sheet.js` paints |
@@ -23,7 +23,7 @@ Only here: `Mince.cpp` (the host's clock, loop and bypass), `Feed.h` (what cross
 | AU type / subtype / manufacturer | `aufx` / `Minc` / `Dwks` |
 | Bundle ID | `com.dripworks.mince` |
 | Files | `mince.component`, `mince.vst3` |
-| Parameters, append-only | `mix swing rate pattern repeat reverse stop half gate duck filter crush echo verb bypass` |
+| Parameters, append-only | `mix swing rate pattern repeat reverse stop half gate duck filter crush echo verb bypass ring phaser mod` |
 | State root | `<MINCE stateVersion="1">` |
 | Programs, append-only | the order of `presets()` |
 

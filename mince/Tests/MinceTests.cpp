@@ -88,19 +88,28 @@ static void testEngine()
             CHECK_IS(h.h, golden::words[l][k]);
         }
         script::Hash h;
+        const auto by = [](const Knob& k) { return k.max - k.min > 10 ? 9 : 1; };
+        struct Long // as long as it has been held, which is no number of steps
+        {
+            int l;
+            double len;
+            Values v;
+        };
         for (int rate = 0; rate < 3; ++rate)
-            for (int len = 1; len <= 16; ++len)
-                for (int a = knobs[0].min; a <= knobs[0].max; ++a)
-                    for (int b = knobs[1].min; b <= knobs[1].max; ++b)
-                        for (int d = 0; d < (l == Stop ? 3 : 1); ++d)
-                        {
-                            auto x = block(l, 0, len, a, b);
-                            if (l == Stop) x.v[3] = static_cast<std::int8_t>(d);
-                            h.text(label(x, rate));
-                        }
+            for (int len = 1; len <= 16 + 3; ++len)
+                for (int a = knobs[0].min; a <= knobs[0].max; a += by(knobs[0]))
+                    for (int b = knobs[1].min; b <= knobs[1].max; b += by(knobs[1]))
+                        for (int d = 0; d < (l == Stop ? 3 : l == Gate ? 2 : 1); ++d)
+                            for (const int room : { -1, 3, 4, 5, 8, 99 })
+                            {
+                                auto x = block(l, 0, std::min(16, len), a, b);
+                                if (l == Stop) x.v[3] = static_cast<std::int8_t>(d);
+                                if (l == Gate && d == 1) x.v[2] = 0;
+                                constexpr double lengths[] { 0.37, 1.8, 5.27 };
+                                h.text(len > 16 ? label(Long { l, lengths[len - 17], x.v }, rate, room, true) : label(x, rate, room));
+                            }
         CHECK_IS(h.h, golden::labels[l]);
         script::Hash t; // dragged up or down
-        const auto by = [](const Knob& k) { return k.max - k.min > 10 ? 9 : 1; };
         for (int rate = 0; rate < 3; ++rate)
             for (int len = 1; len <= 16; ++len)
                 for (const int room : { len, (len + 16) / 2, 16 })
@@ -242,6 +251,7 @@ static Sound dry(int count, int channels = 2)
         for (int i = 0; i < count; ++i) s[z(c)].push_back(noise(std::min(c, channels - 1), i));
     return s;
 }
+static const int programs = static_cast<int>(presets().size());
 constexpr int barLength = 115200; // at 100 bpm and 48 kHz: sixteen steps of 7200 samples
 
 static void testPlugin()
@@ -251,10 +261,11 @@ static void testPlugin()
         CHECK_IS(p.getName(), juce::String("Mince"));
         CHECK(!p.acceptsMidi() && !p.producesMidi() && !p.isMidiEffect() && p.hasEditor());
         CHECK_IS(p.getLatencySamples(), 0);
-        CHECK_IS(p.getNumPrograms(), 17);
+        CHECK_IS(p.getNumPrograms(), 44);
         juce::StringArray ids;
         for (auto* q : p.getParameters()) ids.add(dynamic_cast<juce::AudioProcessorParameterWithID*>(q)->paramID), CHECK_IS(q->getValue(), q->getDefaultValue());
-        CHECK_IS(ids.joinIntoString(" "), juce::String("mix swing rate pattern repeat reverse stop half gate duck filter crush echo verb bypass")); // FROZEN
+        CHECK_IS(ids.joinIntoString(" "), juce::String("mix swing rate pattern repeat reverse stop half gate duck filter crush echo verb bypass ring phaser mod")); // FROZEN
+        for (int l = 0; l < numLanes; ++l) CHECK_IS(juce::String(Proc::ids[z(Proc::switchOf(l))]), juce::String(lanes()[z(l)].id));
         CHECK(p.getBypassParameter() == p.apvts.getParameter("bypass"));
         const auto layout = [&](int in, int out) {
             juce::AudioProcessor::BusesLayout l;
@@ -285,7 +296,7 @@ static void testPlugin()
         Rig r;
         r.clear(), CHECK_IS(apart(r.run(48000, noise), dry(48000)), 0.0);
         r.p.setCurrentProgram(3);
-        for (int l = 0; l < numLanes; ++l) r.p.set(Proc::FirstLane + l, 0);
+        for (int l = 0; l < numLanes; ++l) r.p.set(Proc::switchOf(l), 0);
         r.head.ppq = 0, r.p.reset(), CHECK_IS(apart(r.run(n, noise), dry(n)), 0.0);
         Rig b;
         b.p.set(Proc::Bypass, 1), CHECK_IS(apart(b.run(n, noise), dry(n)), 0.0);
@@ -405,7 +416,7 @@ static void testPlugin()
         r.run(4096, noise), audioAllocations = 0;
         for (int k = 0; k < 200; ++k)
         {
-            if (k % 7 == 0) r.p.setCurrentProgram(random.nextInt(17));
+            if (k % 7 == 0) r.p.setCurrentProgram(random.nextInt(programs));
             if (k % 5 == 0) r.p.set(random.nextInt(Proc::numParams), random.nextInt(100));
             const auto v = startsOf(k % numLanes);
             r.p.holds[z(k % numLanes)] = random.nextBool() ? packed(&v) : 0;
@@ -418,10 +429,10 @@ static void testPlugin()
     }
     { // how much of a processor it takes
         Rig r;
-        r.clear(), r.draw({ block(Repeat, 0, 16, 2, 2, 5), block(Reverse, 0, 16, 2, 0, 5), block(Stop, 0, 16), block(Half, 0, 16), block(Gate, 0, 16), block(Duck, 0, 16), block(Filter, 0, 16), block(Crush, 0, 16), block(Echo, 0, 16), block(Verb, 0, 16) });
+        r.clear(), r.draw({ block(Repeat, 0, 16, 2, 2, 5), block(Reverse, 0, 16, 2, 0, 5), block(Stop, 0, 16), block(Half, 0, 16), block(Gate, 0, 16), block(Duck, 0, 16), block(Filter, 0, 16), block(Crush, 0, 16), block(Ring, 0, 16), block(Phaser, 0, 16), block(Mod, 0, 16), block(Echo, 0, 16), block(Verb, 0, 16) });
         const auto from = std::chrono::steady_clock::now();
         r.run(480000, noise);
-        std::cout << "all ten lanes at once: " << 100 * std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() / 10 << " % of real time at 48 kHz\n";
+        std::cout << "all thirteen lanes at once: " << 100 * std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() / 10 << " % of real time at 48 kHz\n";
     }
 }
 
@@ -464,7 +475,7 @@ static void testState()
         const std::string letters = "repat gduck0123456789 -;;  \x01\xff"; // it takes anything
         for (int k = 0; k < 3000; ++k)
         {
-            std::string t = write(bankOf(presets()[z(r.below(17))])[0]);
+            std::string t = write(bankOf(presets()[z(r.below(programs))])[0]);
             for (int j = 0; j < 1 + r.below(8) && !t.empty(); ++j) t[static_cast<std::size_t>(r.below(static_cast<int>(t.size())))] = letters[static_cast<std::size_t>(r.below(static_cast<int>(letters.size())))];
             const auto p = mince::read(t);
             for (int i = 0; i < p.count; ++i)
@@ -479,7 +490,7 @@ static void testState()
     }
     { // everything comes back
         Proc a, b;
-        a.setCurrentProgram(6), a.set(Proc::Swing, 61), a.set(Proc::Mix, 43), a.set(Proc::Rate, 2), a.set(Proc::PatternParam, 3), a.set(Proc::FirstLane + Echo, 0), a.set(Proc::Bypass, 1), a.editorWidth = 1320;
+        a.setCurrentProgram(6), a.set(Proc::Swing, 61), a.set(Proc::Mix, 43), a.set(Proc::Rate, 2), a.set(Proc::PatternParam, 3), a.set(Proc::switchOf(Echo), 0), a.set(Proc::switchOf(Phaser), 0), a.set(Proc::Bypass, 1), a.editorWidth = 1320;
         auto bank = a.patterns();
         bank[7].push(block(Stop, 3, 5, 1, 40, -30, 2, 60)), a.write(bank);
         const auto m = stateOf(a);
@@ -488,13 +499,13 @@ static void testState()
         CHECK(b.patterns() == bank && b.revision() != before), CHECK_IS(b.getCurrentProgram(), 6), CHECK_IS(b.editorWidth.load(), 1320);
         for (int i = 0; i < Proc::numParams; ++i) CHECK_IS(b.value(i), a.value(i));
         CHECK(stateOf(b) == m);
-        for (int i = 0; i < 17; ++i) // and so does every program, by its own name
+        for (int i = 0; i < programs; ++i) // and so does every program, by its own name
         {
             a.setCurrentProgram(i);
             const auto s = stateOf(a);
             b.setStateInformation(s.getData(), static_cast<int>(s.getSize()));
             CHECK(b.patterns() == bankOf(presets()[z(i)]) && b.getCurrentProgram() == i && b.getProgramName(i) == presets()[z(i)].name);
-            CHECK_IS(b.value(Proc::PatternParam), 0), CHECK_IS(b.lanesOn(), 1023u);
+            CHECK_IS(b.value(Proc::PatternParam), 0), CHECK_IS(b.lanesOn(), script::everyLane);
         }
     }
     { // what is not a project changes nothing; what is only half of one is filled up
@@ -507,8 +518,13 @@ static void testState()
         p.setStateInformation(nullptr, 10), p.setStateInformation(was.getData(), -1), CHECK(stateOf(p) == was);
         const auto m = binary("<MINCE preset=\"99\" seed=\"x\" editorWidth=\"-4\" patA=\"gate 0 4\"><PARAM id=\"mix\" value=\"nan\"/><PARAM id=\"swing\" value=\"900\"/><PARAM id=\"rate\" value=\"2\"/></MINCE>");
         p.setStateInformation(m.getData(), static_cast<int>(m.getSize()));
-        CHECK_IS(p.value(Proc::Mix), 100), CHECK_IS(p.value(Proc::Swing), 75), CHECK_IS(p.value(Proc::Rate), 2), CHECK_IS(p.getCurrentProgram(), 16), CHECK_IS(p.seed(), 1), CHECK_IS(p.editorWidth.load(), 0);
+        CHECK_IS(p.value(Proc::Mix), 100), CHECK_IS(p.value(Proc::Swing), 75), CHECK_IS(p.value(Proc::Rate), 2), CHECK_IS(p.getCurrentProgram(), programs - 1), CHECK_IS(p.seed(), 1), CHECK_IS(p.editorWidth.load(), 0);
         CHECK_IS(write(p.patterns()[0]), std::string("gate 0 4 3 0 50 0 100")), CHECK_IS(p.patterns()[1].count, 0);
+        // one from before ring, phaser and mod: the switches it knows are its own, the others are on, and every block keeps its lane
+        const auto old = binary("<MINCE preset=\"0\" patA=\"echo 4 1 3 55 70 80 100;verb 12 2 75 60 70 100;half 8 4 2 2 0 100;duck 0 4 1 90 70 100;gate 0 2 3 0 10 0 100\"><PARAM id=\"crush\" value=\"0\"/><PARAM id=\"echo\" value=\"1\"/><PARAM id=\"verb\" value=\"0\"/><PARAM id=\"bypass\" value=\"0\"/></MINCE>");
+        p.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        CHECK_IS(p.lanesOn(), script::everyLane & ~(1u << Crush) & ~(1u << Verb)), CHECK_IS(p.value(Proc::Bypass), 0);
+        CHECK_IS(write(p.patterns()[0]), std::string("echo 4 1 3 55 70 80 100;verb 12 2 75 60 70 100;half 8 4 2 2 0 100;duck 0 4 1 90 70 100;gate 0 2 3 0 10 0 100"));
         juce::Random r(9); // broken anywhere, it does not fall over
         for (int k = 0; k < 400; ++k)
         {
@@ -663,7 +679,7 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         for (int i = 1; i <= 5; ++i) c.mouseDrag(event(c, at.translated(0, -up * static_cast<float>(i) / 5 / zoom), at, 1, keys));
         c.mouseUp(event(c, at, at, 1, keys)), r.probe->tick();
     }
-    static juce::Point<float> at(int l, int step, double f = 0.5) { return { static_cast<float>((step + f) * 56 + 0.6), static_cast<float>((l + 0.6) * 40) }; } // the steps begin at 117.6 px, their component at 117
+    static juce::Point<float> at(int l, int step, double f = 0.5) { return { static_cast<float>((step + f) * 56 + 0.6), static_cast<float>((l + 0.5) * 32) }; } // the steps begin at 117.6 px, their component at 117
     void drag(int l, int from, int to, double f = 0.5) const
     {
         auto& c = find("grid");
@@ -720,7 +736,7 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         return out;
     }
     void redo() const { CHECK(key("grid", 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier)); }
-    void lane(int l, bool on) const { r.p.set(Proc::FirstLane + l, on ? 1 : 0), r.probe->tick(); } // as the host does: the window has no switch for it
+    void lane(int l, bool on) const { r.p.set(Proc::switchOf(l), on ? 1 : 0), r.probe->tick(); } // as the host does
     int count() const { return r.s().blocks().count; }
     void wait(double ms) const { testMs = testMs + ms, r.probe->tick(); }
 };
@@ -742,7 +758,7 @@ static void testWindow()
         Bench t; // a click paints one step, a drag as far as it goes, either way
         t.click(Gate, 2), t.drag(Filter, 5, 8), t.drag(Filter, 14, 11);
         CHECK_IS(t.clips(Gate), "2+1"), CHECK_IS(t.clips(Filter), "5+4 11+4"), CHECK_IS(t.s().lane, static_cast<int>(Filter)), CHECK(t.sent());
-        CHECK_IS(t.find("grid").getBounds().toString(), juce::String("117 80 897 400"));
+        CHECK_IS(t.find("grid").getBounds().toString(), juce::String("117 60 897 416"));
     }
     {
         Bench t; // painting stops at the next clip in its lane, and other lanes are not in the way
@@ -772,20 +788,22 @@ static void testWindow()
     }
     {
         Bench t; // in every lane, what the clip says
-        t.lift(Half, 8, 20), CHECK_IS(t.knob(Half, 1)[0], 3), t.lift(Duck, 8, -40), CHECK_IS(t.knob(Duck, 1)[0], 70), t.lift(Echo, 8, 20), CHECK_IS(t.knob(Echo, 0)[0], 4), t.lift(Stop, 8, -20), CHECK_IS(t.knob(Stop, 0)[0], 2);
-        t.lift(Filter, 8, -40), CHECK_IS(t.knob(Filter, 0)[0], 10), CHECK_IS(t.knob(Filter, 1)[0], 68), t.lift(Duck, 8, 40, 0, 0.5, true), CHECK_IS(t.knob(Duck, 1)[0], 72), t.click(Duck, 12), CHECK_IS(t.knob(Duck, 1)[1], 72);
-        CHECK(t.key("grid", juce::KeyPress::upKey)), CHECK_IS(t.knob(Duck, 1)[1], 73), CHECK(t.sent());
+        const auto is = [&](int l, float up, int k, int want) { t.lift(l, 8, up), CHECK_IS(t.knob(l, k)[0], want); };
+        is(Duck, 20, 0, 2), is(Echo, 20, 0, 2), is(Stop, 20, 0, 2), is(Phaser, 20, 0, 4), is(Mod, -20, 0, 3), is(Crush, 20, 0, 70), is(Verb, -20, 0, 45), is(Half, -20, 0, 3), CHECK_IS(t.clips(Half), "8+2");
+        is(Filter, -40, 0, 10), CHECK_IS(t.knob(Filter, 1)[0], 68), is(Ring, 24, 0, 81), CHECK_IS(t.knob(Ring, 1)[0], 81); // both ends
+        t.lift(Crush, 8, 40, 0, 0.5, true), CHECK_IS(t.knob(Crush, 0)[0], 72), t.click(Crush, 12), CHECK_IS(t.knob(Crush, 0)[1], 72);
+        CHECK(t.key("grid", juce::KeyPress::upKey)), CHECK_IS(t.knob(Crush, 0)[1], 73), CHECK(t.sent());
         t.click(Gate, 4), t.lift(Gate, 4, 20, 12), CHECK_IS(t.clips(Gate), "4+1"), CHECK_IS(t.knob(Gate, 0)[0], 4), t.lift(Gate, 4, 60, 168), CHECK_IS(t.clips(Gate), "7+1"), CHECK_IS(t.knob(Gate, 0)[0], 4); // it keeps the way it set off
-        t.editor->setSize(528, 376), t.lift(Duck, 8, -40), CHECK_IS(t.knob(Duck, 1)[0], 52); // px as they are seen, at any size
+        t.editor->setSize(528, 376), t.lift(Crush, 8, -40), CHECK_IS(t.knob(Crush, 0)[0], 52); // px as they are seen, at any size
     }
     {
         Bench t; // the knobs turn the clip that is outlined; after a click on the name, the whole lane
         t.drag(Gate, 0, 3), t.drag(Gate, 8, 11), CHECK(t.knob(Gate, 2) == (std::vector<int> { 50, 50 })), t.turn("knob1", 60);
         const auto one = t.knob(Gate, 2);
-        CHECK(one[0] == 50 && one[1] == 74), t.tap("lane4"), CHECK_IS(t.s().sel, -1), t.turn("knob1", -40);
+        CHECK(one[0] == 50 && one[1] == 77), t.tap("lane4"), CHECK_IS(t.s().sel, -1), t.turn("knob1", -40);
         const auto all = t.knob(Gate, 2);
         CHECK(all[0] == all[1] && all[0] < one[1]), t.tap("undo"), CHECK(t.knob(Gate, 2) == one), t.click(Gate, 14), CHECK_IS(t.knob(Gate, 2)[2], all[0]), CHECK(t.sent());
-        t.turn("knob1", 60, true), CHECK_IS(t.knob(Gate, 2)[2], all[0] + 2); // shift: ten times finer
+        t.turn("knob1", 60, true), CHECK_IS(t.knob(Gate, 2)[2], all[0] + 3); // shift: ten times finer
         auto& k = t.find("knob1");
         const auto e = Mouse::event(k, { 20, 8 }, { 20, 8 }, 2);
         k.mouseDown(e), k.mouseDoubleClick(e), k.mouseUp(e), CHECK_IS(t.knob(Gate, 2)[2], 50);
@@ -795,7 +813,7 @@ static void testWindow()
         CHECK_IS(reader->getValueInterface()->getCurrentValueAsString(), juce::String("51%")), reader->getValueInterface()->setValue(100), CHECK_IS(t.knob(Gate, 2)[2], 90);
     }
     {
-        Bench t; // what a drag on the clip turns has no dial, every other knob has one
+        Bench t; // what a block says has no dial, every other knob has one
         for (int l = 0; l < numLanes; ++l)
         {
             t.tap("lane" + juce::String(l)), t.click(l, l);
@@ -811,7 +829,7 @@ static void testWindow()
                 CHECK(t.key(id, juce::KeyPress::homeKey)), CHECK_IS(t.knob(l, n)[0], knob.min), CHECK(t.key(id, juce::KeyPress::endKey)), CHECK_IS(t.knob(l, n)[0], knob.max);
                 dials.push_back(n);
             }
-            CHECK_IS(static_cast<int>(dials.size()), knobsOf[l] - 1), CHECK(std::find(dials.begin(), dials.end(), mainKnob[l]) == dials.end());
+            CHECK_IS(static_cast<int>(dials.size()), knobsOf[l] - 1), CHECK(std::find(dials.begin(), dials.end(), 0) == dials.end());
         }
         CHECK(t.sent());
     }
@@ -848,6 +866,15 @@ static void testWindow()
         t.play(3.4), t.press("lane0"), t.play(1), CHECK(t.s().since[0] >= 3 && t.s().since[0] <= 4), CHECK_IS(t.s().holds, 1u), t.play(3), t.release("lane0"), t.play(0.5);
         CHECK_IS(t.s().holds, 0u), CHECK_IS(t.count(), 0), t.press("lane2"), t.play(1), t.stop(), CHECK_IS(t.s().holds, 0u); // and when the host stops
         t.play(1), t.press("lane5"), t.play(1), t.editor.reset(), t.probe = nullptr, CHECK_IS(t.p.holds[5].load(), std::uint64_t { 0 }); // or the window goes
+    }
+    {
+        Bench t; // the dot beside a name switches its lane, for the host too, and undo takes it back
+        for (const int l : { static_cast<int>(Gate), static_cast<int>(Ring), static_cast<int>(Verb) })
+        {
+            const auto dot = "on" + juce::String(l);
+            t.tap(dot), CHECK_IS(t.s().on, script::everyLane & ~(1u << l)), CHECK_IS(t.p.value(Proc::switchOf(l)), 0), CHECK_IS(t.p.lanesOn(), t.s().on);
+            t.tap(dot), CHECK_IS(t.s().on, script::everyLane), t.tap("undo"), CHECK_IS(t.s().on, script::everyLane & ~(1u << l)), t.tap("undo"), CHECK_IS(t.p.lanesOn(), script::everyLane);
+        }
     }
     {
         Bench t; // a lane that the host switches off leaves the sound alone
@@ -891,13 +918,13 @@ static void testWindow()
     }
     {
         Bench t(false); // presets, steps, swing and mix
-        t.tap("next"), CHECK_IS(t.s().preset, std::string(presets()[1].name)), CHECK_IS(t.p.getCurrentProgram(), 1), t.tap("prev"), t.tap("prev"), CHECK_IS(t.p.getCurrentProgram(), 16);
+        t.tap("next"), CHECK_IS(t.s().preset, std::string(presets()[1].name)), CHECK_IS(t.p.getCurrentProgram(), 1), t.tap("prev"), t.tap("prev"), CHECK_IS(t.p.getCurrentProgram(), programs - 1);
         t.tap("preset"), CHECK(t.find("presetMenu").isVisible()), t.press("presetMenu"), CHECK(!t.find("presetMenu").isVisible()); // a click beside it closes it
         t.tap("preset"), CHECK(t.find("presetMenu").isVisible());
-        int seasick = 0;
-        while (presets()[z(seasick)].name != std::string("seasick")) ++seasick;
-        t.tap("preset" + juce::String(seasick)), CHECK_IS(t.s().preset, "seasick"), CHECK(!t.find("presetMenu").isVisible());
-        CHECK(t.s().patterns == bankOf(presets()[z(seasick)]) && t.sent());
+        int there = 0;
+        while (presets()[z(there)].name != std::string("warped record")) ++there;
+        t.tap("preset" + juce::String(there)), CHECK_IS(t.s().preset, "warped record"), CHECK(!t.find("presetMenu").isVisible());
+        CHECK(t.s().patterns == bankOf(presets()[z(there)]) && t.sent());
         t.tap("rate-"), CHECK_IS(t.s().rate, 0), t.tap("rate-"), CHECK_IS(t.p.value(Proc::Rate), 0), t.turn("swing", 60), CHECK_IS(t.s().swing, 58), t.turn("mix", -80), CHECK_IS(t.p.value(Proc::Mix), 60), t.tap("undo"), CHECK_IS(t.s().mix, 100), CHECK_IS(t.p.value(Proc::Mix), 100), CHECK_IS(t.s().swing, 58);
         t.play(3), t.tap("next"), t.play(0.1), CHECK_IS(t.s().playing, 0), t.play(20), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, -1); // while it plays: at once, and it stays
     }
@@ -918,8 +945,8 @@ static void testWindow()
     }
     { // what the host moves is seen: parameters, a program, a project
         Bench t;
-        t.p.set(Proc::Mix, 30), t.p.set(Proc::Rate, 2), t.p.set(Proc::FirstLane + Verb, 0), t.p.set(Proc::PatternParam, 2), t.probe->tick();
-        CHECK(t.s().mix == 30 && t.s().rate == 2 && t.s().on == 511u && t.s().playing == 2);
+        t.p.set(Proc::Mix, 30), t.p.set(Proc::Rate, 2), t.p.set(Proc::switchOf(Verb), 0), t.p.set(Proc::PatternParam, 2), t.probe->tick();
+        CHECK(t.s().mix == 30 && t.s().rate == 2 && t.s().on == (script::everyLane & ~(1u << Verb)) && t.s().playing == 2);
         t.p.setCurrentProgram(7), t.probe->tick(), CHECK(t.s().patterns == bankOf(presets()[7]) && t.s().preset == presets()[7].name && t.s().playing == 0 && t.s().sel == -1);
         Proc other;
         other.setCurrentProgram(11), other.set(Proc::PatternParam, 1);
@@ -931,7 +958,7 @@ static void testWindow()
     }
     { // everything there is to press can be pressed, over all of it
         Bench t;
-        for (const char* id : { "prev", "preset", "next", "pattern-", "pattern+", "rate-", "rate+", "roll", "clear", "undo", "mix", "swing", "grid", "knob0", "knob1", "knob2", "knob3", "lane0", "lane4", "lane9" })
+        for (const char* id : { "prev", "preset", "next", "pattern-", "pattern+", "rate-", "rate+", "roll", "clear", "undo", "mix", "swing", "grid", "knob0", "knob1", "knob2", "knob3", "lane0", "lane4", "lane12", "on0", "on8", "on12" })
         {
             auto& c = t.find(id);
             for (const int x : { 0, c.getWidth() / 2, c.getWidth() - 1 })

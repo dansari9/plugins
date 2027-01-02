@@ -5,7 +5,9 @@
 
 namespace script
 {
-constexpr int window = 2048, seconds = 4;
+constexpr int window = 8192, seconds = 4;
+
+constexpr unsigned everyLane = (1u << mince::numLanes) - 1;
 
 struct Rand
 {
@@ -63,7 +65,7 @@ inline std::vector<double> presetRun(const mince::Preset& preset, int p)
     mince::Engine e(fs);
     Sound sound(5, fs);
     Tally tally;
-    e.setState(bankOf(preset), preset.rate, preset.swing, preset.mix / 100.0, 1023, 1), e.setPattern(p, true);
+    e.setState(bankOf(preset), preset.rate, preset.swing, preset.mix / 100.0, everyLane, 1), e.setPattern(p, true);
     for (int n = 0; n < seconds * 48000; n += 480) render(e, sound, tally, 480, { bpm, n / fs * bpm / 60, true });
     return finish(e, tally);
 }
@@ -97,7 +99,7 @@ inline std::vector<double> abuse(int c)
     int rate = r.below(3), swing = 50 + r.below(26);
     double mix = c % 4 == 3 ? 0.5 : 1, ppq = 0;
     bool playing = true;
-    unsigned on = 1023;
+    unsigned on = everyLane;
     const int seed = r.below(1000);
     const auto send = [&] { e.setState(bank, rate, swing, mix, on, seed); };
     send();
@@ -182,7 +184,7 @@ inline mince::face::State screen(int c)
     for (int l = 0; l < numLanes; ++l) s.holds |= flag(6) ? 1u << l : 0u;
     for (auto& since : s.since) since = flag(3) ? face::notHeld : flag(3) ? 0 : 16 * r.unit() * std::max(0.0, s.now);
     std::vector<std::string> ids { "prev", "next", "swing", "mix", "roll", "clear", "undo", "pattern-", "pattern+", "rate-", "rate+" };
-    ids.push_back("knob" + std::to_string(r.below(4))), ids.push_back("lane" + std::to_string(r.below(numLanes)));
+    ids.push_back("knob" + std::to_string(r.below(4))), ids.push_back("lane" + std::to_string(r.below(numLanes))), ids.push_back("on" + std::to_string(r.below(numLanes)));
     for (auto& id : s.hot) id = ids[static_cast<std::size_t>(r.below(static_cast<int>(ids.size())))];
     for (auto* p : { &s.heard, &s.guess })
         for (auto& to : *p)
@@ -190,14 +192,7 @@ inline mince::face::State screen(int c)
             const double v = r.unit();
             to = flag(5) ? 0.0f : static_cast<float>(v * v * v);
         }
-    for (auto& old : s.stale) old = flag(3) ? 1 : 0;
     s.gain = 0.8 + r.unit(), s.turning = flag(2);
-    if (c == 47) // a stop that is dragged says its time, not its way
-    {
-        const auto& p = s.patterns[static_cast<std::size_t>(s.playing)];
-        for (s.sel = 0; s.sel < p.count - 1 && (p[s.sel].l != Stop || p[s.sel].v[3] == 0); ++s.sel) {}
-        s.lane = Stop, s.turning = true;
-    }
     return s;
 }
 struct Hash // FNV-1a 32 over little-endian words, or over text

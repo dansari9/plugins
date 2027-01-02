@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 const load = (f) => import(pathToFileURL(path.join(path.resolve(process.argv[2]), 'dsp', f)).href);
 const { presets } = await load('mince-presets.js'), { starts } = await load('mince-core.js');
-const names = ['Repeat', 'Reverse', 'Stop', 'Half', 'Gate', 'Duck', 'Filter', 'Crush', 'Echo', 'Verb'];
+const names = ['Repeat', 'Reverse', 'Stop', 'Half', 'Gate', 'Duck', 'Filter', 'Crush', 'Ring', 'Phaser', 'Mod', 'Echo', 'Verb'];
 let out = '', group = '';
 for (const p of presets) {
   if (p.group !== group && group) out += '\n';
