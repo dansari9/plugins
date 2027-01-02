@@ -39,7 +39,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           WANTED: ${{ github.event.inputs.plugin }}
-          MISSING: ${{ secrets.APPLE_CERTS_P12 == '' && ' APPLE_CERTS_P12' || '' }}${{ secrets.APPLE_CERTS_PASSWORD == '' && ' APPLE_CERTS_PASSWORD' || '' }}${{ secrets.APPLE_ID == '' && ' APPLE_ID' || '' }}${{ secrets.APPLE_APP_PASSWORD == '' && ' APPLE_APP_PASSWORD' || '' }}${{ secrets.APPLE_TEAM_ID == '' && ' APPLE_TEAM_ID' || '' }}
+          READY: ${{ secrets.APPLE_CERTS_P12 != '' && secrets.APPLE_CERTS_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
         run: |
           all='["arsonist","starling","liven","rust","pitch"]' plugins="$all" rehearsal=1
           case "$EVENT $REF" in
@@ -52,9 +52,8 @@ jobs:
             workflow_dispatch*)
               echo "::error::Releases are made from monorepo. Pick that branch."; exit 1 ;;
           esac
-          echo "Apple secrets not set:${MISSING:- none}"
-          if [ "$rehearsal" = 0 ] && [ -n "$MISSING" ]; then
-            echo "::error::Apple secrets not set on this repository yet:$MISSING. Run tools/release/setup-signing.sh on your Mac first."; exit 1
+          if [ "$rehearsal" = 0 ] && [ "$READY" != true ]; then
+            echo "::error::The Apple secrets are not set on this repository yet. Run tools/release/setup-signing.sh on your Mac first."; exit 1
           fi
           echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
           echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
