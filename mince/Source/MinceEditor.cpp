@@ -1,9 +1,8 @@
-// mince's window: the site's face, cell for cell, and the site's gestures (public/js/mince-panel.js). Face.h lays the grid out,
+// mince's window: the site's face, letter for letter, and the site's gestures (public/js/mince-panel.js). Face.h lays the sheet out,
 // Painter turns it into pixels as the site's canvas does, Editor is the panel.
 //   the steps: click or drag an empty stretch to paint, drag a clip sideways to move it or by either end to resize it, click it
-//   twice to remove it; dragged up or down, from the very press that paints it, a clip turns what its label says
-//   to remove it. The knobs turn the clip that is outlined; after a click on a lane's name they turn the whole lane.
-//   a lane's name plays its effect for as long as it is held; its dot switches the lane off and on
+//   twice to remove it; dragged up or down, from the very press that paints it, a clip turns what it is best known by. The knobs turn the clip that is outlined; after a click on a lane's name they turn the whole lane.
+//   a lane's name plays its effect for as long as it is held
 #include "BinaryData.h"
 #include "Face.h"
 #include "Forecast.h"
@@ -29,184 +28,197 @@ Font mono(float size, bool bold)
     return Font(FontOptions(faces[bold ? 1 : 0]).withPointHeight(size));
 }
 
-// The site's CellPainter: a cell is its fill or the page, a rule, its glyph (clipped to the cell), its dots as hard-edged pixel
-// discs, then its edges. Drawn at the display's own pixels, never coarser than two per design pixel (as the site's canvas), then averaged down
-// for a display that has fewer. Only the cells that changed are drawn again.
+// What of a sheet's lines looks different from another's: from where to where, in design px.
+using Lines = std::array<Range<double>, face::fineRows>;
+face::Letter small(const face::Sheet& s, int i, int j) // the centre of a line is the centre of its letters
+{
+    const auto n = (size_t) (j * face::fineColumns + i);
+    return { i * face::fineW, (j + 0.5) * face::fineH - face::fineW, s.code[n], s.ink[n], false, face::fineW };
+}
+Rectangle<double> boxOf(const face::Letter& t) // all that a letter can cover, and a little more
+{
+    const double w = 0.65 * t.size + 1.5, h = 1.125 * t.size + 1.5;
+    return { t.x + t.size / 2 - w, t.y + t.size - h, 2 * w, 2 * h };
+}
+Rectangle<double> boxOf(const face::Dial& d) { return { 8.0 * d.xc - 56, 4.0 * d.cy - 56, 112, 112 }; }
+bool same(const face::Letter& a, const face::Letter& b) { return a.c == b.c && a.ink == b.ink && a.bold == b.bold && exactlyEqual(a.x, b.x) && exactlyEqual(a.y, b.y) && exactlyEqual(a.size, b.size); }
+bool same(const face::Dial& a, const face::Dial& b) { return a.id == b.id && a.xc == b.xc && a.cy == b.cy && a.centred == b.centred && exactlyEqual(a.norm, b.norm); }
+Lines changes(const face::Sheet& was, const face::Sheet& now)
+{
+    Lines out;
+    const auto mark = [&](const Rectangle<double>& r) {
+        for (int j = jmax(0, (int) std::floor(r.getY() / face::fineH)); j < jmin(face::fineRows, (int) std::ceil(r.getBottom() / face::fineH)); ++j)
+        {
+            auto& range = out[(size_t) j];
+            const Range<double> here(r.getX(), r.getRight());
+            range = range.isEmpty() ? here : range.getUnionWith(here);
+        }
+    };
+    for (int j = 0; j < face::fineRows; ++j)
+        for (int i = 0; i < face::fineColumns; ++i)
+            if (const auto n = (size_t) (j * face::fineColumns + i); was.code[n] != now.code[n] || (now.code[n] != ' ' && was.ink[n] != now.ink[n])) mark(boxOf(small(now, i, j)));
+    const auto compare = [&](const auto& a, const auto& b) { // alike from the front and from the back: what is between is new
+        size_t first = 0, last = 0;
+        const size_t most = jmin(a.size(), b.size());
+        while (first < most && same(a[first], b[first])) ++first;
+        while (last < most - first && same(a[a.size() - 1 - last], b[b.size() - 1 - last])) ++last;
+        for (const auto* const list : { &a, &b })
+            for (size_t n = first; n < list->size() - last; ++n) mark(boxOf((*list)[n]));
+    };
+    compare(was.words, now.words), compare(was.dials, now.dials);
+    return out;
+}
+
+// The site's SheetPainter: every letter is set once in its size, as a mask, and stamped on whole pixels in its ink; a dial is kept
+// until it turns. Drawn at the display's own pixels, never coarser than two per design pixel, then averaged down for a display
+// that has fewer. Only the stretches of the lines that changed are drawn again.
 class Painter
 {
 public:
-    const Image& draw(const face::Grid& grid, int wide, int high)
+    const Image& draw(const face::Sheet& sheet, int wide, int high)
     {
         const bool fine = wide >= 2 * W;
         const int rw = fine ? wide : 2 * W, rh = fine ? high : 2 * H;
-        const bool fresh = raster.getWidth() != rw || raster.getHeight() != rh;
-        if (fresh)
-        {
-            raster = Image(Image::ARGB, rw, rh, false, SoftwareImageType());
-            w = (double) rw / face::columns, h = (double) rh / face::rows;
-            masks.clear(), small = {};
-        }
-        const bool all = fresh || (!fine && (small.getWidth() != wide || small.getHeight() != high));
-        changed.clear();
+        const bool fresh = raster.getWidth() != rw || raster.getHeight() != rh, all = fresh || (!fine && (reduced.getWidth() != wide || reduced.getHeight() != high));
+        if (fresh) raster = Image(Image::ARGB, rw, rh, false, SoftwareImageType()), k = (double) rw / W, masks.clear(), dials.clear(), setTitle();
+        Lines lines;
+        if (all) lines.fill({ 0.0, (double) W });
+        else lines = changes(shown, sheet);
         {
             const Image::BitmapData to(raster, Image::BitmapData::readWrite);
-            for (int j = 0, k = 0; j < face::rows; ++j)
-                for (int i = 0; i < face::columns; ++i, ++k)
-                {
-                    const auto& cell = grid.cells[(size_t) k];
-                    const bool redraw = fresh || cell != shown[(size_t) k];
-                    if (redraw) drawCell(to, cell, i, j);
-                    if (redraw || all) changed.push_back({ i, j });
-                }
+            for (int j = 0; j < face::fineRows; ++j)
+                if (!lines[(size_t) j].isEmpty()) drawLine(to, sheet, j, lines[(size_t) j]);
         }
-        if (fresh) drawTitle();
-        shown = grid.cells;
+        shown = sheet;
         if (fine) return raster;
-        if (all) small = Image(Image::ARGB, wide, high, false, SoftwareImageType()), across = spans(rw, wide), down = spans(rh, high);
-        reduce();
-        return small;
+        if (all) reduced = Image(Image::ARGB, wide, high, false, SoftwareImageType()), across = spans(rw, wide), down = spans(rh, high);
+        reduce(lines);
+        return reduced;
     }
 
 private:
-    struct Mask // a glyph's coverage of its cell
+    struct Mask // how much of each pixel a letter covers
     {
         int wide = 0, high = 0;
         std::vector<uint8> a;
+    };
+    struct Kept
+    {
+        face::Dial dial;
+        Image image;
     };
     struct Span // the source pixels under one target pixel, their shares adding up to 256
     {
         int from;
         std::vector<int> share;
     };
-    std::map<std::tuple<char32_t, bool, bool, int, int, int>, Mask> masks;
-    std::vector<face::Cell> shown;
-    std::vector<Point<int>> changed;
+    std::map<std::tuple<char, bool, int>, Mask> masks;
+    std::map<std::string, Kept> dials;
+    Mask title;
+    face::Sheet shown;
     std::vector<Span> across, down;
-    Image raster, small;
-    double w = 0, h = 0;
+    Image raster, reduced;
+    double k = 0; // pixels to a design px
 
-    static PixelARGB pixel(face::Ink c) { return PixelARGB(255, (uint8) (c >> 16), (uint8) (c >> 8), (uint8) c); }
     static PixelARGB* line(const Image::BitmapData& to, int y) { return reinterpret_cast<PixelARGB*>(to.getLinePointer(y)); }
-    static void fill(const Image::BitmapData& to, int x0, int y0, int x1, int y1, face::Ink c)
+    template <class Draw> static Mask cut(int wide, int high, Draw&& path)
     {
-        for (int y = y0; y < y1; ++y) std::fill(line(to, y) + x0, line(to, y) + jmax(x0, x1), pixel(c));
+        Image image(Image::SingleChannel, wide, high, true, SoftwareImageType());
+        {
+            Graphics g(image);
+            g.setColour(Colours::white), g.fillPath(path());
+        }
+        const Image::BitmapData from(image, Image::BitmapData::readOnly);
+        Mask m { wide, high, {} };
+        for (int y = 0; y < high; ++y) m.a.insert(m.a.end(), from.getLinePointer(y), from.getLinePointer(y) + wide);
+        return m;
     }
-    static void stamp(const Image::BitmapData& to, const Mask& m, int x0, int y0, face::Ink c)
+    const Mask& mask(const face::Letter& t)
     {
-        const auto mix = [](int from, int into, int a) { return (uint8) ((into * a + from * (255 - a) + 127) / 255); };
-        for (int y = 0; y < m.high; ++y)
-        {
-            auto* p = line(to, y0 + y) + x0;
-            for (int x = 0; x < m.wide; ++x, ++p)
-                if (const int a = m.a[(size_t) (y * m.wide + x)]; a > 0)
-                    p->setARGB(255, mix(p->getRed(), c >> 16 & 255, a), mix(p->getGreen(), c >> 8 & 255, a), mix(p->getBlue(), c & 255, a));
-        }
-    }
-    // The outline in its cell. `drawn`: the canvas code's own strokes for the marks, which a half-cell-centred line has not.
-    Path outline(char32_t c, bool bold, bool drawn, double x, int wide, int high) const
-    {
-        const double size = w / .6, base = mince::nearest((h - 1.3 * size) / 2 + 1.005 * size), cx = wide / 2.0, cy = high / 2.0;
-        Path p;
-        if (drawn && c == 0x25cf)
-        {
-            p.addEllipse((float) (cx - .3 * w), (float) (cy - .3 * w), (float) (.6 * w), (float) (.6 * w));
-            return p;
-        }
-        if (drawn && (c == 0x2534 || c == 0x2538)) // the ruler's ticks, a beat's as tall as the row
-        {
-            const int thin = jmax(1, whole(.12 * w)), hx = whole(cx - thin / 2.0), hy = whole(cy - thin / 2.0), top = c == 0x2534 ? whole(hy / 2.0) : 0;
-            p.addRectangle(0, hy, wide, thin), p.addRectangle(hx, top, thin, hy + thin - top);
-            return p;
-        }
-        if (drawn && c == 0x2594)
-        {
-            p.addRectangle(0, 0, wide, jmax(1, whole(.125 * high)));
-            return p;
-        }
-        GlyphArrangement glyph;
-        glyph.addLineOfText(mono((float) size, bold), String::charToString((juce_wchar) c), (float) x, (float) base);
-        glyph.createPath(p);
-        return p;
-    }
-    const Mask& mask(char32_t c, bool bold, bool drawn, double x, int wide, int high)
-    {
-        auto& m = masks[{ c, bold, drawn, roundToInt(64 * x), wide, high }];
+        auto& m = masks[{ t.c, t.bold, roundToInt(64 * t.size) }];
         if (m.a.empty())
         {
-            Image image(Image::SingleChannel, wide, high, true, SoftwareImageType());
-            {
-                Graphics g(image);
-                g.setColour(Colours::white), g.fillPath(outline(c, bold, drawn, x, wide, high));
-            }
-            const Image::BitmapData from(image, Image::BitmapData::readOnly);
-            m.wide = wide, m.high = high;
-            for (int y = 0; y < high; ++y) m.a.insert(m.a.end(), from.getLinePointer(y), from.getLinePointer(y) + wide);
+            const double px = t.size / 0.6 * k;
+            const int wide = (int) std::ceil(t.size * k * 1.3) + 2, high = (int) std::ceil(px * 1.35) + 2;
+            m = cut(wide, high, [&] {
+                GlyphArrangement glyph;
+                glyph.addLineOfText(mono((float) px, t.bold), String::charToString((juce_wchar) t.c), (float) ((wide - t.size * k) / 2), (float) whole(high / 2.0 + 0.355 * px)); // a browser puts a baseline on a whole pixel
+                Path p;
+                return glyph.createPath(p), p;
+            });
         }
         return m;
     }
-    void drawCell(const Image::BitmapData& to, const face::Cell& cell, int i, int j)
+    static void stamp(const Image::BitmapData& to, const Rectangle<int>& clip, const Mask& m, int x0, int y0, face::Ink c)
     {
-        const int x0 = whole(i * w), y0 = whole(j * h), x1 = whole((i + 1) * w), y1 = whole((j + 1) * h), wide = x1 - x0, high = y1 - y0;
-        fill(to, x0, y0, x1, y1, cell.bg == face::none ? face::ink::page : cell.bg);
-        const auto px = [this](double v) { return jmax(1, whole(v * w / 8)); };
-        if (cell.line != 0)
+        const auto mix = [](int from, int into, int a) { return (uint8) ((into * a + from * (255 - a) + 127) / 255); };
+        const int left = jmax(clip.getX(), x0), right = jmin(clip.getRight(), x0 + m.wide);
+        for (int y = jmax(clip.getY(), y0); y < jmin(clip.getBottom(), y0 + m.high); ++y)
         {
-            const int y = whole(y0 + high / 2.0);
-            fill(to, x0, y, x1, jmin(y1, y + px(1)), face::ink::rule);
+            const auto* a = m.a.data() + (y - y0) * m.wide - x0;
+            auto* const p = line(to, y);
+            for (int x = left; x < right; ++x)
+                if (a[x] > 0) p[x].setARGB(255, mix(p[x].getRed(), c >> 16 & 255, a[x]), mix(p[x].getGreen(), c >> 8 & 255, a[x]), mix(p[x].getBlue(), c & 255, a[x]));
         }
-        if (cell.left != 0)
-        {
-            if (cell.left != U' ') stamp(to, mask(cell.left, cell.bold, false, i * w - w / 2 - x0, wide, high), x0, y0, cell.ink);
-            if (cell.c != U' ') stamp(to, mask(cell.c, cell.bold, false, i * w + w / 2 - x0, wide, high), x0, y0, cell.ink);
-        }
-        else if (cell.c != U' ') stamp(to, mask(cell.c, cell.bold, true, (wide - w) / 2, wide, high), x0, y0, cell.ink);
-        for (int q = 0; q < 8; ++q)
-        {
-            const auto& dot = cell.dots[(size_t) q];
-            if (dot.radius == 0) continue;
-            const double r = jmax(.6, w * dot.radius / 100), x = (2 * i + (q & 1) + .5) * w / 2, y = (4 * j + (q >> 1) + .5) * h / 4;
-            const int px0 = (int) std::floor(x - r), px1 = (int) std::floor(x + r), py0 = (int) std::floor(y - r), py1 = (int) std::floor(y + r);
-            const double a = (px1 - px0 + 1) / 2.0, b = (py1 - py0 + 1) / 2.0;
-            for (int row = jmax(py0, y0); row <= jmin(py1, y1 - 1); ++row)
-            {
-                const int edge = jmin(row - py0, py1 - row);
-                int inset = 0;
-                if (px1 - px0 >= 2 && py1 - py0 >= 2)
-                {
-                    if (px1 - px0 <= 5) inset = edge == 0 ? (px1 - px0 == 5 && py1 - py0 >= 5 ? 2 : 1) : edge == 1 && px1 - px0 == 5 && py1 - py0 >= 5 ? 1 : 0;
-                    else
-                    {
-                        const double v = (row + .5 - py0 - b) / b;
-                        inset = whole(a * (1 - std::sqrt(jmax(0.0, 1 - v * v))));
-                    }
-                }
-                fill(to, jmax(x0, px0 + inset), row, jmin(x1, px1 + 1 - inset), row + 1, dot.ink);
-            }
-        }
-        const auto& e = cell.edge;
-        if (e.sides == 0) return;
-        const int gap = e.gap != 0 ? px(e.gap) : 0;
-        const auto bar = [&](int from, int upTo, face::Ink c) {
-            if ((e.sides & 1) != 0) fill(to, x0, y0 + from, x1, y0 + upTo, c);
-            if ((e.sides & 2) != 0) fill(to, x1 - upTo, y0, x1 - from, y1, c);
-            if ((e.sides & 4) != 0) fill(to, x0, y1 - upTo, x1, y1 - from, c);
-            if ((e.sides & 8) != 0) fill(to, x0 + from, y0, x0 + upTo, y1, c);
-        };
-        if (e.line != face::none) bar(gap, gap + px(e.halves / 2.0), e.line);
-        if (gap != 0) bar(0, gap, face::ink::page);
+    }
+    void stamp(const Image::BitmapData& to, const Rectangle<int>& clip, const face::Letter& t)
+    {
+        const auto& m = mask(t);
+        stamp(to, clip, m, whole(t.x * k + (t.size * k - m.wide) / 2), whole(t.y * k + (2 * t.size * k - m.high) / 2), t.ink);
+    }
+    const Image& turned(const face::Dial& d, int x0, int y0)
+    {
+        auto& kept = dials[d.id];
+        if (kept.image.isValid() && same(kept.dial, d)) return kept.image;
+        const int size = (int) std::ceil(112 * k);
+        kept = { d, Image(Image::ARGB, size, size, true, SoftwareImageType()) };
+        Graphics g(kept.image);
+        face::Ink ink = 0;
+        Path dots; // those of one ink that come one after another
+        const auto fill = [&] { g.setColour(Colour(0xff000000u | ink)), g.fillPath(dots), dots.clear(); };
+        face::bigKnob([&](int dx, int dy, face::Ink c, int radius) {
+            if (c != ink) fill(), ink = c;
+            const double r = 1.08 * jmax(0.6, 8 * k * radius / 100), x = (dx + 0.5) * 4 * k - x0, y = (dy + 0.5) * 4 * k - y0;
+            dots.addEllipse((float) (x - r), (float) (y - r), (float) (2 * r), (float) (2 * r));
+        }, d, face::accent);
+        fill();
+        return kept.image;
+    }
+    void drawDial(const Image::BitmapData& to, const Rectangle<int>& clip, const face::Dial& d)
+    {
+        const int x0 = whole((8 * d.xc - 56) * k), y0 = whole((4 * d.cy - 56) * k);
+        const auto& image = turned(d, x0, y0);
+        const Image::BitmapData from(image, Image::BitmapData::readOnly);
+        const auto r = clip.getIntersection({ x0, y0, from.width, from.height });
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+            for (int x = r.getX(); x < r.getRight(); ++x) line(to, y)[x].blend(line(from, y - y0)[x - x0]);
+    }
+    void drawLine(const Image::BitmapData& to, const face::Sheet& sheet, int j, const Range<double>& range)
+    {
+        const auto clip = Rectangle<int>::leftTopRightBottom((int) std::floor(range.getStart() * k), whole(j * face::fineH * k), (int) std::ceil(range.getEnd() * k), j == face::fineRows - 1 ? to.height : whole((j + 1) * face::fineH * k)).getIntersection({ to.width, to.height });
+        for (int y = clip.getY(); y < clip.getBottom(); ++y) std::fill(line(to, y) + clip.getX(), line(to, y) + clip.getRight(), PixelARGB(255, (uint8) (face::paper >> 16), (uint8) (face::paper >> 8), (uint8) face::paper));
+        const Rectangle<double> here(range.getStart(), j * face::fineH, range.getLength(), face::fineH);
+        const int from = jmax(0, (int) std::floor(range.getStart() / face::fineW) - 1), upTo = jmin(face::fineColumns, (int) std::ceil(range.getEnd() / face::fineW) + 1);
+        for (int q = jmax(0, j - 1); q <= jmin(face::fineRows - 1, j + 1); ++q) // a letter reaches into the lines beside its own
+            for (int i = from; i < upTo; ++i)
+                if (sheet.code[(size_t) (q * face::fineColumns + i)] != ' ') stamp(to, clip, small(sheet, i, q));
+        for (const auto& d : sheet.dials)
+            if (boxOf(d).intersects(here)) drawDial(to, clip, d);
+        for (const auto& t : sheet.words)
+            if (boxOf(t).intersects(here)) stamp(to, clip, t);
+        stamp(to, clip, title, whole(8 * face::titleX * k), whole((16 * face::headerY - 4) * k), face::titleInk);
     }
     // The site lays the title over its panel: Inter Medium, 18.72 px at 100%, in a line one row (16 px) high on the header row. A
     // browser rounds the face's ascent and descent (18 and 5 px) and centres them in it, which puts the baseline 14 px down.
-    void drawTitle()
+    void setTitle()
     {
         static const auto medium = Typeface::createSystemTypefaceFor(BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize);
-        const double em = face::titleSize * w / 8;
-        GlyphArrangement title;
-        title.addLineOfText(Font(FontOptions(medium).withPointHeight((float) em)), face::title, (float) (face::titleX * w), (float) mince::nearest(face::headerY * h + 14 * w / 8));
-        Path p;
-        title.createPath(p);
-        Graphics g(raster);
-        g.setColour(Colour(0xff000000u | face::ink::white)), g.fillPath(p);
+        title = cut(whole(90 * k), whole(26 * k), [&] {
+            GlyphArrangement text;
+            text.addLineOfText(Font(FontOptions(medium).withPointHeight((float) (face::titleSize * k))), face::title, 0, (float) (whole((16 * face::headerY + 14) * k) - whole((16 * face::headerY - 4) * k)));
+            Path p;
+            return text.createPath(p), p;
+        });
     }
     static std::vector<Span> spans(int source, int target)
     {
@@ -226,27 +238,31 @@ private:
         }
         return out;
     }
-    void reduce()
+    void reduce(const Lines& lines)
     {
-        const Image::BitmapData from(raster, Image::BitmapData::readOnly), to(small, Image::BitmapData::readWrite);
-        const double sx = (double) small.getWidth() / face::columns, sy = (double) small.getHeight() / face::rows;
-        for (const auto cell : changed)
-            for (int y = (int) std::floor(cell.y * sy); y < jmin(small.getHeight(), (int) std::ceil((cell.y + 1) * sy)); ++y)
-                for (int x = (int) std::floor(cell.x * sx); x < jmin(small.getWidth(), (int) std::ceil((cell.x + 1) * sx)); ++x)
+        const Image::BitmapData from(raster, Image::BitmapData::readOnly), to(reduced, Image::BitmapData::readWrite);
+        const double sx = (double) to.width / W, sy = (double) to.height / H;
+        for (int j = 0; j < face::fineRows; ++j)
+        {
+            const auto& range = lines[(size_t) j];
+            if (range.isEmpty()) continue;
+            for (int y = (int) std::floor(j * face::fineH * sy); y < jmin(to.height, (int) std::ceil((j + 1) * face::fineH * sy)); ++y)
+                for (int x = jmax(0, (int) std::floor(range.getStart() * sx)); x < jmin(to.width, (int) std::ceil(range.getEnd() * sx)); ++x)
                 {
                     const auto &u = across[(size_t) x], &v = down[(size_t) y];
                     int r = 1 << 15, g = 1 << 15, b = 1 << 15;
-                    for (size_t j = 0; j < v.share.size(); ++j)
+                    for (size_t q = 0; q < v.share.size(); ++q)
                     {
-                        const auto* p = line(from, v.from + (int) j) + u.from;
+                        const auto* p = line(from, v.from + (int) q) + u.from;
                         for (size_t i = 0; i < u.share.size(); ++i, ++p)
                         {
-                            const int share = u.share[i] * v.share[j];
+                            const int share = u.share[i] * v.share[q];
                             r += share * p->getRed(), g += share * p->getGreen(), b += share * p->getBlue();
                         }
                     }
                     line(to, y)[x].setARGB(255, (uint8) (r >> 16), (uint8) (g >> 16), (uint8) (b >> 16));
                 }
+        }
     }
 };
 
@@ -405,7 +421,7 @@ struct Layer final : Component
     Component::SafePointer<Component> ringed;
     void paintOverChildren(Graphics& g) override
     {
-        if (ringed != nullptr) g.setColour(Colour(0xffff7f6a)), g.drawRect(ringed->getBounds().expanded(1), 1);
+        if (ringed != nullptr) g.setColour(Colour(0xff000000u | face::accent)), g.drawRect(ringed->getBounds().expanded(1), 1);
     }
 };
 
@@ -455,7 +471,7 @@ public:
         const float scale = g.getInternalContext().getPhysicalPixelScaleFactor(), w = static_cast<float>(getWidth()), h = static_cast<float>(getHeight());
         const int wide = jmax(1, roundToInt(w * scale)), high = jmax(1, roundToInt(h * scale));
         g.setImageResamplingQuality(Graphics::lowResamplingQuality); // the picture has the display's own pixels
-        g.drawImageTransformed(painter.draw(grid, wide, high), AffineTransform::scale(w / static_cast<float>(wide), h / static_cast<float>(high)));
+        g.drawImageTransformed(painter.draw(sheet, wide, high), AffineTransform::scale(w / static_cast<float>(wide), h / static_cast<float>(high)));
         hummingbird.paint(g, face::makerRightX, face::headerY, 8.0, 16.0, static_cast<double>(w) / W, static_cast<double>(h) / H);
     }
     bool keyPressed(const KeyPress& k) override
@@ -466,16 +482,16 @@ public:
     }
     void focusOfChildComponentChanged(FocusChangeType) override
     {
-        if (!hasKeyboardFocus(true) && holding >= 0) letGo(holding); // the window went to the back under the finger; what is latched stays
+        if (!hasKeyboardFocus(true) && holding >= 0) letGo(holding); // the window went to the back under the finger
     }
 
     const face::State& state() const override { return s; }
-    const face::Grid& cells() const override { return posted; }
+    const face::Sheet& sheetSeen() const override { return posted; }
     bool settled() const override { return forecast.settled(); }
 
 private:
     using Shot = MinceProcessor::Shot;
-    static constexpr double heldLong = 150, again = 350; // ms before a hold is kept, between clicks
+    static constexpr double again = 350; // ms between clicks
     static constexpr double farEnough = 4, sure = 10, notch = 20; // px before a press is a drag, and before a slanted one is; px to a notch
 
     // ================================ The state, and its way back ================================
@@ -489,7 +505,7 @@ private:
         now.patterns = s.patterns, now.pattern = s.playing, now.rate = s.rate, now.swing = s.swing, now.mix = s.mix, now.on = s.on, now.preset = proc.preset;
         return now;
     }
-    void flags() { s.canUndo = !proc.back.empty(), s.canRedo = !proc.forward.empty(), wanted = true; }
+    void flags() { s.canUndo = !proc.back.empty(), wanted = true; }
     void keep(const Shot& before) // one step of undo, if anything changed
     {
         if (std::exchange(dirty, false)) proc.touched();
@@ -505,7 +521,7 @@ private:
     }
     void switchTo(int pattern) // seen at once; a block that began before this knows nothing of it
     {
-        s.playing = pattern, s.queued = -1, s.sel = -1, drag = nullptr, s.turning = false, due.pattern = -1, switched = proc.clockMs();
+        s.playing = pattern, s.queued = -1, s.sel = s.over = -1, drag = nullptr, s.turning = false, due.pattern = -1, switched = proc.clockMs();
     }
     void adopt(const Shot& to) // what the processor has just been given, all of it at once
     {
@@ -571,7 +587,7 @@ private:
         if (knob == nullptr) return;
         const int l = s.lane, k = face::placeOf(l, place);
         const auto* const b = chosen();
-        to = jmax(b != nullptr && k == 0 && l == mince::Repeat ? mince::fit(l, 0, total(*b)) : knob->min, jmin(knob->max, to)); // no dead travel: a size the clip has no room for is not on its dial
+        to = jlimit(knob->min, knob->max, to);
         const auto n = static_cast<std::size_t>(k);
         if (b != nullptr && value()[n] == to) return;
         const auto v = static_cast<std::int8_t>(to);
@@ -604,13 +620,13 @@ private:
     void press(int l) { proc.holds[static_cast<std::size_t>(l)] = mince::packed(&s.brush[static_cast<std::size_t>(l)]); }
     void hold(int l)
     {
-        pressed[static_cast<std::size_t>(l)] = proc.clockMs(), s.holds |= 1u << l, s.since[static_cast<std::size_t>(l)] = face::notHeld, press(l), wanted = true;
+        s.holds |= 1u << l, s.since[static_cast<std::size_t>(l)] = face::notHeld, press(l), wanted = true;
     }
     void letGo(int l)
     {
         if ((s.holds >> l & 1) == 0) return;
         const auto n = static_cast<std::size_t>(l);
-        lasted[n] = proc.clockMs() - pressed[n], s.holds &= ~(1u << l), s.since[n] = face::notHeld, proc.holds[n] = 0;
+        s.holds &= ~(1u << l), s.since[n] = face::notHeld, proc.holds[n] = 0;
         if (holding == l) holding = -1;
         foresee(), wanted = true;
     }
@@ -618,39 +634,9 @@ private:
     {
         for (int l = 0; l < mince::numLanes; ++l) letGo(l);
     }
-    // What was held, from the step the engine placed it on to the one it was let go on: kept as a clip, on whole steps.
-    void take(const mince::Take& t)
-    {
-        using namespace mince;
-        if (!s.rec || t.to <= t.from || lasted[static_cast<std::size_t>(t.lane)] < heldLong) return; // a click opens the lane, it is not a take
-        const auto was = shot();
-        const int l = t.lane;
-        auto from = static_cast<std::int64_t>(std::floor(t.from + 1e-6));
-        const auto to = jmax(from + 1, static_cast<std::int64_t>(nearest(t.to)));
-        if (to - from > steps) from = to - steps;
-        const auto lay = [&](int at, int end) {
-            Pattern p;
-            for (auto b : list()) // what it covers gives way, what sticks out stays
-            {
-                if (b.l != l || b.at >= end || b.at + b.len <= at) { p.push(b); continue; }
-                const int first = b.at, last = b.at + b.len;
-                if (first < at) b.len = static_cast<std::int8_t>(at - first), p.push(b);
-                if (last > end) b.at = static_cast<std::int8_t>(end), b.len = static_cast<std::int8_t>(last - end), p.push(b);
-            }
-            Block b;
-            b.l = static_cast<std::int8_t>(l), b.at = static_cast<std::int8_t>(at), b.len = static_cast<std::int8_t>(end - at), b.v = t.v;
-            if (l == Reverse && b.v[0] == 0) b.v[0] = 1; // held, it ran in quarters
-            if (l == Stop) b.v[0] = static_cast<std::int8_t>(jlimit(0, 3, whole(64.0 / total(b)) - 1)); // and took a beat to stop
-            p.push(b), list() = p;
-        };
-        const int a = static_cast<int>(((from % steps) + steps) % steps), len = static_cast<int>(to - from);
-        if (a + len <= steps) lay(a, a + len);
-        else lay(a, steps), lay(0, a + len - steps);
-        send(), select(list().count - 1), keep(was);
-    }
 
     // ================================ The controls ================================
-    void place(Component& c, face::Spot r) { c.setBounds(8 * r.x, 16 * r.y, 8 * r.w, 16 * r.h), layer.addAndMakeVisible(c); }
+    void place(Component& c, face::Spot r) { c.setBounds(Rectangle<double>(8 * r.x, 16 * r.y, 8 * r.w, 16 * r.h).getSmallestIntegerContainer()), layer.addAndMakeVisible(c); }
     Hit& button(const String& id, const String& label, face::Spot at, std::function<void()> fn)
     {
         auto& b = *buttons.emplace_back(std::make_unique<Hit>(marks, id, label));
@@ -711,20 +697,16 @@ private:
         {
             const String n(l), id = lanes()[static_cast<std::size_t>(l)].id;
             auto& name = *names.emplace_back(std::make_unique<Name>(marks, "lane" + n, id));
-            place(name, { 3, face::Y + face::tall * l, 13, 2 });
+            place(name, face::nameAt(l));
             name.onOpen = [this, l] { s.lane = l, s.sel = -1, wanted = true; };
             name.onDown = [this, l, open = name.onOpen] {
                 open();
-                if (!running) return;
-                if (s.latch && (s.holds >> l & 1) != 0) return letGo(l);
-                hold(l);
-                if (!s.latch) holding = l;
+                if (running) hold(l), holding = l;
             };
             name.onUp = [this, l] { if (holding == l) letGo(l); };
-            button("on" + n, id + " on", { 3, face::Y + face::tall * l + 2, 3, 1 }, [this, l] { edit([&] { proc.set(MinceProcessor::FirstLane + l, static_cast<int>(~s.on >> l & 1)), sync(); }); });
         }
         place(stepsArea, { face::X, face::Y, steps * face::P, face::tall * numLanes }), gestures();
-        for (int i = 0; i < numKnobs; ++i)
+        for (int i = 0; i < face::numDials; ++i)
         {
             auto& k = dial("knob" + String(i), "Knob", face::knobAt(i));
             const auto at = [this, i] { return static_cast<int>(value()[static_cast<std::size_t>(face::placeOf(s.lane, i))]); };
@@ -736,17 +718,18 @@ private:
         }
         parameterDial("mix", "Mix", face::mixSpot, MinceProcessor::Mix, 0, 100, 100, "%", false);
         parameterDial("swing", "Swing", face::swingSpot, MinceProcessor::Swing, 50, 75, 50, {}, false);
-        for (int i = 0; i < numPatterns; ++i)
-            button("pad" + String(i), "Pattern " + String::charToString(static_cast<juce_wchar>('a' + i)), face::padAt(i), [this, i] {
-                edit([&] {
-                    if (s.patterns[static_cast<std::size_t>(i)].count == 0 && list().count > 0) s.patterns[static_cast<std::size_t>(i)] = list(), send(); // an empty one starts as a copy
-                    go(i);
-                });
+        const auto stepper = [this](const String& id, const face::Spot& at, const String& less, const String& more, const std::function<void(int)>& fn) {
+            button(id + "-", less, { at.x - 1, at.y, 3, 1 }, [fn] { fn(-1); }), button(id + "+", more, { at.x + at.w - 2, at.y, 3, 1 }, [fn] { fn(1); });
+        };
+        stepper("pattern", face::patternSpot, "Previous pattern", "Next pattern", [this](int d) {
+            edit([&] {
+                const int i = ((s.queued >= 0 ? s.queued : s.playing) + d + numPatterns) % numPatterns;
+                if (auto& next = s.patterns[static_cast<std::size_t>(i)]; next.count == 0 && list().count > 0) next = list(), send(); // an empty one starts as a copy
+                go(i);
             });
-        const auto rate = [this](int d) { edit([&] { proc.set(MinceProcessor::Rate, jlimit(0, 2, s.rate + d)), sync(); }); };
-        const auto& t = face::stepSpot;
-        button("rate-", "Longer steps", { t.x - 1, t.y, 3, 1 }, [rate] { rate(-1); }), button("rate+", "Shorter steps", { t.x + t.w - 2, t.y, 3, 1 }, [rate] { rate(1); });
-        button("roll", "Roll a new pattern", { face::words, face::deck, 5, 1 }, [this] {
+        });
+        stepper("rate", face::stepSpot, "Longer steps", "Shorter steps", [this](int d) { edit([&] { proc.set(MinceProcessor::Rate, jlimit(0, 2, s.rate + d)), sync(); }); });
+        button("roll", "Roll a new pattern", face::rollSpot, [this] {
             edit([&] {
                 const auto rolled = roll(s.on, [this] { return random.nextDouble(); });
                 Pattern p;
@@ -757,13 +740,8 @@ private:
                 list() = p, send(), select(rolled.count > 0 ? first : -1);
             });
         });
-        button("clear", "Clear the pattern", { face::more, face::deck, 5, 1 }, [this] { edit([&] { if (list().count > 0) list().count = 0, s.sel = -1, send(); }); });
-        button("undo", "Undo", { face::words, face::deck + 2, 5, 1 }, [this] { undo(); }), button("redo", "Redo", { face::more, face::deck + 2, 5, 1 }, [this] { redo(); });
-        button("rec", "Record what is held", { face::words, face::deck + 4, 6, 1 }, [this] { s.rec = !s.rec, wanted = true; });
-        button("latch", "Latch held lanes", { face::words, face::deck + 6, 8, 1 }, [this] {
-            s.latch = !s.latch, wanted = true;
-            if (!s.latch) quiet();
-        });
+        button("clear", "Clear the pattern", face::clearSpot, [this] { edit([&] { if (list().count > 0) list().count = 0, s.sel = -1, send(); }); });
+        button("undo", "Undo", face::undoSpot, [this] { undo(); });
     }
 
     // ================================ Painting ================================
@@ -774,12 +752,12 @@ private:
         int l = 0, step = 0, i = -1;
     };
     juce::Point<double> onScreen(const MouseEvent& e) const { return e.position.toDouble() * getWidth() / W; } // in px as they are seen
-    static double across(const MouseEvent& e) { return static_cast<double>(e.position.x) / 8; } // in cells
+    double across(const MouseEvent& e) const { return static_cast<double>(static_cast<float>(stepsArea.getX()) + e.position.x) / 8 - face::X; } // in cells from the first step
     Found find(const MouseEvent& e) const
     {
         Found f;
         const double x = across(e);
-        f.l = jlimit(0, mince::numLanes - 1, static_cast<int>(std::floor(e.position.y / (16.0f * face::tall)))), f.step = jlimit(0, mince::steps - 1, static_cast<int>(std::floor(x / face::P))), f.i = over(f.l, f.step);
+        f.l = jlimit(0, mince::numLanes - 1, static_cast<int>(std::floor(e.position.y / (16 * face::tall)))), f.step = jlimit(0, mince::steps - 1, static_cast<int>(std::floor(x / face::P))), f.i = over(f.l, f.step);
         if (f.i < 0) return f;
         const auto& b = s.blocks()[f.i];
         f.part = x - b.at * face::P < 1.6 ? Part::From : (b.at + b.len) * face::P - x < 1.6 ? Part::To : Part::Body;
@@ -822,7 +800,7 @@ private:
                 const bool same = click.block == b;
                 if (same && t - click.t < again) // twice, on a clip that was already there
                 {
-                    s.brush[static_cast<std::size_t>(b.l)] = click.brush, list().remove(h.i), s.sel = -1, send(), keep(was), drag = nullptr, click = {};
+                    s.brush[static_cast<std::size_t>(b.l)] = click.brush, list().remove(h.i), s.sel = s.over = -1, send(), keep(was), drag = nullptr, click = {};
                     return;
                 }
                 click = { t, b, same ? click.brush : s.brush[static_cast<std::size_t>(b.l)] }, select(h.i);
@@ -834,10 +812,11 @@ private:
             const auto h = find(e);
             look(h);
             const auto was = s.ghost;
-            const bool shown = s.ghosted;
+            const bool shown = s.ghosted, moved = s.over != h.i;
+            s.over = h.i;
             s.ghosted = h.part == Part::Empty;
             if (s.ghosted) s.ghost = {}, s.ghost.l = static_cast<std::int8_t>(h.l), s.ghost.at = static_cast<std::int8_t>(h.step), s.ghost.v = s.brush[static_cast<std::size_t>(h.l)]; // the clip a click would paint
-            wanted = wanted || shown != s.ghosted || was != s.ghost;
+            wanted = wanted || moved || shown != s.ghosted || was != s.ghost;
         };
         stepsArea.onDrag = [this](const MouseEvent& e) {
             if (!drag) return;
@@ -878,14 +857,14 @@ private:
             s.turning = false, keep(was->was), look(find(e)), wanted = true;
         };
         stepsArea.onLeave = [this] {
-            if (!drag && s.ghosted) s.ghosted = false, wanted = true;
+            if (!drag && (s.ghosted || s.over >= 0)) s.ghosted = false, s.over = -1, wanted = true;
         };
         stepsArea.onKey = [this](const KeyPress& k) {
             const int code = k.getKeyCode(), up = code == KeyPress::downKey ? -1 : code == KeyPress::upKey ? 1 : 0, d = code == KeyPress::leftKey ? -1 : code == KeyPress::rightKey ? 1 : 0;
             const auto* const b = chosen();
             if (b == nullptr) return false;
             const auto was = shot();
-            if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey) list().remove(s.sel), s.sel = -1, send();
+            if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey) list().remove(s.sel), s.sel = s.over = -1, send();
             else if (up != 0) lift(*b, up);
             else if (d == 0) return false;
             else if (isFree(list(), b->l, b->at + d, b->len, s.sel)) change(b->at + d, b->len);
@@ -951,30 +930,25 @@ private:
     void tick() override
     {
         proc.frames.fetch(), sync(), follow(proc.clockMs());
-        for (mince::Take t; proc.takes.pop(t);) take(t);
         if (forecast.answer(s.guess, s.gain)) wanted = true;
         if (wanted) refresh();
     }
     void refresh()
     {
         wanted = false;
-        for (int i = 0; i < mince::numKnobs; ++i)
+        for (int i = 0; i < face::numDials; ++i)
         {
             const auto* const n = knobAt(i);
             auto& k = *knobs[static_cast<std::size_t>(i)];
             k.setVisible(n != nullptr);
             if (n != nullptr) k.setTitle(String(mince::lanes()[static_cast<std::size_t>(s.lane)].id) + " " + n->label);
         }
-        grid.clear(), face::draw(grid, s);
-        const float sx = static_cast<float>(getWidth()) / face::columns, sy = static_cast<float>(getHeight()) / face::rows;
-        for (int y = 0; y < face::rows; ++y)
-        {
-            int from = face::columns, to = -1;
-            for (int x = 0; x < face::columns; ++x)
-                if (grid.at(x, y) != posted.at(x, y)) from = jmin(from, x), to = x;
-            if (to >= 0) repaint(Rectangle<float>(static_cast<float>(from) * sx, static_cast<float>(y) * sy, static_cast<float>(to - from + 1) * sx, sy).getSmallestIntegerContainer());
-        }
-        posted = grid;
+        sheet.clear(), face::draw(sheet, s);
+        const auto lines = changes(posted, sheet);
+        const double sx = static_cast<double>(getWidth()) / W, sy = static_cast<double>(getHeight()) / H;
+        for (int j = 0; j < face::fineRows; ++j)
+            if (const auto& r = lines[static_cast<std::size_t>(j)]; !r.isEmpty()) repaint(Rectangle<double>(r.getStart() * sx, j * face::fineH * sy, r.getLength() * sx, face::fineH * sy).getSmallestIntegerContainer());
+        posted = sheet;
     }
 
     MinceProcessor& proc;
@@ -987,7 +961,7 @@ private:
     std::vector<std::unique_ptr<Name>> names;
     Steps stepsArea { marks };
     PresetMenu presetMenu;
-    face::Grid grid, posted;
+    face::Sheet sheet, posted;
     Painter painter;
     maxout::HummingbirdLogo hummingbird;
     Random random { Time::getHighResolutionTicks() };
@@ -995,7 +969,6 @@ private:
     RangedAudioParameter* gesture = nullptr;
     std::unique_ptr<Drag> drag;
     Click click;
-    std::array<double, mince::numLanes> pressed {}, lasted {};
     struct
     {
         int pattern = -1; // the one the engine has gone over to

@@ -71,12 +71,12 @@ export function screen(core, presets, c) {
   const playing = flag(4) ? r.below(8) : 0, list = patterns[playing], brush = lanes.map((_, l) => values(l)), now = flag(4) ? -1 : r.unit();
   const s = {
     patterns, playing, brush, now, queued: flag(3) ? r.below(8) : -1, rate: r.below(3), swing: 50 + r.below(26), mix: r.below(101), on: lanes.map(() => (flag(6) ? 0 : 1)), seed: r.below(1000), preset: presets[c % presets.length].name,
-    lane: r.below(LANES), sel: list.length && flag(2) ? r.below(list.length) : -1, ghost: null, rec: flag(2), latch: flag(2), canUndo: flag(2), canRedo: flag(2), bar: r.below(50), loop: r.below(4),
+    lane: r.below(LANES), sel: list.length && flag(2) ? r.below(list.length) : -1, over: list.length && flag(3) ? r.below(list.length) : -1, ghost: null, canUndo: flag(2), bar: r.below(50), loop: r.below(4),
   };
   if (s.sel >= 0) s.lane = list[s.sel].l;
   if (flag(3)) { const l = r.below(LANES); s.ghost = { l, at: r.below(16), len: 1, v: brush[l] }; }
   s.holds = lanes.map((_, l) => (flag(6) ? brush[l] : null)); s.since = lanes.map(() => (flag(3) ? null : flag(3) ? 0 : 16 * r.unit() * Math.max(0, now)));
-  const ids = ['prev', 'next', 'swing', 'mix', 'roll', 'clear', 'undo', 'redo', 'rec', 'latch', 'rate-', 'rate+', 'knob' + r.below(5), 'pad' + r.below(8), 'lane' + r.below(LANES), 'on' + r.below(LANES)], hot = [ids[r.below(ids.length)], ids[r.below(ids.length)]];
+  const ids = ['prev', 'next', 'swing', 'mix', 'roll', 'clear', 'undo', 'pattern-', 'pattern+', 'rate-', 'rate+', 'knob' + r.below(4), 'lane' + r.below(LANES)], hot = [ids[r.below(ids.length)], ids[r.below(ids.length)]];
   s.marked = (id) => hot.includes(id);
   s.heard = new Float32Array(STAGES * WIDE); s.guess = new Float32Array(STAGES * WIDE); s.stale = new Uint8Array(WIDE);
   for (const p of [s.heard, s.guess]) for (let i = 0; i < p.length; ++i) { const v = r.unit(); p[i] = flag(5) ? 0 : v * v * v; }

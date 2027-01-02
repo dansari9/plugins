@@ -145,7 +145,7 @@ struct Pattern
 using Bank = std::array<Pattern, numPatterns>;
 
 // The notch a block really plays: a repeat as long as its block would repeat nothing, so it drops to one that fits twice.
-inline int fit(int lane, int notch, int total)
+template <class N> int fit(int lane, int notch, N total)
 {
     if (lane == Repeat) while (notch < 4 && unitsOf[Repeat][notch] >= total) ++notch;
     if (lane == Gate) while (notch < 4 && unitsOf[Gate][notch] > total) ++notch;
@@ -155,15 +155,17 @@ inline int fit(int lane, int notch, int total)
 template <class V> int ending(int lane, const V& v) { return std::min(numUnits[lane] - 1, std::max(0, static_cast<int>(v[0]) + static_cast<int>(v[1]))); }
 // Cuts `total` units into slices whose length runs from the size to the size it speeds up to. A run to longer slices is one
 // to shorter ones laid from the end, so both begin and end on a whole slice; what does not fit is cut short.
-// Fills `out` with where each slice ends; returns how many.
-template <class V> int slices(int lane, const V& v, int total, std::array<int, mostSlices>& out)
+// Fills `out` with where each slice ends; returns how many. N: a stretch that is held may end between units.
+template <class V, class N> int slices(int lane, const V& v, N total, std::array<N, mostSlices>& out)
 {
     const auto& units = unitsOf[lane];
-    const auto sized = [&](int notch) { return units[notch] != 0 ? units[notch] : total; };
-    const int from = fit(lane, static_cast<int>(v[0]), total), to = lane == Half ? from : fit(lane, ending(lane, v), total), a = sized(from), b = sized(to);
+    const auto sized = [&](int notch) { return units[notch] != 0 ? static_cast<N>(units[notch]) : total; };
+    const int from = fit(lane, static_cast<int>(v[0]), total), to = lane == Half ? from : fit(lane, ending(lane, v), total);
+    const N a = sized(from), b = sized(to);
     const bool grow = b > a;
-    const int first = grow ? to : from, finish = grow ? from : to, last = std::min(total, grow ? a : b);
-    int at = 0;
+    const int first = grow ? to : from, finish = grow ? from : to;
+    const N last = std::min(total, grow ? a : b);
+    N at = 0;
     std::size_t n = 0;
     while (at < total && n < out.size())
     {

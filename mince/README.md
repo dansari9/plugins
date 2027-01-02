@@ -1,6 +1,6 @@
 # Mince
 
-Effect sequencer (version `0.1.0`): ten effects, one lane each, sixteen steps, and in every clip the sound it makes. The design and
+Effect sequencer (version `0.1.0`): an abacus of ten effects, one rod each, over sixteen steps; the beads are what each clip does. The design and
 its reasons are in `docs/mince-design.md`.
 
 The browser version in `dansari9/plugins-site` is the reference, and this is its port, line for line:
@@ -9,8 +9,9 @@ The browser version in `dansari9/plugins-site` is the reference, and this is its
 |---|---|
 | `Source/Engine.h` | `public/dsp/mince-core.js` |
 | `Source/Presets.h` (table by `Tests/tools/presets.mjs`) | `public/js/mince-presets.js` |
+| `Source/Sheet.h` | `public/js/mince-sheet.js`, `bigknob.js` |
 | `Source/Face.h` | `public/js/mince-face.js` |
-| `Source/MinceEditor.cpp` | `public/js/mince-panel.js`, `grid.js`, `cells.js` |
+| `Source/MinceEditor.cpp` | `public/js/mince-panel.js`, and how `mince-sheet.js` paints |
 
 Only here: `Mince.cpp` (the host's clock, loop and bypass), `Feed.h` (what crosses to the audio thread and back), `Forecast.h`
 (the picture of what is coming), `State.cpp` and `Text.h` (projects).

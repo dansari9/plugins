@@ -138,10 +138,13 @@ static void testFace()
     for (const auto& want : golden::screens)
     {
         const auto s = script::screen(n);
-        face::Grid g;
+        face::Sheet g;
         face::draw(g, s);
-        for (int y = 0; y < face::rows; ++y)
-            if (script::rowHash(g, y) != want[y]) ++failures, std::cerr << "FAIL screen " << n << ", row " << y << " is not the site's\n";
+        for (int j = 0; j < face::fineRows; ++j)
+            if (script::lineHash(g, j) != want[j]) ++failures, std::cerr << "FAIL screen " << n << ", line " << j << " is not the site's\n";
+        if (script::wordsHash(g) != golden::tops[n][0]) ++failures, std::cerr << "FAIL screen " << n << ", its words are not the site's\n";
+        if (script::dialsHash(g) != golden::tops[n][1]) ++failures, std::cerr << "FAIL screen " << n << ", its dials are not the site's\n";
+        for (std::size_t i = 0; i < g.code.size(); ++i) CHECK(face::Sheet::typed(g.code[i]));
         ++n;
     }
     std::cout << n << " screens\n";
@@ -660,7 +663,7 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         for (int i = 1; i <= 5; ++i) c.mouseDrag(event(c, at.translated(0, -up * static_cast<float>(i) / 5 / zoom), at, 1, keys));
         c.mouseUp(event(c, at, at, 1, keys)), r.probe->tick();
     }
-    static juce::Point<float> at(int l, int step, double f = 0.5) { return { static_cast<float>((step + f) * 56), static_cast<float>((l + 0.6) * 48) }; }
+    static juce::Point<float> at(int l, int step, double f = 0.5) { return { static_cast<float>((step + f) * 56 + 0.6), static_cast<float>((l + 0.6) * 40) }; } // the steps begin at 117.6 px, their component at 117
     void drag(int l, int from, int to, double f = 0.5) const
     {
         auto& c = find("grid");
@@ -683,6 +686,11 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
     {
         auto& c = find("grid");
         reach(c, at(l, step)), c.mouseDown(event(c, at(l, step), at(l, step))), c.mouseUp(event(c, at(l, step), at(l, step))), r.probe->tick();
+    }
+    void hover(int l, int step) const
+    {
+        auto& c = find("grid");
+        reach(c, at(l, step)), c.mouseMove(event(c, at(l, step), at(l, step), 0, 0)), r.probe->tick();
     }
     bool key(const juce::String& id, int code, int keys = 0) const
     {
@@ -711,6 +719,8 @@ struct Mouse // presses what is there, as the site's tools/qa/mince.mjs does
         for (const auto& q : all) out.push_back(q.second);
         return out;
     }
+    void redo() const { CHECK(key("grid", 'Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier)); }
+    void lane(int l, bool on) const { r.p.set(Proc::FirstLane + l, on ? 1 : 0), r.probe->tick(); } // as the host does: the window has no switch for it
     int count() const { return r.s().blocks().count; }
     void wait(double ms) const { testMs = testMs + ms, r.probe->tick(); }
 };
@@ -732,7 +742,7 @@ static void testWindow()
         Bench t; // a click paints one step, a drag as far as it goes, either way
         t.click(Gate, 2), t.drag(Filter, 5, 8), t.drag(Filter, 14, 11);
         CHECK_IS(t.clips(Gate), "2+1"), CHECK_IS(t.clips(Filter), "5+4 11+4"), CHECK_IS(t.s().lane, static_cast<int>(Filter)), CHECK(t.sent());
-        CHECK_IS(t.find("grid").getBounds().toString(), juce::String("136 64 896 480"));
+        CHECK_IS(t.find("grid").getBounds().toString(), juce::String("117 80 897 400"));
     }
     {
         Bench t; // painting stops at the next clip in its lane, and other lanes are not in the way
@@ -770,34 +780,65 @@ static void testWindow()
     }
     {
         Bench t; // the knobs turn the clip that is outlined; after a click on the name, the whole lane
-        t.drag(Gate, 0, 3), t.drag(Gate, 8, 11), CHECK(t.knob(Gate, 2) == (std::vector<int> { 50, 50 })), t.turn("knob2", 60);
+        t.drag(Gate, 0, 3), t.drag(Gate, 8, 11), CHECK(t.knob(Gate, 2) == (std::vector<int> { 50, 50 })), t.turn("knob1", 60);
         const auto one = t.knob(Gate, 2);
-        CHECK(one[0] == 50 && one[1] == 74), t.tap("lane4"), CHECK_IS(t.s().sel, -1), t.turn("knob2", -40);
+        CHECK(one[0] == 50 && one[1] == 74), t.tap("lane4"), CHECK_IS(t.s().sel, -1), t.turn("knob1", -40);
         const auto all = t.knob(Gate, 2);
         CHECK(all[0] == all[1] && all[0] < one[1]), t.tap("undo"), CHECK(t.knob(Gate, 2) == one), t.click(Gate, 14), CHECK_IS(t.knob(Gate, 2)[2], all[0]), CHECK(t.sent());
-        t.turn("knob2", 60, true), CHECK_IS(t.knob(Gate, 2)[2], all[0] + 2); // shift: ten times finer
-        auto& k = t.find("knob2");
+        t.turn("knob1", 60, true), CHECK_IS(t.knob(Gate, 2)[2], all[0] + 2); // shift: ten times finer
+        auto& k = t.find("knob1");
         const auto e = Mouse::event(k, { 20, 8 }, { 20, 8 }, 2);
         k.mouseDown(e), k.mouseDoubleClick(e), k.mouseUp(e), CHECK_IS(t.knob(Gate, 2)[2], 50);
-        CHECK(t.key("knob2", juce::KeyPress::upKey)), CHECK_IS(t.knob(Gate, 2)[2], 51), CHECK(t.key("knob2", juce::KeyPress::endKey)), CHECK_IS(t.knob(Gate, 2)[2], 90), t.tap("undo"), CHECK_IS(t.knob(Gate, 2)[2], 51);
+        CHECK(t.key("knob1", juce::KeyPress::upKey)), CHECK_IS(t.knob(Gate, 2)[2], 51), CHECK(t.key("knob1", juce::KeyPress::endKey)), CHECK_IS(t.knob(Gate, 2)[2], 90), t.tap("undo"), CHECK_IS(t.knob(Gate, 2)[2], 51);
         t.click(Gate, 14);
         const auto reader = k.createAccessibilityHandler(); // and a screen reader
         CHECK_IS(reader->getValueInterface()->getCurrentValueAsString(), juce::String("51%")), reader->getValueInterface()->setValue(100), CHECK_IS(t.knob(Gate, 2)[2], 90);
     }
     {
-        Bench t; // a size there is no room for is not on the dial
-        t.click(Repeat, 3), t.turn("knob0", 300), t.turn("knob0", -300), CHECK_IS(t.knob(Repeat, 0)[0], 3);
+        Bench t; // what a drag on the clip turns has no dial, every other knob has one
+        for (int l = 0; l < numLanes; ++l)
+        {
+            t.tap("lane" + juce::String(l)), t.click(l, l);
+            std::vector<int> dials;
+            for (int i = 0; i < face::numDials; ++i)
+            {
+                const auto id = "knob" + juce::String(i);
+                const int n = face::placeOf(l, i);
+                CHECK_IS(t.find(id).isVisible(), n >= 0);
+                if (n < 0) continue;
+                const auto& knob = lanes()[z(l)].knobs[z(n)];
+                CHECK_IS(t.find(id).getTitle(), juce::String(lanes()[z(l)].id) + " " + knob.label);
+                CHECK(t.key(id, juce::KeyPress::homeKey)), CHECK_IS(t.knob(l, n)[0], knob.min), CHECK(t.key(id, juce::KeyPress::endKey)), CHECK_IS(t.knob(l, n)[0], knob.max);
+                dials.push_back(n);
+            }
+            CHECK_IS(static_cast<int>(dials.size()), knobsOf[l] - 1), CHECK(std::find(dials.begin(), dials.end(), mainKnob[l]) == dials.end());
+        }
+        CHECK(t.sent());
+    }
+    {
+        Bench t; // the pointer on a clip outlines it and says what a drag does; on an empty step it shows what a click would add
+        const auto says = [&](const std::string& what) { // is it on the sheet, letter after letter?
+            std::string all;
+            for (const auto& w : t.probe->sheetSeen().words) all += w.c;
+            return all.find(what) != std::string::npos;
+        };
+        auto& c = t.find("grid");
+        t.drag(Gate, 2, 5), t.click(Duck, 9), t.hover(Gate, 3), CHECK(t.s().over == 0 && t.s().sel == 1 && !t.s().ghosted), CHECK(says("dragupordowntochangeit"));
+        t.hover(Gate, 9), CHECK(t.s().over == -1 && t.s().ghosted && t.s().ghost.at == 9), CHECK(says("clicktoaddit"));
+        t.hover(Gate, 3), c.mouseExit(Mouse::event(c, { -5, 9 }, { -5, 9 }, 0, 0)), t.probe->tick(), CHECK(t.s().over == -1 && !t.s().ghosted), CHECK(!says("click") && !says("drag"));
+        t.hover(Gate, 3), t.wait(500), t.click(Gate, 3), t.click(Gate, 3), CHECK_IS(t.count(), 1), CHECK_IS(t.s().over, -1); // gone, and no other is outlined for it
+        t.hover(Duck, 9), CHECK_IS(t.s().over, 0), t.p.setCurrentProgram(4), t.probe->tick(), CHECK_IS(t.s().over, -1);
     }
     {
         Bench t; // undo and redo walk every step
         const int before = presets()[0].patterns[0].empty() ? 0 : static_cast<int>(presets()[0].patterns[0].size());
-        t.click(Repeat, 1), t.click(Gate, 4), t.wait(500), t.drag(Gate, 4, 6), t.tap("on4");
+        t.click(Repeat, 1), t.click(Gate, 4), t.wait(500), t.drag(Gate, 4, 6), t.tap("rate-");
         std::vector<int> seen;
         for (int i = 0; i < 5; ++i) t.tap("undo"), seen.push_back(t.count());
-        CHECK(seen == (std::vector<int> { 2, 2, 1, 0, before })), CHECK(!t.s().canUndo && t.s().canRedo);
-        for (int i = 0; i < 5; ++i) t.tap("redo");
-        CHECK_IS(t.count(), 2), CHECK_IS(t.clips(Gate), "6+1"), CHECK_IS(t.s().on, 1023u & ~(1u << Gate)), CHECK_IS(t.p.lanesOn(), t.s().on), CHECK(t.sent());
-        t.editor.reset(), t.open(), CHECK_IS(t.clips(Gate), "6+1"), t.tap("undo"), CHECK_IS(t.s().on, 1023u); // closing the window forgets nothing
+        CHECK(seen == (std::vector<int> { 2, 2, 1, 0, before })), CHECK(!t.s().canUndo && t.p.forward.size() == 5);
+        for (int i = 0; i < 5; ++i) t.redo();
+        CHECK_IS(t.count(), 2), CHECK_IS(t.clips(Gate), "6+1"), CHECK_IS(t.s().rate, 0), CHECK_IS(t.p.value(Proc::Rate), 0), CHECK(t.sent());
+        t.editor.reset(), t.open(), CHECK_IS(t.clips(Gate), "6+1"), t.tap("undo"), CHECK_IS(t.s().rate, 1); // closing the window forgets nothing
         for (int i = 0; i < 90; ++i) t.tap(i % 2 == 0 ? "rate-" : "rate+");
         CHECK_IS(t.p.back.size(), std::size_t { 64 });
     }
@@ -809,43 +850,35 @@ static void testWindow()
         t.play(1), t.press("lane5"), t.play(1), t.editor.reset(), t.probe = nullptr, CHECK_IS(t.p.holds[5].load(), std::uint64_t { 0 }); // or the window goes
     }
     {
-        Bench t; // with rec, what was held is kept on whole steps; a click is not
-        t.tap("rec"), t.play(4.2), t.press("lane0"), t.play(3.9), t.release("lane0"), t.play(0.5), CHECK_IS(t.clips(Repeat), "4+4"), CHECK(t.sent());
-        t.press("lane1"), t.play(0.2), t.release("lane1"), t.play(0.5), CHECK_IS(t.count(), 1), t.tap("undo"), CHECK_IS(t.count(), 0);
-        t.click(Gate, 14), t.drag(Gate, 2, 6), t.play(5), t.press("lane4"), t.play(5.4), t.release("lane4"), t.play(0.4), CHECK_IS(t.clips(Gate), "0+4 4+3 14+2"); // over the bar line: two, and what they cover gives way
-    }
-    {
-        Bench t; // latch keeps lanes on, more than one at once, until each is clicked again
-        t.tap("latch"), t.play(1), t.tap("lane3"), t.tap("lane4"), t.play(1), CHECK_IS(t.s().holds, 24u), t.tap("lane3"), CHECK_IS(t.s().holds, 16u), t.tap("latch"), CHECK_IS(t.s().holds, 0u);
-    }
-    {
-        Bench t; // a lane that is switched off leaves the sound alone
+        Bench t; // a lane that the host switches off leaves the sound alone
         t.drag(Gate, 0, 15), CHECK(settle(t));
         const auto differs = [&] {
             float d = 0;
             for (std::size_t c = 0; c < wide; ++c) d = std::max(d, std::abs(t.s().guess[c] - t.s().guess[stageOut * wide + c]));
             return d;
         };
-        CHECK(differs() > 0.05f), t.tap("on4"), CHECK(settle(t)), CHECK_IS(differs(), 0.0f);
+        CHECK(differs() > 0.05f), t.lane(Gate, false), CHECK(settle(t)), CHECK_IS(differs(), 0.0f);
     }
     {
         Bench t(false); // patterns: at once when it does not play, at the next bar while it does; an empty one starts as a copy
         const int a = t.count();
-        t.tap("pad1"), CHECK_IS(t.s().playing, 1), CHECK(t.count() != a), t.tap("pad0"), t.play(5), t.tap("pad3"), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, 3);
+        t.tap("pattern+"), CHECK_IS(t.s().playing, 1), CHECK(t.count() != a), t.tap("pattern-"), CHECK_IS(t.s().playing, 0), t.play(5);
+        for (int i = 0; i < 3; ++i) t.tap("pattern+"), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, i + 1); // further with every press, before any of it is heard
         t.play(10), CHECK_IS(t.s().playing, 0), t.play(1.5), CHECK_IS(t.s().playing, 3), CHECK_IS(t.s().queued, -1), CHECK_IS(t.count(), a), CHECK(t.sent());
-        t.tap("pad1"), t.tap("pad3"), CHECK_IS(t.s().queued, -1), t.tap("pad1"), t.stop(), CHECK_IS(t.s().playing, 1), CHECK_IS(t.s().queued, -1); // changed its mind; stopped while one waits
+        t.tap("pattern-"), CHECK_IS(t.s().queued, 2), t.tap("pattern+"), CHECK_IS(t.s().queued, -1), t.tap("pattern-"), t.tap("pattern-"), t.stop(), CHECK_IS(t.s().playing, 1), CHECK_IS(t.s().queued, -1); // changed its mind; stopped while one waits
+        t.tap("pattern-"), t.tap("pattern-"), CHECK_IS(t.s().playing, 7), t.tap("pattern+"), t.tap("pattern+"), CHECK_IS(t.s().playing, 1); // round the end and back
         t.play(3), CHECK_IS(t.s().playing, 1), t.tap("next"), CHECK_IS(t.s().playing, 0), t.play(0.1), CHECK_IS(t.s().playing, 0), CHECK_IS(t.s().queued, -1); // a preset: at once
     }
     {
         Bench t(false); // the engine goes over within a buffer that has not been heard yet: the picture waits for the bar line
-        t.play(3), t.tap("pad1"), t.play(12.8), CHECK_IS(t.s().playing, 0);
+        t.play(3), t.tap("pattern+"), t.play(12.8), CHECK_IS(t.s().playing, 0);
         juce::AudioBuffer<float> b(2, 4800);
         juce::MidiBuffer m;
         b.clear(), t.p.processBlock(b, m), t.head.ppq += 4800 / 28800.0, t.probe->tick(), CHECK_IS(t.p.frames.front().pattern, 1), CHECK_IS(t.s().playing, 0), t.wait(100), CHECK_IS(t.s().playing, 1);
     }
     {
         Bench t; // roll makes a new pattern, leaves lanes that are off, and can be undone
-        t.click(Gate, 1), t.tap("on4");
+        t.click(Gate, 1), t.lane(Gate, false);
         std::vector<std::string> seen;
         for (int i = 0; i < 6; ++i)
         {
@@ -898,7 +931,7 @@ static void testWindow()
     }
     { // everything there is to press can be pressed, over all of it
         Bench t;
-        for (const char* id : { "prev", "preset", "next", "rate-", "rate+", "roll", "clear", "undo", "redo", "rec", "latch", "mix", "swing", "grid", "knob0", "knob1", "knob2", "knob3", "knob4", "lane0", "lane9", "on0", "on9", "pad0", "pad7" })
+        for (const char* id : { "prev", "preset", "next", "pattern-", "pattern+", "rate-", "rate+", "roll", "clear", "undo", "mix", "swing", "grid", "knob0", "knob1", "knob2", "knob3", "lane0", "lane4", "lane9" })
         {
             auto& c = t.find(id);
             for (const int x : { 0, c.getWidth() / 2, c.getWidth() - 1 })
@@ -912,6 +945,34 @@ static void testWindow()
         testMs = testMs + 1000, t.probe->tick(), CHECK(t.s().now < 0);                     // no more buffers
         t.head.playing = false, t.run(120000, drums), CHECK(t.s().now >= 0);                // stopped, but someone plays into it
         t.run(96000, [](int, int) { return 0.0f; }), CHECK(t.s().now < 0);
+    }
+    { // only what changed is painted again, and it comes out as if all of it had been
+        Bench t(false);
+        juce::Random random(11);
+        for (const float scale : { 1.0f, 2.0f })
+            for (int k = 0; k < 25; ++k)
+            {
+                const auto shot = [&](float at) { return t.editor->createComponentSnapshot(t.editor->getLocalBounds(), true, at); };
+                const int l = random.nextInt(numLanes), step = random.nextInt(16);
+                switch (k % 8)
+                {
+                    case 0: t.hover(l, step); break;
+                    case 1: t.drag(l, step, random.nextInt(16)); break;
+                    case 2: t.turn("knob" + juce::String(random.nextInt(3)), 50); break;
+                    case 3: t.tap(k % 3 == 0 ? "next" : "roll"); break;
+                    case 4: t.turn("mix", k % 2 == 0 ? -40.0f : 40.0f); break;
+                    case 5: t.play(0.4 + random.nextInt(6)); break;
+                    case 6: t.tap("pattern+"); break;
+                    default: t.tap("rate-"), t.tap("lane" + juce::String(l));
+                }
+                const auto some = shot(scale);
+                shot(1.5f); // another size: all of it
+                const auto all = shot(scale);
+                int off = 0;
+                for (int y = 0; y < some.getHeight(); ++y)
+                    for (int x = 0; x < some.getWidth(); ++x) off += some.getPixelAt(x, y) != all.getPixelAt(x, y) ? 1 : 0;
+                CHECK_IS(off, 0);
+            }
     }
     { // sizes: the window comes back as it was left, in its own shape
         Bench t;
@@ -961,11 +1022,12 @@ static void testThreads()
     });
     audioAllocations = 0;
     juce::Random random(6);
-    const juce::StringArray words { "next", "prev", "pad0", "pad1", "pad2", "roll", "clear", "undo", "redo", "rec", "latch", "rate+", "rate-", "on3", "on7" };
+    const juce::StringArray words { "next", "prev", "pattern+", "pattern-", "roll", "clear", "undo", "rate+", "rate-" };
     for (const auto from = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - from < std::chrono::milliseconds(2500);)
     {
         const int what = random.nextInt(8), l = random.nextInt(numLanes);
-        if (what < 3) t.tap(words[random.nextInt(words.size())]);
+        if (what == 0) random.nextBool() ? t.redo() : t.lane(l, random.nextInt(3) != 0);
+        else if (what < 3) t.tap(words[random.nextInt(words.size())]);
         else if (what == 3) t.press("lane" + juce::String(l)), std::this_thread::sleep_for(std::chrono::milliseconds(random.nextInt(20))), t.probe->tick(), t.release("lane" + juce::String(l));
         else if (what == 4) t.turn("mix", static_cast<float>(random.nextInt(200) - 100));
         else if (what == 5) t.turn("knob0", static_cast<float>(random.nextInt(200) - 100));
